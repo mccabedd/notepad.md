@@ -31,7 +31,7 @@ The notes for each version are in the [History folder](https://github.com/mccabe
 ### Download
 **[notepad.md-v2.0.3-win-x64.exe](https://github.com/mccabedd/notepad.md/releases/download/v2.0.3/notepad.md-v2.0.3-win-x64.exe)** is portable: download it, save it as `notepad.md.exe` and run it. It needs Windows 10 or 11 (64-bit).
 
-- **SHA-256:** `955B12EDE819EB7742CADAB304B547D0B024FB10B7BF50436C3303C59D1A0A05`
+- **SHA-256:** `9635ABADDDB6A640F6DD630734C079625852E184503E4B97E6DE8D62AF289ED6`
 
 ### Licence
 notepad.md is open source under the [MIT licence](https://github.com/mccabedd/notepad.md/blob/main/LICENSE). Bundled components keep their own licences: see [THIRD_PARTY_NOTICES.md](https://github.com/mccabedd/notepad.md/blob/main/THIRD_PARTY_NOTICES.md).

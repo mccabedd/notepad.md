@@ -23,6 +23,23 @@ $job = Start-Job -ArgumentList $port, $fakeLog -ScriptBlock {
         if (-not $t.IsCompleted) { break }
         $c = $t.Result
         $body = (New-Object IO.StreamReader($c.Request.InputStream, [Text.Encoding]::UTF8)).ReadToEnd()
+        # English, for the fake: lines starting with one of these words. Everything else is French.
+        $langOf = { param($s) if ($s -match '^(Hello|Goodbye|This|The|OK)\b') { 'en' } else { 'fr' } }
+        if ($c.Request.Url.AbsolutePath -eq '/translate_a/t') {
+            # The free multi-line endpoint: q=<line> repeated, tl=<target>; reply [["translated","detected"], ...]
+            $tl = $c.Request.QueryString['tl']
+            $qs = @(foreach ($pair in $body.Split('&')) { if ($pair.StartsWith('q=')) { [Uri]::UnescapeDataString($pair.Substring(2).Replace('+', ' ')) } })
+            Add-Content $log ("multi tl=$tl n=$($qs.Count) client=$($c.Request.QueryString['client']) key=$($c.Request.Headers['X-goog-api-key'])")
+            # Every line comes back changed (English too), so the test sees whether English lines were kept.
+            $items = @($qs | ForEach-Object { '[' + (ConvertTo-Json "[$tl] $_" -Compress) + ',"' + (& $langOf $_) + '"]' })
+            $out = if ($qs.Count -eq 1) { $items[0] } else { '[' + ($items -join ',') + ']' }
+            $bytes = [Text.Encoding]::UTF8.GetBytes($out)
+            $c.Response.StatusCode = 200
+            $c.Response.ContentType = 'application/json; charset=utf-8'
+            $c.Response.OutputStream.Write($bytes, 0, $bytes.Length)
+            $c.Response.Close()
+            continue
+        }
         if ($c.Request.Url.AbsolutePath -eq '/translate_a/single') {
             # The free endpoint: q=<text> (form), tl=<target>; reply [[["translated","original",...],...],null,"detected"]
             $tl = $c.Request.QueryString['tl']
@@ -57,7 +74,7 @@ $job = Start-Job -ArgumentList $port, $fakeLog -ScriptBlock {
         elseif ($q -contains 'FAILME') { $code = 403; $out = '{"error":{"code":403,"message":"Cloud Translation API has not been used in project 1 before or it is disabled."}}' }
         else {
             $code = 200
-            $tr = @($q | ForEach-Object { @{ translatedText = "[$($req.target)] $_"; detectedSourceLanguage = 'fr' } })
+            $tr = @($q | ForEach-Object { @{ translatedText = "[$($req.target)] $_"; detectedSourceLanguage = (& $langOf $_) } })
             $out = @{ data = @{ translations = $tr } } | ConvertTo-Json -Depth 5 -Compress
         }
         $bytes = [Text.Encoding]::UTF8.GetBytes($out)
@@ -125,6 +142,22 @@ $freeLog = @(Get-Content $fakeLog | Where-Object { $_ -like 'free *' })
 $freeBad = @($freeLog | Where-Object { $_ -notmatch 'client=gtx' -or $_ -notmatch 'key= ' -or [int]([regex]::Match($_, 'len=(\d+)').Groups[1].Value) -gt 4600 })
 T 'Free requests: client=gtx, no key sent, none over 4,500 characters' "$($freeLog.Count) requests, $($freeBad.Count) bad" ($freeLog.Count -ge 9 -and $freeBad.Count -eq 0)
 
+# ---------- Toolbar: Translate to English, keeping English lines as they are ----------
+$r = J "const b = document.querySelector('#toolbar [data-cmd=translate-en]'); return [!!b, b && b.title, b && !b.disabled].join('|')"
+T 'Toolbar has a Translate to English button' $r ($r -eq "true|Translate to English (only the text that isn't English)|true")
+$r = J "editor.value = 'Hello there\nBonjour le monde\n\n  The end is near\n\tCiao bella\nOK'; syncFromEditor(); editor.setSelectionRange(0, 5); const res = await translateNonEnglish(); return JSON.stringify([editor.value, res.includes('Translated 2 lines into English; 3 lines already in English kept as they were')])"
+T 'Only the lines that are not English are translated (whole document, even with a selection)' $r ($r -eq '["Hello there\n[en] Bonjour le monde\n\n  The end is near\n\t[en] Ciao bella\nOK",true]')
+$r = J "editor.focus(); if (editor.undo) editor.undo(); else document.execCommand('undo'); await __frame(); return JSON.stringify(editor.value)"
+T 'Ctrl+Z puts it back' $r ($r -eq '"Hello there\nBonjour le monde\n\n  The end is near\n\tCiao bella\nOK"')
+$r = J "editor.value = 'Hello\nThe cat sat'; syncFromEditor(); const res = await translateNonEnglish(); return res + '|' + JSON.stringify(editor.value)"
+T 'All English: nothing changes' $r ($r -eq 'unchanged|"Hello\nThe cat sat"')
+$r = J "editor.value = 'Bonjour'; syncFromEditor(); await translateNonEnglish(); return editor.value"
+T 'A single line in another language' $r ($r -eq '[en] Bonjour')
+$r = J "setLayoutMode('preview-only'); editor.value = 'Hello\n\nHola amigo'; syncFromEditor(); await __frame(); document.querySelector('#toolbar [data-cmd=translate-en]').click(); for (let i = 0; i < 50 && !editor.value.includes('[en]'); i++) await new Promise((r) => setTimeout(r, 100)); await new Promise((r) => setTimeout(r, 400)); const out = [JSON.stringify(editor.value), getActive().content === editor.value, preview.textContent.includes('[en] Hola amigo')].join('|'); setLayoutMode('edit-only'); return out"
+T 'The toolbar button works in Preview Only too (preview updated)' $r ($r -eq '"Hello\n\n[en] Hola amigo"|true|true')
+$multi = @(Get-Content $fakeLog | Where-Object { $_ -like 'multi *' })
+T 'It asks Google line by line in one request (free: client=gtx, no key)' "$($multi -join ' / ')" ($multi.Count -ge 4 -and @($multi | Where-Object { $_ -notmatch 'tl=en' -or $_ -notmatch 'client=gtx' -or $_ -notmatch 'key=$' }).Count -eq 0 -and ($multi[0] -match 'n=5'))
+
 # ---------- Translate from the spelling menu (right-click on a misspelt word) ----------
 $r = J "setSpellLang('en_GB'); editor.value = 'Hello Þetta er próf'; syncFromEditor(); for (let i = 0; i < 150 && !edLayer().querySelector('.spell-err'); i++) await new Promise((r) => setTimeout(r, 100)); const sp = [...edLayer().querySelectorAll('.spell-err')].find((s) => s.dataset.w === 'Þetta'); if (!sp) return 'no spelling mark'; editor.setSelectionRange(6, 19); const rc = sp.getClientRects()[0]; const target = editor.isCodeMirror ? sp : editor; target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: rc.left + 2, clientY: rc.top + rc.height / 2 })); await new Promise((r) => setTimeout(r, 300)); const items = [...ctxMenu.querySelectorAll('.ctx-label')].map((e) => e.textContent); const tr = [...ctxMenu.querySelectorAll('button')].find((b) => b.textContent.includes('Translate')); if (!tr) return 'no Translate: ' + items.join(','); tr.dispatchEvent(new MouseEvent('mouseenter')); await new Promise((r) => setTimeout(r, 100)); const subs = subMenuEl ? [...subMenuEl.querySelectorAll('.ctx-label')].map((e) => e.textContent) : []; const go = subMenuEl && [...subMenuEl.querySelectorAll('button')].find((b) => b.textContent.startsWith('Translate to')); go.click(); for (let i = 0; i < 50 && !editor.value.includes('[en]'); i++) await new Promise((r) => setTimeout(r, 100)); return [items.includes('Ignore'), subs.join(','), editor.value, ctxMenu.classList.contains('hidden')].join('|')"
 T 'Spelling menu has Translate (to English / Choose Language), and it translates the selection' $r ($r -eq 'true|Translate to English,Choose Language...|Hello [en] Þetta er próf|true')
@@ -158,7 +191,9 @@ $r = J "const long = 'Une phrase assez longue pour le test. '.repeat(400); edito
 T 'A very long line is sent in pieces and put back together' $r ($r -eq 'true|true')
 $r = J "window.__asks = []; window.__askAnswer = false; const big = ('mot ').repeat(8000); editor.value = big; syncFromEditor(); editor.setSelectionRange(0, 0); const res = await translateInEditor('en'); window.__askAnswer = true; return [res, window.__asks.length, editor.value === big].join('|')"
 T 'A large document asks first (No leaves it alone)' $r ($r -eq 'cancelled|1|true')
-$fake = @(Get-Content $fakeLog | Where-Object { $_ -notlike 'free *' })
+$r = J "editor.value = 'Hello world\nBonjour'; syncFromEditor(); const res = await translateNonEnglish(); return JSON.stringify(editor.value) + '|' + res.includes('1 line already in English kept')"
+T 'Toolbar Translate to English with Google Cloud: English lines kept' $r ($r -eq '"Hello world\n[en] Bonjour"|true')
+$fake = @(Get-Content $fakeLog | Where-Object { $_ -notlike 'free *' -and $_ -notlike 'multi *' })
 $bad = @($fake | Where-Object { $_ -notmatch 'format=text' -or [int]([regex]::Match($_, 'max=(\d+)').Groups[1].Value) -gt 4500 })
 T 'Every request: format=text, no piece over 4,500 characters, key in the header' "$($fake.Count) requests, $($bad.Count) bad" ($fake.Count -ge 7 -and $bad.Count -eq 0 -and ($fake | Where-Object { $_ -match '^key=test-key-123' }).Count -ge 6)
 $r = J "await invoke('cmd_translate_key_set', { key: '' }); return String(await invoke('cmd_translate_key_status'))"

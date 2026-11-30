@@ -63,7 +63,7 @@ Start-Sleep -Milliseconds 1500
 $p = Pt "edLayer().querySelector('.spell-err').getClientRects()[0]"
 Click $p.x $p.y 'right'; Start-Sleep -Milliseconds 1200
 $r = J "return [...ctxMenu.querySelectorAll('.ctx-label')].map(e=>e.textContent).join('|')"
-T 'Misspelt word right-click shows suggestions' $r ($r -like 'misspelled*Add "mispeled" to dictionary|Ignore')
+T 'Misspelt word right-click shows suggestions' $r ($r -like 'misspelled*Add "mispeled" to dictionary|Ignore|Translate')
 $p = Pt "[...ctxMenu.querySelectorAll('button')].find(b=>b.textContent.trim()==='misspelled').getBoundingClientRect()"
 Click $p.x $p.y; Start-Sleep -Milliseconds 300
 $r = J "return JSON.stringify(editor.value)"
@@ -89,7 +89,7 @@ T 'Ctrl+Z undoes the outdent' $r ($r -eq '"\tone\n\ttwo\nthree"')
 # ---------- indent guides ----------
 J "editor.value='root\n\tlevel1\n\t\tlevel2\n        eight spaces'; editor.dispatchEvent(new Event('input')); return 1" | Out-Null
 Start-Sleep -Milliseconds 200
-$r = J "return edLayer().querySelectorAll('.ig').length + '|' + editorHighlight.textContent.length + '|' + editor.value.length"
+$r = J "return edLayer().querySelectorAll('.ig').length + '|' + (editor.isCodeMirror ? editor.api.view.state.doc.length : editorHighlight.textContent.length) + '|' + editor.value.length"
 T 'Indent guides drawn (1+2+2), text unchanged' $r ($r -eq '5|42|42')
 Shot 'guides'
 
@@ -177,8 +177,8 @@ T 'Saved file renamed on disk (language follows)' "$r old=$(Test-Path "$W\old na
 [IO.File]::WriteAllText("$W\taken.md", "x")
 $rn = J "const d=getActive(); window.__rn = renameDoc(d, 'taken.md').then(()=>'done', e=>'ERR '+e); return 1"
 Start-Sleep -Milliseconds 900
-$dlg = Has-Dialog
-Close-Dialogs | Out-Null
+# The message is notepad.md's own in-window dialog (dialogApi.message), not a Windows one.
+$dlg = (J "const ok = !!appDialogPending; if (ok) appDialogPending('ok'); return String(ok)") -eq 'true'
 $r = J "return getActive().path"
 T 'Renaming onto an existing file is refused' "$r dialog=$dlg rn=$rn" ($r -like '*\new name.md' -and $dlg)
 

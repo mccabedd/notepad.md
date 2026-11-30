@@ -11,20 +11,28 @@ public static class MS {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e);
-    public static POINT At(IntPtr h, int cx, int cy) { POINT p = new POINT(); p.X = cx; p.Y = cy; ClientToScreen(h, ref p); return p; }
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
+    // Real pixels (per-monitor v2): otherwise, on a monitor with other scaling than the main one,
+    // Windows scales these coordinates a second time and the clicks miss.
+    static IntPtr Real() { return SetThreadDpiAwarenessContext(new IntPtr(-4)); }
+    public static POINT At(IntPtr h, int cx, int cy) { IntPtr o = Real(); try { POINT p = new POINT(); p.X = cx; p.Y = cy; ClientToScreen(h, ref p); return p; } finally { SetThreadDpiAwarenessContext(o); } }
+    public static RECT WinRect(IntPtr h) { IntPtr o = Real(); try { RECT r; GetWindowRect(h, out r); return r; } finally { SetThreadDpiAwarenessContext(o); } }
     public static void Click(int x, int y, bool right) {
-        SetCursorPos(x, y); System.Threading.Thread.Sleep(250);
-        mouse_event(right ? 0x0008u : 0x0002u, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(60);
-        mouse_event(right ? 0x0010u : 0x0004u, 0, 0, 0, UIntPtr.Zero);
+        IntPtr o = Real();
+        try {
+            SetCursorPos(x, y); System.Threading.Thread.Sleep(250);
+            mouse_event(right ? 0x0008u : 0x0002u, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(60);
+            mouse_event(right ? 0x0010u : 0x0004u, 0, 0, 0, UIntPtr.Zero);
+        } finally { SetThreadDpiAwarenessContext(o); }
     }
 }
 "@ -ErrorAction SilentlyContinue
 $results = New-Object System.Collections.ArrayList
 function T([string]$name, $actual, [bool]$pass) { [void]$results.Add([pscustomobject]@{ Test = $name; Result = $(if ($pass) { 'PASS' } else { 'FAIL' }); Actual = "$actual" }) }
 function J([string]$js) { Eval "(async () => { try { $js } catch (e) { return 'EXC ' + e.message; } })()" }
-function Pt([string]$e) { $r = J "const r=($e); if(!r) return 'none'; return JSON.stringify({x:r.left+Math.min(30,r.width/2),y:r.top+r.height/2})"; return ($r | ConvertFrom-Json) }
+function Pt([string]$e) { $r = J "const r=($e); if(!r) return 'none'; return JSON.stringify({x:r.left+Math.min(30,r.width/2),y:r.top+r.height/2})"; if ($r -notlike '{*') { Write-Host "Pt($e): $r"; return $null }; return ($r | ConvertFrom-Json) }
 function Shot([string]$name) {
-    $rc = New-Object MS+RECT; [MS]::GetWindowRect($script:hwnd, [ref]$rc) | Out-Null
+    $rc = [MS]::WinRect($script:hwnd)
     $bmp = New-Object System.Drawing.Bitmap ($rc.R - $rc.L), ($rc.B - $rc.T); $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.CopyFromScreen($rc.L, $rc.T, 0, 0, $bmp.Size); $bmp.Save("$sp\r10-$name.png"); $g.Dispose(); $bmp.Dispose()
 }
@@ -53,7 +61,7 @@ T 'Open link in new window opens it' $r ($r -eq 'https://example.com/browse/MF-2
 MenuPick $p.x $p.y 1 ''
 $r = J "return String(window.__saved)"
 T 'Save link as starts saving that link' $r ($r -eq 'https://example.com/browse/MF-2741')
-$w = Pt "(()=>{const r=document.createRange(); const t=[...editorHighlight.childNodes].find(n=>n.nodeType===3 && n.nodeValue.includes('plain')); const i=t.nodeValue.indexOf('plain'); r.setStart(t,i); r.setEnd(t,i+5); return r.getClientRects()[0];})()"
+$w = Pt "(()=>{const r=document.createRange(); const tw=document.createTreeWalker(edLayer(), NodeFilter.SHOW_TEXT); let t=null; while (tw.nextNode()) { if (tw.currentNode.nodeValue.includes('plain')) { t=tw.currentNode; break; } } const i=t.nodeValue.indexOf('plain'); r.setStart(t,i); r.setEnd(t,i+5); return r.getClientRects()[0];})()"
 J "window.__opened=null; window.__copied=null; return 1" | Out-Null
 MenuPick $w.x $w.y 0 'plain'
 $r = J "return String(window.__opened) + '|' + String(window.__copied)"

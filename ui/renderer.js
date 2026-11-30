@@ -3553,6 +3553,10 @@ async function insertImage() {
 /* ---------- toolbar dispatch ---------- */
 
 function runToolbarCommand(cmd) {
+  if (cmd === 'translate-en') {
+    if (typeof translateNonEnglish === 'function') translateNonEnglish();
+    return;
+  }
   const pv = previewTarget();
   // BBCode tabs: the editor gets BBCode tags; in the preview, only what BBCode has.
   if (langInfo(getActive()).render === 'bbcode') {

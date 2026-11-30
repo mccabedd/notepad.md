@@ -43,11 +43,14 @@ function translateLangList() {
 /**
  * Translates the editor's selection (or the whole text when nothing is selected) into `target`.
  * Resolves to a short description of what happened (also shown in the status bar).
+ * opts.keepSame (the toolbar's Translate to English): always the whole document, and lines that
+ * are already in `target` stay exactly as they are; only the other lines are translated.
  */
-async function translateInEditor(target) {
+async function translateInEditor(target, opts = {}) {
   const doc = getActive();
   if (!doc || translateBusy) return 'busy';
   if (!target || !TRANSLATE_LANGS[target]) target = settings.translateTo || 'en';
+  const keepSame = !!opts.keepSame;
   const hasKey = await translateKeySaved();
   const provider = translateProvider(hasKey);
   if (provider === 'cloud' && !hasKey) {
@@ -60,7 +63,8 @@ async function translateInEditor(target) {
   const all = editor.value;
   let start = editor.selectionStart;
   let end = editor.selectionEnd;
-  const whole = start === end;
+  const caret = start;
+  const whole = keepSame || start === end;
   if (whole) {
     start = 0;
     end = all.length;
@@ -83,7 +87,7 @@ async function translateInEditor(target) {
   flashFindStatus('Translating into ' + translateLangName(target) + '...', 120000);
   let result;
   try {
-    result = await invoke('cmd_translate', { text, target, provider });
+    result = await invoke('cmd_translate', { text, target, provider, keepSame });
   } catch (e) {
     flashFindStatus('');
     updateStatusBar();
@@ -98,15 +102,31 @@ async function translateInEditor(target) {
     return 'changed';
   }
   if (result.text === text) {
-    flashFindStatus('Already in ' + translateLangName(target) + ': nothing changed.', 5000);
+    flashFindStatus(keepSame ? 'No text in another language found: nothing changed.' : 'Already in ' + translateLangName(target) + ': nothing changed.', 5000);
     return 'unchanged';
   }
   replaceEditorRange(start, end, result.text);
+  if (keepSame) {
+    // Only some lines changed: leave the caret near where it was rather than selecting everything.
+    const at = Math.min(caret, result.text.length);
+    editor.setSelectionRange(at, at);
+    const lines = (n) => fmtCount(n) + (n === 1 ? ' line' : ' lines');
+    const msg =
+      'Translated ' + lines(result.changed) + ' into ' + translateLangName(target) +
+      (result.kept ? '; ' + lines(result.kept) + ' already in ' + translateLangName(target) + ' kept as they were' : '') + '. Ctrl+Z undoes it.';
+    flashFindStatus(msg, 7000);
+    return msg;
+  }
   editor.setSelectionRange(start, start + result.text.length);
   const from = result.detected && TRANSLATE_LANGS[result.detected] ? ' from ' + translateLangName(result.detected) : '';
   const msg = 'Translated' + from + ' into ' + translateLangName(target) + ' (' + fmtCount(result.chars) + ' characters). Ctrl+Z undoes it.';
   flashFindStatus(msg, 6000);
   return msg;
+}
+
+/** Toolbar button: everything in the document that isn't English becomes English; English stays as it is. */
+function translateNonEnglish() {
+  return translateInEditor('en', { keepSame: true });
 }
 
 async function translateKeySaved() {

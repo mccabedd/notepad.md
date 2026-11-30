@@ -29,6 +29,8 @@ const BATCH_SEGS: usize = 100;
 const BATCH_CHARS: usize = 25_000;
 const FREE_HOST: &str = "https://translate.googleapis.com";
 const FREE_PATH: &str = "/translate_a/single?client=gtx&sl=auto&dt=t&tl=";
+/// Several lines at once, each with its own detected language (used to keep English lines as they are).
+const FREE_MULTI_PATH: &str = "/translate_a/t?client=gtx&sl=auto&format=text&tl=";
 /// The free endpoint takes one text per request: lines are joined with line breaks, up to this many characters.
 const FREE_BATCH_CHARS: usize = 4500;
 
@@ -261,7 +263,8 @@ fn google_error(body: &serde_json::Value, status: u16) -> String {
     if msg.is_empty() { format!("{} (HTTP {}).", base, status) } else { format!("{}: {}", base, msg) }
 }
 
-fn request(key: &str, cores: &[&str], target: &str) -> Result<(Vec<String>, Option<String>), String> {
+/// Google Cloud: the translations and, for each line, the language Google detected.
+fn request(key: &str, cores: &[&str], target: &str) -> Result<(Vec<String>, Vec<Option<String>>), String> {
     let body = serde_json::json!({ "q": cores, "target": target, "format": "text" }).to_string();
     let (url, proto) = endpoint(API_HOST, API_PATH);
     let config = format!(
@@ -279,9 +282,9 @@ fn request(key: &str, cores: &[&str], target: &str) -> Result<(Vec<String>, Opti
     if list.len() != cores.len() {
         return Err("Google Translate sent back a different number of lines than were sent.".into());
     }
-    let detected = list.iter().find_map(|t| t["detectedSourceLanguage"].as_str().map(String::from));
+    let langs = list.iter().map(|t| t["detectedSourceLanguage"].as_str().map(String::from)).collect();
     let texts = list.iter().map(|t| t["translatedText"].as_str().unwrap_or("").to_string()).collect();
-    Ok((texts, detected))
+    Ok((texts, langs))
 }
 
 /* ---------------- the free endpoint ---------------- */
@@ -324,6 +327,51 @@ fn request_free(cores: &[&str], target: &str) -> Result<(Vec<String>, Option<Str
     Ok((out, detected, 1 + cores.len()))
 }
 
+/// Reads the free multi-line endpoint's reply: [["translated", "detected"], ...], one per line
+/// (with a single line Google may send just ["translated", "detected"]).
+fn parse_multi(json: &str, n: usize) -> Option<Vec<(String, Option<String>)>> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let list = v.as_array()?;
+    let one = |item: &serde_json::Value| -> Option<(String, Option<String>)> {
+        match item {
+            serde_json::Value::String(s) => Some((s.clone(), None)),
+            serde_json::Value::Array(a) => Some((a.first()?.as_str()?.to_string(), a.get(1).and_then(|l| l.as_str()).map(String::from))),
+            _ => None,
+        }
+    };
+    if n == 1 && list.first().is_some_and(|f| f.is_string()) {
+        return Some(vec![(list[0].as_str()?.to_string(), list.get(1).and_then(|l| l.as_str()).map(String::from))]);
+    }
+    if list.len() != n {
+        return None;
+    }
+    list.iter().map(one).collect()
+}
+
+/// The free endpoint, line by line in one request: each line's translation and detected language.
+fn request_free_multi(cores: &[&str], target: &str) -> Result<(Vec<String>, Vec<Option<String>>), String> {
+    let (url, proto) = endpoint(FREE_HOST, &format!("{}{}", FREE_MULTI_PATH, target));
+    let mut config = format!("url = {}\nrequest = \"POST\"\n", config_quote(&url));
+    for c in cores {
+        config.push_str(&format!("data-urlencode = {}\n", config_quote(&format!("q={}", c))));
+    }
+    let (body, status) = curl(&config, proto)?;
+    match status {
+        200 => {
+            let list = parse_multi(&body, cores.len()).ok_or("Google Translate sent an unexpected reply.")?;
+            Ok(list.into_iter().map(|(t, l)| (t.trim().to_string(), l)).unzip())
+        }
+        429 | 503 => Err("Google Translate (free) is limiting requests from this PC just now. Try again later, or use your own Google Cloud key (Settings > Translate).".into()),
+        _ => Err(format!("Google Translate (free) didn't work (HTTP {}).", status)),
+    }
+}
+
+/// Lines Google says are already in `target` (e.g. "en", or "en-GB" for "en") are left alone.
+fn same_language(detected: Option<&str>, target: &str) -> bool {
+    let base = |s: &str| s.split('-').next().unwrap_or("").to_ascii_lowercase();
+    detected.is_some_and(|d| base(d) == base(target))
+}
+
 /// Groups for the free endpoint: whole lines, up to FREE_BATCH_CHARS characters (and BATCH_SEGS lines).
 fn free_batches(cores: &[&str]) -> Vec<std::ops::Range<usize>> {
     let mut out = Vec::new();
@@ -350,12 +398,19 @@ pub struct Translated {
     detected: Option<String>,
     chars: usize,
     requests: usize,
+    /// Lines that came back changed.
+    changed: usize,
+    /// keep_same: lines left as they were because they are already in `target`.
+    kept: usize,
 }
 
 /// Translates `text` into `target` (a language code such as "en" or "is"), with `provider`
 /// "free" (Google Translate's free web endpoint) or "cloud" (Google Cloud with the saved key).
+/// `keep_same` (the toolbar's Translate to English): each line's language is detected, and lines
+/// already in `target` are kept exactly as they were; only the others are replaced.
 #[tauri::command]
-pub async fn cmd_translate(app: tauri::AppHandle, text: String, target: String, provider: Option<String>) -> Result<Translated, String> {
+pub async fn cmd_translate(app: tauri::AppHandle, text: String, target: String, provider: Option<String>, keep_same: Option<bool>) -> Result<Translated, String> {
+    let keep_same = keep_same.unwrap_or(false);
     let target_ok = (2..=8).contains(&target.len()) && target.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     if !target_ok {
         return Err("Unknown language.".into());
@@ -366,27 +421,42 @@ pub async fn cmd_translate(app: tauri::AppHandle, text: String, target: String, 
     let cores: Vec<&str> = pieces.iter().filter(|p| !p.core.is_empty()).map(|p| p.core.as_str()).collect();
     let chars = cores.iter().map(|c| c.chars().count()).sum();
     if cores.is_empty() {
-        return Ok(Translated { text, detected: None, chars: 0, requests: 0 });
+        return Ok(Translated { text, detected: None, chars: 0, requests: 0, changed: 0, kept: 0 });
     }
-    let mut translated = Vec::with_capacity(cores.len());
-    let mut detected = None;
+    let mut translated: Vec<String> = Vec::with_capacity(cores.len());
+    let mut langs: Vec<Option<String>> = Vec::with_capacity(cores.len());
     let mut requests = 0;
     let groups = if free { free_batches(&cores) } else { batches(&cores) };
     for g in &groups {
-        let (t, d) = if free {
-            let (t, d, n) = request_free(&cores[g.clone()], &target)?;
+        let part = &cores[g.clone()];
+        let (t, l) = if free && keep_same {
+            requests += 1;
+            request_free_multi(part, &target)?
+        } else if free {
+            let (t, d, n) = request_free(part, &target)?;
             requests += n;
-            (t, d)
+            let l = vec![d; t.len()];
+            (t, l)
         } else {
             requests += 1;
-            request(&key, &cores[g.clone()], &target)?
+            request(&key, part, &target)?
         };
         translated.extend(t);
-        if detected.is_none() {
-            detected = d;
+        langs.extend(l);
+    }
+    let mut kept = 0;
+    if keep_same {
+        for (i, t) in translated.iter_mut().enumerate() {
+            if same_language(langs[i].as_deref(), &target) {
+                *t = cores[i].to_string();
+                kept += 1;
+            }
         }
     }
-    Ok(Translated { text: join_text(&pieces, &translated), detected, chars, requests })
+    let changed = translated.iter().zip(&cores).filter(|(t, c)| t.as_str() != **c).count();
+    // The language most lines came from (for "Translated from ...").
+    let detected = langs.iter().flatten().find(|l| !keep_same || !same_language(Some(l), &target)).cloned();
+    Ok(Translated { text: join_text(&pieces, &translated), detected, chars, requests, changed, kept })
 }
 
 #[cfg(test)]
@@ -465,6 +535,24 @@ mod tests {
         assert!(b.len() >= 3);
         assert!(b.iter().all(|r| r.len() * 1001 <= FREE_BATCH_CHARS));
         assert_eq!(b.iter().map(|r| r.len()).sum::<usize>(), 12);
+    }
+
+    #[test]
+    fn multi_replies_are_read() {
+        let r = r#"[["This line is already English.","en"],["This is a test.","is"],["Hello everyone","fr"]]"#;
+        let l = parse_multi(r, 3).unwrap();
+        assert_eq!(l[1], ("This is a test.".to_string(), Some("is".to_string())));
+        assert!(parse_multi(r, 2).is_none());
+        assert_eq!(parse_multi(r#"["Hello","fr"]"#, 1).unwrap()[0], ("Hello".to_string(), Some("fr".to_string())));
+        assert_eq!(parse_multi(r#"[["Hello","fr"]]"#, 1).unwrap()[0].0, "Hello");
+    }
+
+    #[test]
+    fn english_is_recognised() {
+        assert!(same_language(Some("en"), "en"));
+        assert!(same_language(Some("en-GB"), "en"));
+        assert!(!same_language(Some("is"), "en"));
+        assert!(!same_language(None, "en"));
     }
 
     #[test]
