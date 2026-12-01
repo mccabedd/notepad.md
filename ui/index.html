@@ -131,11 +131,11 @@
       <button id="adv-close" class="adv-close" title="Close the Advanced pane (the find bar stays open)">&#10005;</button>
     </div>
     <div class="adv-filters">
-      <label class="adv-field">From: <input id="adv-from" type="text" placeholder="line or time" title="Line number (120 or #120) or a time: 14:30, 2024-10-14 14:30:05, 20241014. Lines without a timestamp use the one before them." /></label>
-      <label class="adv-field">To: <input id="adv-to" type="text" placeholder="line or time" title="Inclusive, to the precision typed: 14:30 covers the whole minute, a date the whole day." /></label>
       <label class="adv-field">Find: <input id="adv-find" type="text" placeholder="term, term, ..." title="Comma-separated terms: a line is listed if it contains any of them (partial terms allowed). Tick Regex to use a regular expression instead. Same text as the Find box below." /></label>
       <label class="adv-field">Hide: <input id="adv-hide" type="text" placeholder="term, term, ..." title="Comma-separated terms to exclude (partial terms are allowed, e.g. batt, disp)." /></label>
-      <button id="adv-clear-filters" title="Empty From, To, Find and Hide">Clear filters</button>
+      <label class="adv-field">From: <input id="adv-from" type="text" placeholder="line or time" title="Line number (120 or #120) or a time: 14:30, 2024-10-14 14:30:05, 20241014. Lines without a timestamp use the one before them." /></label>
+      <label class="adv-field">To: <input id="adv-to" type="text" placeholder="line or time" title="Inclusive, to the precision typed: 14:30 covers the whole minute, a date the whole day." /></label>
+      <button id="adv-clear-filters" title="Empty Find, Hide, From and To">Clear filters</button>
       <span class="adv-sep"></span>
       <label class="adv-check"><input id="adv-case" type="checkbox" /> Match case</label>
       <label class="adv-check"><input id="adv-word" type="checkbox" /> Whole word</label>
@@ -170,7 +170,7 @@
     <button id="replace-one" title="Replace this match">Replace</button>
     <button id="replace-all" title="Replace every match (in Advanced mode: only in the listed lines)">Replace All</button>
     <button id="find-bookmark" title="Bookmark every line with a match, in the current bookmark colour">Bookmark All</button>
-    <label class="find-adv" title="Open the Advanced pane: line list with From/To/Find/Hide filters, regex, bookmarks (Ctrl+Shift+F)"><input id="find-advanced" type="checkbox" /> Advanced</label>
+    <label class="find-adv" title="Open the Advanced pane: line list with Find/Hide/From/To filters, regex, bookmarks (Ctrl+Shift+F)"><input id="find-advanced" type="checkbox" /> Advanced</label>
     <span id="find-status"></span>
     <button id="find-close" title="Close (Esc)">&#10005;</button>
   </div>

@@ -1,5 +1,5 @@
 /* Find bar (bottom of the window), the Advanced pane (a Timeline-style list of lines with
- * From/To/Find/Hide filters, coloured bookmarks and a context menu) and line bookmarks.
+ * Find/Hide/From/To filters, coloured bookmarks and a context menu) and line bookmarks.
  *
  * Loaded BEFORE renderer.js: everything here only touches renderer globals (docs, getActive,
  * editor, preview, ...) inside functions, never at load time. */
