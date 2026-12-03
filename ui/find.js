@@ -39,6 +39,10 @@ const advHeader = document.getElementById('adv-header');
 const advBody = document.getElementById('adv-body');
 const advSpacer = document.getElementById('adv-spacer');
 const advRows = document.getElementById('adv-rows');
+const advLevelsBtn = document.getElementById('adv-levels');
+const advLevelsPop = document.getElementById('adv-levels-pop');
+const advReadable = document.getElementById('adv-readable');
+const advLogSummary = document.getElementById('adv-log-summary');
 
 const BOOKMARK_COLOURS = ['Green', 'Orange', 'Red'];
 const ADV_ROW_HEIGHT = 22;
@@ -57,7 +61,9 @@ const findState = {
   paneHeight: 260,
   maximised: false,
   navLine: null, // { docId, line } briefly highlighted in the editor after jumping to a row
-  colWidths: { line: 70, time: 170, file: 160 },
+  colWidths: { line: 70, time: 170, file: 160, level: 90, source: 190, review: 175 },
+  levels: new Set(['All']), // log view: the ticked entries of "Choose levels" (this tab)
+  readableTime: false, // log view: show compact times (20261029T100158) as 2026-10-29 10:01:58 (this tab)
   inSel: null, // { docId, s, e }: "In selection" is on, and this is the text it searches
   history: { find: [], replace: [] }, // most recent first
 };
@@ -150,6 +156,229 @@ function lineTimes(doc) {
     c.times[i] = last;
   }
   return c;
+}
+
+/* ---------- log view: levels, sources and review flags ---------- */
+
+// The same line formats as the Noxturnal monitoring tool:
+//   20261029T100158 sys:info Logger : Started.                       (recording LOG.TXT)
+//   CODE;20261029T100158;event message                               (recording LOG.TXT events)
+//   2026-10-29 10:01:58,123 [thread] INFO Logger.Name - message      (detailed application log)
+// Other logs: a level word near the start of a line that has a time stamp.
+const LOG_STANDARD = /^\s*(\d{8}T\d{6})\s+([\w-]+):(info|debug|warning|error|fatal|critical)\s+(.*)$/i;
+const LOG_EVENT = /^\s*([^;]+);(\d{8}T\d{6});(event)(?:;|[ \t]+)?(.*)$/i;
+const LOG_DETAILED = /^\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}) \[([^\]]+)\]\s+(trace|debug|info|warn|warning|error|fatal|critical)\s+(\S+)\s+-\s+(.*)$/i;
+const LOG_GENERIC_LEVEL = /(?:^|[\s[|:(<])(trace|debug|info|information|notice|warn|warning|error|err|fatal|critical|crit)(?=[\s\]|:)>]|$)/i;
+const LOG_REVIEW_WORDS = /\b(error|failed|failure|exception|fault|reset reason|not found|missing|calibration required)\b/i;
+const LOG_SEVERE = new Set(['warning', 'error', 'fatal', 'critical']);
+
+/** True for .log files, and .txt files with "log" in the name: Advanced Find shows them as a log. */
+function isLogDoc(doc) {
+  const name = ((doc && doc.path) || '').split(/[\\/]/).pop().toLowerCase();
+  return /\.log$/.test(name) || (/\.txt$/.test(name) && name.includes('log'));
+}
+
+/** The log view is on when the Advanced pane is open on a log file. */
+function logMode() {
+  return isLogDoc(getActive());
+}
+
+function normaliseLevel(w) {
+  w = w.toLowerCase();
+  if (w === 'warn') return 'warning';
+  if (w === 'err') return 'error';
+  if (w === 'crit') return 'critical';
+  if (w === 'information' || w === 'notice') return 'info';
+  return w;
+}
+
+/** Per line: time as logged, level, source and review flag (cached with the line index). */
+function logInfo(doc) {
+  const c = lineTimes(doc);
+  if (c.log) return c.log;
+  const n = c.lines.length;
+  const stamp = new Array(n);
+  const level = new Array(n);
+  const source = new Array(n);
+  const review = new Array(n);
+  const counts = { error: 0, warning: 0, info: 0, debug: 0, trace: 0, event: 0, other: 0, review: 0 };
+  let detailed = 0;
+  for (let i = 0; i < n; i++) {
+    const line = c.lines[i];
+    if (!line.trim()) {
+      stamp[i] = level[i] = source[i] = review[i] = '';
+      continue;
+    }
+    const head = line.length > 4000 ? line.slice(0, 4000) : line;
+    let ts = '';
+    let lv = 'other';
+    let src = 'Unclassified log line';
+    let msg = head.trim();
+    let m;
+    if ((m = LOG_STANDARD.exec(head))) {
+      ts = m[1];
+      src = m[2];
+      lv = m[3].toLowerCase();
+      msg = m[4];
+    } else if ((m = LOG_EVENT.exec(head))) {
+      ts = m[2];
+      src = 'Event code ' + m[1].trim() + ' · ' + m[3];
+      lv = 'event';
+      msg = m[4];
+    } else if ((m = LOG_DETAILED.exec(head))) {
+      ts = m[1];
+      lv = normaliseLevel(m[3]);
+      src = m[4];
+      msg = m[5];
+      detailed++;
+    } else if (c.stamps[i]) {
+      ts = c.stamps[i];
+      const g = LOG_GENERIC_LEVEL.exec(head.slice(0, 160));
+      if (g) {
+        lv = normaliseLevel(g[1]);
+        src = '';
+      }
+    }
+    const rv = LOG_SEVERE.has(lv) ? 'Explicit log severity' : LOG_REVIEW_WORDS.test(msg) ? 'Review keyword' : '';
+    stamp[i] = ts;
+    level[i] = lv;
+    source[i] = src;
+    review[i] = rv;
+    if (lv === 'fatal' || lv === 'critical') counts.error++;
+    else counts[lv] = (counts[lv] || 0) + 1;
+    if (rv) counts.review++;
+  }
+  // A file that ends with a line break has an empty last "line": not an entry.
+  const entries = n && c.lines[n - 1] === '' ? n - 1 : n;
+  c.log = { stamp, level, source, review, counts, entries, detailed: detailed > 0 };
+  return c.log;
+}
+
+/** "Choose levels" entries: [key, label]. Detailed logs have Trace where recording logs have Events. */
+function logLevelOptions(info) {
+  return [
+    ['All', 'All levels'],
+    ['Errors', 'Errors'],
+    ['Warnings', 'Warnings'],
+    ['Info', 'Info'],
+    ['Debug', 'Debug'],
+    info && info.detailed ? ['Trace', 'Trace'] : ['Events', 'Events'],
+    ['Other', 'Other / unparsed'],
+    ['Review', 'Review prompts'],
+    ['Bookmarks', 'Bookmarks'],
+  ];
+}
+
+function logLevelCount(info, key, doc) {
+  const k = info.counts;
+  switch (key) {
+    case 'Errors': return k.error;
+    case 'Warnings': return k.warning;
+    case 'Info': return k.info;
+    case 'Debug': return k.debug;
+    case 'Trace': return k.trace;
+    case 'Events': return k.event;
+    case 'Other': return k.other;
+    case 'Review': return k.review;
+    case 'Bookmarks': return Object.keys((doc && doc.bookmarks) || {}).length;
+    default: return info.entries;
+  }
+}
+
+/** Whether a line passes "Choose levels" (empty lines only show with All levels, as in the monitoring tool). */
+function logLevelMatches(info, i, bookmarked) {
+  const sel = findState.levels;
+  if (!sel.size || sel.has('All')) return true;
+  const lv = info.level[i];
+  for (const key of sel) {
+    if (key === 'Bookmarks' && bookmarked) return true;
+    if (key === 'Errors' && (lv === 'error' || lv === 'fatal' || lv === 'critical')) return true;
+    if (key === 'Warnings' && lv === 'warning') return true;
+    if (key === 'Info' && lv === 'info') return true;
+    if (key === 'Debug' && lv === 'debug') return true;
+    if (key === 'Trace' && lv === 'trace') return true;
+    if (key === 'Events' && lv === 'event') return true;
+    if (key === 'Other' && lv === 'other') return true;
+    if (key === 'Review' && info.review[i]) return true;
+  }
+  return false;
+}
+
+/** Readable time: 20261029T100158 -> 2026-10-29 10:01:58 (other formats are already readable). */
+function readableStamp(s) {
+  if (!s || !findState.readableTime) return s || '';
+  const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})([.,]\d{1,6})?$/.exec(s);
+  return m ? m[1] + '-' + m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5] + ':' + m[6] + (m[7] ? ',' + m[7].slice(1) : '') : s;
+}
+
+/** Time column text: in the log view the time as logged (or readable), otherwise the stamp found. */
+function timeCellText(r) {
+  if (logMode()) return readableStamp(logInfo(r.doc).stamp[r.line] || lineTimes(r.doc).stamps[r.line] || '');
+  return lineTimes(r.doc).stamps[r.line] || '';
+}
+
+function updateLogSummary() {
+  const doc = getActive();
+  const on = advancedActive() && logMode();
+  document.querySelectorAll('.adv-log-only').forEach((el) => el.classList.toggle('hidden', !on));
+  advGrid.classList.toggle('log-mode', on);
+  if (!on) {
+    hideLevelsPopup();
+    return;
+  }
+  const info = logInfo(doc);
+  const k = info.counts;
+  const name = tabTitle(doc);
+  const s = info.detailed
+    ? name + ' · ' + fmtCount(info.entries) + ' entries: ' + fmtCount(k.error) + ' errors, ' + fmtCount(k.warning) + ' warnings, ' + fmtCount(k.info) + ' info, ' + fmtCount(k.debug) + ' debug, ' + fmtCount(k.trace) + ' trace, ' + fmtCount(k.other + k.event) + ' other.'
+    : name + ' · ' + fmtCount(info.entries) + ' entries: ' + fmtCount(k.error) + ' errors, ' + fmtCount(k.warning) + ' warnings, ' + fmtCount(k.info) + ' info, ' + fmtCount(k.debug + k.trace) + ' debug, ' + fmtCount(k.event + k.other) + ' events/other.';
+  advLogSummary.textContent = s + ' Explicit error and warning levels are not a diagnosis.';
+  advLogSummary.title = advLogSummary.textContent;
+  const sel = findState.levels;
+  advLevelsBtn.textContent = (sel.has('All') ? 'Choose levels' : [...sel].map((key) => (logLevelOptions(info).find((o) => o[0] === key) || [key, key])[1]).join(', ')) + ' ▾';
+}
+
+function hideLevelsPopup() {
+  if (advLevelsPop.classList.contains('hidden')) return;
+  advLevelsPop.classList.add('hidden');
+  advLevelsBtn.setAttribute('aria-expanded', 'false');
+}
+
+function renderLevelsPopup() {
+  const doc = getActive();
+  const info = logInfo(doc);
+  advLevelsPop.innerHTML = logLevelOptions(info)
+    .map(([key, label]) =>
+      '<label class="' + (key === 'All' ? 'all' : '') + '" role="menuitemcheckbox"><input type="checkbox" data-level="' + key + '"' + (findState.levels.has(key) ? ' checked' : '') + ' /> ' + escapeHtml(label) + '<span class="count">' + fmtCount(logLevelCount(info, key, doc)) + '</span></label>'
+    )
+    .join('');
+}
+
+function showLevelsPopup() {
+  renderLevelsPopup();
+  advLevelsPop.classList.remove('hidden');
+  advLevelsBtn.setAttribute('aria-expanded', 'true');
+  const b = advLevelsBtn.getBoundingClientRect();
+  const h = advLevelsPop.offsetHeight;
+  const below = b.bottom + 2;
+  advLevelsPop.style.left = Math.max(4, Math.min(b.left, window.innerWidth - advLevelsPop.offsetWidth - 4)) + 'px';
+  advLevelsPop.style.top = (below + h > window.innerHeight - 4 ? Math.max(4, b.top - h - 2) : below) + 'px';
+}
+
+function setLogLevel(key, on) {
+  const sel = findState.levels;
+  if (key === 'All') {
+    sel.clear();
+    sel.add('All');
+  } else {
+    sel.delete('All');
+    if (on) sel.add(key);
+    else sel.delete(key);
+    if (!sel.size) sel.add('All');
+  }
+  renderLevelsPopup();
+  refreshFind(false);
+  scheduleSessionSave();
 }
 
 /* ---------- From / To range ---------- */
@@ -325,9 +554,14 @@ function computeRows() {
   const rows = [];
   let total = 0;
   lastRangeInfo = { error: null, desc: '', note: '' };
+  const log = logMode();
+  const levelsOn = log && !findState.levels.has('All');
   for (const doc of scopeDocs()) {
     const c = lineTimes(doc);
-    total += c.lines.length;
+    const info = levelsOn ? logInfo(doc) : null;
+    // Log view: the empty "line" after a file's last line break is not an entry.
+    const n = log && c.lines.length > 1 && c.lines[c.lines.length - 1] === '' ? c.lines.length - 1 : c.lines.length;
+    total += n;
     const range = parseRange(advFrom.value, advTo.value, c);
     if (range.error) lastRangeInfo.error = range.error;
     else if (range.active) {
@@ -342,11 +576,12 @@ function computeRows() {
     } else if (m && m.error) matchLines = new Set();
     const bms = doc.bookmarks || {};
     const removed = removedSet(doc);
-    for (let i = 0; i < c.lines.length; i++) {
+    for (let i = 0; i < n; i++) {
       if (removed.has(i)) continue;
       let ok = true;
       if (useRange && !range.matches(i + 1, c.times[i])) ok = false;
       if (ok && matchLines && !matchLines.has(i)) ok = false;
+      if (ok && info && !logLevelMatches(info, i, !!bms[i])) ok = false;
       if (ok && hide.length) {
         const low = c.lines[i].toLowerCase();
         if (hide.some((h) => (h.re ? h.re.test(low) : low.includes(h)))) ok = false;
@@ -377,6 +612,8 @@ function sortRows(rows) {
     };
   } else if (k === 'file') {
     cmp = (a, b) => tabTitle(a.doc).localeCompare(tabTitle(b.doc)) * d || a.line - b.line;
+  } else if (k === 'level' || k === 'source' || k === 'review') {
+    cmp = (a, b) => (logInfo(a.doc)[k][a.line] || '').localeCompare(logInfo(b.doc)[k][b.line] || '') * d || byDocLine(a, b);
   } else if (k === 'text') {
     cmp = (a, b) => lineIndex(a.doc).lines[a.line].localeCompare(lineIndex(b.doc).lines[b.line]) * d || byDocLine(a, b);
   } else {
@@ -398,6 +635,7 @@ function refreshAdvanced() {
   const keys = new Set(rows.map((r) => r.key));
   for (const k of [...findState.selected]) if (!keys.has(k)) findState.selected.delete(k);
   findState.current = prevCurrentKey ? rows.findIndex((r) => r.key === prevCurrentKey) : -1;
+  updateLogSummary();
   updateAdvancedStatus(matcher);
   renderGrid();
   renderHeader();
@@ -406,11 +644,12 @@ function refreshAdvanced() {
 function updateAdvancedStatus(matcher) {
   const shown = findState.rows.length;
   const total = findState.total;
+  const unit = logMode() ? ' entries.' : ' lines.';
   let s;
   if (matcher && matcher.error) s = '⚠ ' + matcher.error;
-  else if (lastRangeInfo.error) s = '⚠ ' + lastRangeInfo.error + '  The range is not applied; showing ' + fmtCount(shown) + ' of ' + fmtCount(total) + ' lines.';
+  else if (lastRangeInfo.error) s = '⚠ ' + lastRangeInfo.error + '  The range is not applied; showing ' + fmtCount(shown) + ' of ' + fmtCount(total) + unit;
   else
-    s = 'Showing ' + fmtCount(shown) + ' of ' + fmtCount(total) + ' lines.' + (lastRangeInfo.desc ? '  ' + lastRangeInfo.desc : '') + (lastRangeInfo.note ? ' ' + lastRangeInfo.note : '');
+    s = 'Showing ' + fmtCount(shown) + ' of ' + fmtCount(total) + unit + (lastRangeInfo.desc ? '  ' + lastRangeInfo.desc : '') + (lastRangeInfo.note ? ' ' + lastRangeInfo.note : '');
   const removed = scopeDocs().reduce((n, d) => n + removedSet(d).size, 0);
   if (removed) s += '  ' + fmtCount(removed) + ' removed (Reset brings them back).';
   advStatus.textContent = s;
@@ -453,6 +692,7 @@ function renderGrid() {
   advRows.style.transform = 'translateY(' + first * ADV_ROW_HEIGHT + 'px)';
   const matcher = buildMatcher();
   const showFile = advScope.value === 'all';
+  const log = logMode();
   advGrid.classList.toggle('show-file', showFile);
   let html = '';
   for (let i = first; i < last; i++) {
@@ -464,17 +704,28 @@ function renderGrid() {
     if (findState.selected.has(r.key)) cls += ' selected';
     if (i === findState.current) cls += ' current';
     if (bm) cls += ' bm bm-' + bm.toLowerCase();
+    let logCells = '';
+    if (log) {
+      const info = logInfo(r.doc);
+      const lv = info.level[r.line] || '';
+      const lvCls = lv === 'error' || lv === 'fatal' || lv === 'critical' ? ' lv-error' : lv === 'warning' ? ' lv-warning' : '';
+      logCells =
+        '<span class="c c-level' + lvCls + '">' + escapeHtml(lv) + '</span>' +
+        '<span class="c c-source">' + escapeHtml(info.source[r.line] || '') + '</span>' +
+        '<span class="c c-review">' + escapeHtml(info.review[r.line] || '') + '</span>';
+    }
     html +=
       '<div class="' + cls + '" data-i="' + i + '">' +
       '<span class="c c-line">' + (r.line + 1) + '</span>' +
-      '<span class="c c-time">' + escapeHtml(c.stamps[r.line] || '') + '</span>' +
+      '<span class="c c-time">' + escapeHtml(timeCellText(r)) + '</span>' +
       (showFile ? '<span class="c c-file">' + escapeHtml(tabTitle(r.doc)) + '</span>' : '') +
+      logCells +
       '<span class="c c-text" title="' + escapeHtml(text.slice(0, 500)).replace(/"/g, '&quot;') + '">' + highlightLineHtml(text, matcher) + '</span>' +
       '</div>';
   }
   advRows.innerHTML = html;
   if (!rows.length) {
-    advRows.innerHTML = '<div class="adv-empty">' + (findInput.value || advFrom.value || advTo.value || advHide.value ? 'No lines match the filters.' : 'This document is empty.') + '</div>';
+    advRows.innerHTML = '<div class="adv-empty">' + (findInput.value || advFrom.value || advTo.value || advHide.value || (log && !findState.levels.has('All')) ? 'No lines match the filters.' : 'This document is empty.') + '</div>';
   }
 }
 
@@ -485,8 +736,24 @@ const COLUMNS = [
   { key: 'text', label: 'Text', cls: 'c-text' },
 ];
 
+// Log view: the columns of the monitoring tool's LOG.TXT tab.
+const LOG_COLUMNS = [
+  { key: 'line', label: 'Line #', cls: 'c-line' },
+  { key: 'time', label: 'Time (as logged)', cls: 'c-time' },
+  { key: 'file', label: 'File', cls: 'c-file' },
+  { key: 'level', label: 'Level', cls: 'c-level' },
+  { key: 'source', label: 'Source', cls: 'c-source' },
+  { key: 'review', label: 'Review flag', cls: 'c-review' },
+  { key: 'text', label: 'Original log line', cls: 'c-text' },
+];
+
 function renderHeader() {
-  advHeader.innerHTML = COLUMNS.map((col) => {
+  const log = logMode();
+  if (!log && ['level', 'source', 'review'].includes(findState.sortKey)) {
+    findState.sortKey = 'line';
+    findState.sortDir = 1;
+  }
+  advHeader.innerHTML = (log ? LOG_COLUMNS : COLUMNS).map((col) => {
     const arrow = findState.sortKey === col.key ? (findState.sortDir > 0 ? ' ▲' : ' ▼') : '';
     const resizer = col.key === 'text' ? '' : '<span class="col-resize" data-col="' + col.key + '"></span>';
     return '<span class="c ' + col.cls + '" data-sort="' + col.key + '">' + col.label + arrow + resizer + '</span>';
@@ -627,7 +894,7 @@ function bookmarksChanged() {
   scheduleOverlay();
   scheduleSessionSave();
   if (advancedActive()) {
-    if (findState.addBookmarks) refreshAdvanced();
+    if (findState.addBookmarks || (logMode() && findState.levels.has('Bookmarks'))) refreshAdvanced();
     else renderGrid();
   }
 }
@@ -1006,7 +1273,7 @@ function applyAdvancedVisibility() {
   if (show) {
     renderHeader();
     refreshAdvanced();
-  }
+  } else updateLogSummary();
   matcherCache.key = null;
 }
 
@@ -1362,7 +1629,13 @@ function copyRows(rows, what) {
     .map((r) => {
       const c = lineTimes(r.doc);
       if (what === 'numbers') return String(r.line + 1);
-      if (what === 'table') return [r.line + 1, c.stamps[r.line] || '', tabTitle(r.doc), c.lines[r.line]].join('\t');
+      if (what === 'table') {
+        if (logMode()) {
+          const info = logInfo(r.doc);
+          return [r.line + 1, timeCellText(r), tabTitle(r.doc), info.level[r.line], info.source[r.line], info.review[r.line], c.lines[r.line]].join('\t');
+        }
+        return [r.line + 1, c.stamps[r.line] || '', tabTitle(r.doc), c.lines[r.line]].join('\t');
+      }
       return c.lines[r.line];
     })
     .join('\n');
@@ -1380,8 +1653,9 @@ function removeRows(rows) {
 function cellTextFor(r, col, rowEl) {
   const c = lineTimes(r.doc);
   if (col === 'line') return String(r.line + 1);
-  if (col === 'time') return c.stamps[r.line] || '';
+  if (col === 'time') return timeCellText(r);
   if (col === 'file') return tabTitle(r.doc);
+  if (col === 'level' || col === 'source' || col === 'review') return logInfo(r.doc)[col][r.line] || '';
   const sel = window.getSelection();
   const selText = sel && rowEl && rowEl.contains(sel.anchorNode) ? sel.toString().trim() : '';
   return selText || c.lines[r.line].trim();
@@ -1420,7 +1694,7 @@ function showRowMenu(x, y, rowEl, col) {
   if (cell) items.push({ label: 'Copy ' + quoteLabel(cell), icon: '⧉', action: () => clipboard.writeText(cell) });
   items.push({ label: many ? 'Copy ' + fmtCount(rows.length) + ' lines' : 'Copy line', icon: '⧉', gesture: 'Ctrl+C', action: () => copyRows(rows, 'text') });
   items.push({ label: many ? 'Copy line numbers' : 'Copy line number', icon: '#', gesture: 'Ctrl+Shift+C', action: () => copyRows(rows, 'numbers') });
-  items.push({ label: 'Copy as table (line, time, file, text)', icon: '⧉', action: () => copyRows(rows, 'table') });
+  items.push({ label: logMode() ? 'Copy as table (line, time, file, level, source, review flag, text)' : 'Copy as table (line, time, file, text)', icon: '⧉', action: () => copyRows(rows, 'table') });
   items.push('sep');
   if (rv) {
     items.push({ label: 'Show from here   (' + rv + ')', icon: '↓', action: () => setFilterBox(advFrom, rv) });
@@ -1489,7 +1763,14 @@ function onGridKeyDown(e) {
 
 /* ---------- remembered state ---------- */
 
-function captureFindState() {
+/* ---------- per-tab find bar ---------- */
+
+// Each tab has its own find bar: open or closed, Advanced or not, and its own Find / Replace /
+// Hide / From / To text, levels and Readable time. Match case, Whole word, Regex, Wildcard, In,
+// the pane's size and columns, and the recent searches are shared by all tabs.
+let findOwnerId = null; // the tab whose find bar is on screen
+
+function snapshotTabFind() {
   return {
     open: !findBar.classList.contains('hidden'),
     advanced: advToggle.checked,
@@ -1498,12 +1779,89 @@ function captureFindState() {
     from: advFrom.value,
     to: advTo.value,
     hide: advHide.value,
+    addBookmarks: findState.addBookmarks,
+    levels: [...findState.levels],
+    readableTime: findState.readableTime,
+  };
+}
+
+function cleanTabFind(s) {
+  if (!s || typeof s !== 'object') return null;
+  const str = (v) => (typeof v === 'string' ? v : '');
+  const levels = Array.isArray(s.levels) ? s.levels.filter((v) => typeof v === 'string') : [];
+  return {
+    open: !!s.open,
+    advanced: !!s.advanced,
+    find: str(s.find),
+    replace: str(s.replace),
+    from: str(s.from),
+    to: str(s.to),
+    hide: str(s.hide),
+    addBookmarks: !!s.addBookmarks,
+    levels: levels.length ? levels : ['All'],
+    readableTime: !!s.readableTime,
+  };
+}
+
+/** What a tab's find bar needs in session.json (nothing for a tab that never used it). */
+function tabFindForSession(doc) {
+  const s = doc.id === findOwnerId ? snapshotTabFind() : doc.findUi;
+  if (!s) return undefined;
+  const used = s.open || s.find || s.replace || s.from || s.to || s.hide || s.addBookmarks || s.readableTime || (s.levels && !(s.levels.length === 1 && s.levels[0] === 'All'));
+  return used ? s : undefined;
+}
+
+function applyTabFind(s) {
+  s = cleanTabFind(s) || cleanTabFind({});
+  hideLevelsPopup();
+  findInput.value = advFind.value = s.find;
+  replaceInput.value = s.replace;
+  advFrom.value = s.from;
+  advTo.value = s.to;
+  advHide.value = s.hide;
+  findState.addBookmarks = s.addBookmarks;
+  advAddBm.checked = s.addBookmarks;
+  advAddBmLabel.textContent = s.addBookmarks ? 'Remove Bookmarks' : 'Add Bookmarks';
+  findState.levels = new Set(s.levels);
+  findState.readableTime = s.readableTime;
+  advReadable.checked = s.readableTime;
+  advToggle.checked = s.advanced;
+  findState.rows = [];
+  findState.selected.clear();
+  findState.anchor = -1;
+  findState.current = -1;
+  findState.matches = [];
+  findState.index = -1;
+  findState.navLine = null;
+  setInSelection(null);
+  clearTimeout(findTimer);
+  matcherCache.key = null;
+  findBar.classList.toggle('hidden', !s.open);
+  applyAdvancedVisibility();
+  if (s.open) refreshFind(false);
+  else {
+    clearPreviewFindHighlights();
+    scheduleOverlay();
+  }
+}
+
+/** Called whenever a tab is shown: puts the old tab's find bar away and brings out the new one's. */
+function syncFindToActiveTab() {
+  if (findOwnerId === activeId) return;
+  const prev = findOwnerId !== null ? docs.find((d) => d.id === findOwnerId) : null;
+  if (prev) prev.findUi = snapshotTabFind();
+  findOwnerId = activeId;
+  const doc = getActive();
+  applyTabFind(doc && doc.findUi);
+}
+
+function captureFindState() {
+  return {
     matchCase: advCase.checked,
     wholeWord: advWord.checked,
     regex: advRegex.checked,
     wildcard: advWild.checked,
     scope: advScope.value,
-    addBookmarks: findState.addBookmarks,
     paneHeight: findState.paneHeight,
     maximised: findState.maximised,
     sortKey: findState.sortKey,
@@ -1514,21 +1872,23 @@ function captureFindState() {
   };
 }
 
+/** Shared settings from session.json, then the active tab's own find bar. */
 function restoreFindState(s) {
-  if (!s) return;
-  findInput.value = advFind.value = s.find || '';
-  replaceInput.value = s.replace || '';
-  advFrom.value = s.from || '';
-  advTo.value = s.to || '';
-  advHide.value = s.hide || '';
+  if (s) restoreSharedFindState(s);
+  // Sessions from v2.0.5 and earlier had one find bar for all tabs: it becomes the active tab's.
+  const active = getActive();
+  if (s && active && !docs.some((d) => d.findUi) && ('open' in s || 'find' in s)) active.findUi = cleanTabFind(s);
+  findOwnerId = null;
+  syncFindToActiveTab();
+}
+
+function restoreSharedFindState(s) {
   advCase.checked = !!s.matchCase;
   advWord.checked = !!s.wholeWord;
   advRegex.checked = !!s.regex;
   advWild.checked = !s.regex && !!s.wildcard;
   advScope.value = s.scope === 'all' ? 'all' : 'tab';
-  findState.addBookmarks = !!s.addBookmarks;
-  advAddBm.checked = findState.addBookmarks;
-  advAddBmLabel.textContent = findState.addBookmarks ? 'Remove Bookmarks' : 'Add Bookmarks';
+  advFind.placeholder = advRegex.checked ? 'regular expression' : advWild.checked ? 'term*, *term, ...' : 'term, term, ...';
   if (s.paneHeight >= 100) findState.paneHeight = s.paneHeight;
   findState.maximised = !!s.maximised;
   advMax.textContent = findState.maximised ? 'Restore' : 'Maximize';
@@ -1538,13 +1898,7 @@ function restoreFindState(s) {
   const strings = (a) => (Array.isArray(a) ? a.filter((v) => typeof v === 'string' && v).slice(0, FIND_HISTORY_MAX) : []);
   findState.history = { find: strings(s.findHistory), replace: strings(s.replaceHistory) };
   syncFindToggles();
-  advToggle.checked = !!s.advanced;
   matcherCache.key = null;
-  if (s.open) {
-    findBar.classList.remove('hidden');
-    applyAdvancedVisibility();
-    refreshFind(false);
-  } else applyAdvancedVisibility();
 }
 
 /** Shows the Match case / Whole word / Regex settings on the find bar's buttons. */
@@ -1603,9 +1957,44 @@ function wireFind() {
   });
   advPrevBm.addEventListener('click', () => navigateBookmarkBlock(-1));
   advNextBm.addEventListener('click', () => navigateBookmarkBlock(1));
+  // Log view: Choose levels (stays open while ticking; closes on a click elsewhere or Esc) and Readable time.
+  advLevelsBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (advLevelsPop.classList.contains('hidden')) showLevelsPopup();
+    else hideLevelsPopup();
+  });
+  advLevelsPop.addEventListener('change', (e) => {
+    const box = e.target.closest('input[data-level]');
+    if (box) setLogLevel(box.dataset.level, box.checked);
+  });
+  document.addEventListener(
+    'mousedown',
+    (e) => {
+      if (!advLevelsPop.classList.contains('hidden') && !advLevelsPop.contains(e.target) && e.target !== advLevelsBtn) hideLevelsPopup();
+    },
+    true
+  );
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key === 'Escape' && !advLevelsPop.classList.contains('hidden')) {
+        e.stopPropagation();
+        hideLevelsPopup();
+        advLevelsBtn.focus();
+      }
+    },
+    true
+  );
+  window.addEventListener('resize', hideLevelsPopup);
+  advReadable.addEventListener('change', () => {
+    findState.readableTime = advReadable.checked;
+    renderGrid();
+    scheduleSessionSave();
+  });
   advClearFilters.addEventListener('click', () => {
     advFrom.value = advTo.value = advHide.value = '';
     findInput.value = advFind.value = '';
+    findState.levels = new Set(['All']);
     matcherCache.key = null;
     refreshFind(false);
     scheduleSessionSave();
@@ -1614,6 +2003,7 @@ function wireFind() {
     advFrom.value = advTo.value = advHide.value = '';
     findInput.value = advFind.value = '';
     for (const d of docs) d.removedLines = new Set();
+    findState.levels = new Set(['All']);
     findState.addBookmarks = false;
     advAddBm.checked = false;
     advAddBmLabel.textContent = 'Add Bookmarks';
@@ -1720,10 +2110,10 @@ function wireFind() {
     const i = Number(rowEl.dataset.i);
     const r = findState.rows[i];
     const cellEl = e.target.closest('.c');
-    const col = cellEl ? (cellEl.className.match(/c-(line|time|file|text)/) || [])[1] : null;
+    const col = cellEl ? (cellEl.className.match(/c-(line|time|file|level|source|review|text)/) || [])[1] : null;
     if (r && (col === 'time' || col === 'text')) {
       const c = lineTimes(r.doc);
-      const value = col === 'time' ? c.stamps[r.line] || '' : c.lines[r.line];
+      const value = col === 'time' ? timeCellText(r) : c.lines[r.line];
       const sel = window.getSelection();
       if (sel) sel.removeAllRanges(); // the double-click selected a word
       if (!value) {
@@ -1741,7 +2131,7 @@ function wireFind() {
     if (!rowEl) return;
     e.preventDefault();
     const cellEl = e.target.closest('.c');
-    const col = cellEl ? (cellEl.className.match(/c-(line|time|file|text)/) || [])[1] : 'text';
+    const col = cellEl ? (cellEl.className.match(/c-(line|time|file|level|source|review|text)/) || [])[1] : 'text';
     showRowMenu(e.clientX, e.clientY, rowEl, col || 'text');
   });
 

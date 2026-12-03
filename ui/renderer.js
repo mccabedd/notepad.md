@@ -1974,17 +1974,55 @@ function addCodeCopyButtons() {
     btn.className = 'code-copy-btn';
     btn.title = 'Copy code';
     btn.setAttribute('contenteditable', 'false');
-    btn.innerHTML =
-      '<svg viewBox="0 0 20 20" width="13" height="13"><rect x="7" y="7" width="9" height="9" rx="1.3" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="4" y="4" width="9" height="9" rx="1.3" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
+    btn.innerHTML = CODE_COPY_ICON;
     pre.appendChild(btn);
   });
 }
 
+const CODE_COPY_ICON =
+  '<svg viewBox="0 0 20 20" width="13" height="13"><rect x="7" y="7" width="9" height="9" rx="1.3" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="4" y="4" width="9" height="9" rx="1.3" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
+const CODE_COPIED_ICON =
+  '<svg viewBox="0 0 20 20" width="13" height="13"><path d="M4.5 10.5l3.5 3.5 7.5-8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
 async function copyCodeBlock(pre) {
+  const btn = pre.querySelector(':scope > .code-copy-btn');
   const clone = pre.cloneNode(true);
-  const btn = clone.querySelector('.code-copy-btn');
-  if (btn) btn.remove();
-  await clipboard.writeText(clone.textContent);
+  const cloneBtn = clone.querySelector('.code-copy-btn');
+  if (cloneBtn) cloneBtn.remove();
+  try {
+    await clipboard.writeText(clone.textContent);
+  } catch (err) {
+    showToast('Could not copy the code');
+    return;
+  }
+  if (btn) {
+    clearTimeout(btn._copiedTimer);
+    btn.innerHTML = CODE_COPIED_ICON;
+    btn.classList.add('copied');
+    btn.title = 'Copied';
+    btn._copiedTimer = setTimeout(() => {
+      btn.innerHTML = CODE_COPY_ICON;
+      btn.classList.remove('copied');
+      btn.title = 'Copy code';
+    }, 2000);
+  }
+  showToast('Code Copied');
+}
+
+/** A small message at the bottom of the window that goes away by itself. */
+function showToast(text, ms = 2000) {
+  let toast = document.getElementById('app-toast');
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.id = 'app-toast';
+    toast.setAttribute('role', 'status');
+    toast.setAttribute('aria-live', 'polite');
+    document.body.appendChild(toast);
+  }
+  toast.textContent = text;
+  toast.classList.add('show');
+  clearTimeout(toast._timer);
+  toast._timer = setTimeout(() => toast.classList.remove('show'), ms);
 }
 
 function updateCharCount() {
@@ -2242,6 +2280,7 @@ function loadActiveDocIntoPanes() {
   updateFollowStatus();
   syncMenuChecks();
   if (settings.outline) renderOutline();
+  syncFindToActiveTab(); // each tab has its own find bar
 }
 
 /* ---------- per-tab language / preview mode ---------- */
@@ -2913,6 +2952,7 @@ function buildSession() {
       eol: d.eol,
       dirty: d.dirty,
       follow: d.follow || undefined,
+      find: tabFindForSession(d),
       // Saved files are re-read from disk on restore; only unsaved text needs storing.
       content: d.dirty || !d.path ? d.content : null,
     })),
@@ -3018,6 +3058,7 @@ async function restoreDocs(s) {
       doc = makeDoc(null, typeof d.content === 'string' ? d.content : '', { ...opts, untitledNum: num, customTitle: typeof d.customTitle === 'string' ? d.customTitle : null, lang: LANGS[d.lang] ? d.lang : 'markdown' });
     }
     if (doc) {
+      doc.findUi = cleanTabFind(d.find);
       restored.push(doc);
       if (i === s.activeIndex) active = doc.id;
     }

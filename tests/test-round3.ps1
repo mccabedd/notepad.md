@@ -103,7 +103,7 @@ Shot 'bbcode'
 J "await openPath('$(P 'app.log')'); setLayoutMode('edit-only'); openFindBar(true); return 1" | Out-Null
 Start-Sleep -Milliseconds 300
 $r = J "return !advPane.classList.contains('hidden') + '|' + findState.rows.length + '|' + advStatus.textContent"
-T 'Advanced checkbox opens pane listing all lines' $r ($r -eq 'true|8|Showing 8 of 8 lines.')
+T 'Advanced checkbox opens pane listing all lines (a .log: the log view counts entries)' $r ($r -eq 'true|8|Showing 8 of 8 entries.')
 function SetBox($id, $v) { $v = $v.Replace('\', '\\').Replace("'", "\'"); J "const el=document.getElementById('$id'); el.value='$v'; el.dispatchEvent(new Event('input')); await new Promise(r=>setTimeout(r,350)); return 1" | Out-Null }
 function Lines { J "return findState.rows.map(r=>r.line+1).join(',')" }
 SetBox 'adv-find' 'error, warn'

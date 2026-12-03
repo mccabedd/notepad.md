@@ -130,7 +130,9 @@
       <button id="adv-max" title="Make the list fill the window (and back)">Maximize</button>
       <button id="adv-close" class="adv-close" title="Close the Advanced pane (the find bar stays open)">&#10005;</button>
     </div>
+    <div id="adv-log-summary" class="adv-status adv-log-only hidden"></div>
     <div class="adv-filters">
+      <span class="adv-field adv-log-only hidden">Show: <button id="adv-levels" type="button" aria-haspopup="true" aria-expanded="false" title="Choose which log levels are listed">Choose levels &#9662;</button></span>
       <label class="adv-field">Find: <input id="adv-find" type="text" placeholder="term, term, ..." title="Comma-separated terms: a line is listed if it contains any of them (partial terms allowed). Tick Regex to use a regular expression instead. Same text as the Find box below." /></label>
       <label class="adv-field">Hide: <input id="adv-hide" type="text" placeholder="term, term, ..." title="Comma-separated terms to exclude (partial terms are allowed, e.g. batt, disp)." /></label>
       <label class="adv-field">From: <input id="adv-from" type="text" placeholder="line or time" title="Line number (120 or #120) or a time: 14:30, 2024-10-14 14:30:05, 20241014. Lines without a timestamp use the one before them." /></label>
@@ -145,7 +147,9 @@
       <span class="adv-sep"></span>
       <label class="adv-check" title="Always list bookmarked lines, even when they don't match the filters; untick to stop"><input id="adv-add-bm" type="checkbox" /> <span id="adv-add-bm-label">Add Bookmarks</span></label>
       <span class="adv-bm-nav">Bookmarks: <button id="adv-prev-bm" title="Move to the previous bookmarked block">&#9664; Previous</button><button id="adv-next-bm" title="Move to the next bookmarked block">Next &#9654;</button></span>
+      <label class="adv-check adv-log-only hidden" title="Display logged timestamps as yyyy-MM-dd HH:mm:ss instead of the compact stored format."><input id="adv-readable" type="checkbox" /> Readable time</label>
     </div>
+    <div id="adv-levels-pop" class="adv-levels-pop hidden" role="menu"></div>
     <div id="adv-status" class="adv-status"></div>
     <div id="adv-grid" class="adv-grid">
       <div id="adv-header" class="adv-header"></div>
@@ -343,7 +347,7 @@
       </div>
       <div class="about-body">
         <img src="app-icon.png" alt="" width="64" height="64" />
-        <div class="about-name">notepad.md <span id="about-version">v2.0.5</span></div>
+        <div class="about-name">notepad.md <span id="about-version">v2.0.6</span></div>
         <a href="https://github.com/mccabedd/notepad.md" id="about-link">https://github.com/mccabedd/notepad.md</a>
         <div>Created by David McCabe</div>
         <button id="about-update" class="primary">Check for Updates</button>
