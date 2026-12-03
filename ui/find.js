@@ -320,7 +320,7 @@ function timeCellText(r) {
 function updateLogSummary() {
   const doc = getActive();
   const on = advancedActive() && logMode();
-  document.querySelectorAll('.adv-log-only').forEach((el) => el.classList.toggle('hidden', !on));
+  advPane.querySelectorAll('.adv-log-only').forEach((el) => el.classList.toggle('hidden', !on));
   advGrid.classList.toggle('log-mode', on);
   if (!on) {
     hideLevelsPopup();
@@ -361,8 +361,8 @@ function showLevelsPopup() {
   const b = advLevelsBtn.getBoundingClientRect();
   const h = advLevelsPop.offsetHeight;
   const below = b.bottom + 2;
-  advLevelsPop.style.left = Math.max(4, Math.min(b.left, window.innerWidth - advLevelsPop.offsetWidth - 4)) + 'px';
-  advLevelsPop.style.top = (below + h > window.innerHeight - 4 ? Math.max(4, b.top - h - 2) : below) + 'px';
+  advLevelsPop.style.left = Math.max(4, Math.min(b.left, paneWin().innerWidth - advLevelsPop.offsetWidth - 4)) + 'px';
+  advLevelsPop.style.top = (below + h > paneWin().innerHeight - 4 ? Math.max(4, b.top - h - 2) : below) + 'px';
 }
 
 function setLogLevel(key, on) {
@@ -675,7 +675,7 @@ function highlightLineHtml(text, matcher) {
 let gridFrame = 0;
 function scheduleGridRender() {
   if (gridFrame) return;
-  gridFrame = requestAnimationFrame(() => {
+  gridFrame = paneWin().requestAnimationFrame(() => {
     gridFrame = 0;
     renderGrid();
   });
@@ -759,6 +759,32 @@ function renderHeader() {
     return '<span class="c ' + col.cls + '" data-sort="' + col.key + '">' + col.label + arrow + resizer + '</span>';
   }).join('');
   applyColumnWidths();
+}
+
+let measureCtx = null;
+/** Width a column needs for its header and its longest cell (every listed row, not just the visible ones). */
+function autoFitColumn(col) {
+  if (!col || col === 'text') return;
+  if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d');
+  const sample = advRows.querySelector('.adv-row .c') || null;
+  const cellFont = sample ? paneWin().getComputedStyle(sample).font : '12px Consolas, monospace';
+  const headEl = advHeader.querySelector('.c-' + col);
+  const headFont = headEl ? paneWin().getComputedStyle(headEl).font : '600 12.5px Segoe UI, sans-serif';
+  measureCtx.font = headFont;
+  let max = headEl ? measureCtx.measureText(headEl.textContent).width + 14 : 0; // + room for the sort arrow
+  measureCtx.font = cellFont;
+  const seen = new Set();
+  const rows = findState.rows.length > 100000 ? findState.rows.slice(0, 100000) : findState.rows;
+  for (const r of rows) {
+    const t = cellTextFor(r, col, null);
+    if (!t || seen.has(t)) continue;
+    seen.add(t);
+    const w = measureCtx.measureText(t).width;
+    if (w > max) max = w;
+  }
+  findState.colWidths[col] = Math.round(Math.max(40, Math.min(1000, max + 18))); // padding 8 + 8, border
+  applyColumnWidths();
+  scheduleSessionSave();
 }
 
 function applyColumnWidths() {
@@ -1265,11 +1291,12 @@ function closeFindBar() {
 
 function applyAdvancedVisibility() {
   const show = advancedActive();
+  const out = advPoppedOut();
   advPane.classList.toggle('hidden', !show);
-  advSplitter.classList.toggle('hidden', !show || findState.maximised);
-  document.body.classList.toggle('adv-maximised', show && findState.maximised);
+  advSplitter.classList.toggle('hidden', !show || findState.maximised || out);
+  document.body.classList.toggle('adv-maximised', show && findState.maximised && !out);
   advFind.parentElement.classList.toggle('hidden', !show);
-  advPane.style.height = findState.paneHeight + 'px';
+  advPane.style.height = out ? '' : findState.paneHeight + 'px';
   if (show) {
     renderHeader();
     refreshAdvanced();
@@ -1656,7 +1683,7 @@ function cellTextFor(r, col, rowEl) {
   if (col === 'time') return timeCellText(r);
   if (col === 'file') return tabTitle(r.doc);
   if (col === 'level' || col === 'source' || col === 'review') return logInfo(r.doc)[col][r.line] || '';
-  const sel = window.getSelection();
+  const sel = paneWin().getSelection();
   const selText = sel && rowEl && rowEl.contains(sel.anchorNode) ? sel.toString().trim() : '';
   return selText || c.lines[r.line].trim();
 }
@@ -1713,7 +1740,7 @@ function showRowMenu(x, y, rowEl, col) {
   items.push('sep');
   items.push({ label: 'Go to line', icon: '↵', gesture: 'Enter', disabled: many, action: () => revealRow(Number(rowEl.dataset.i), true) });
   items.push({ label: 'Select all listed rows', icon: '☷', gesture: 'Ctrl+A', action: selectAllRows });
-  showContextMenu(x, y, items);
+  showContextMenu(x, y, items, advPane.ownerDocument);
 }
 
 function setFilterBox(box, value) {
@@ -1762,6 +1789,155 @@ function onGridKeyDown(e) {
 }
 
 /* ---------- remembered state ---------- */
+
+/* ---------- pop-out window ---------- */
+
+// The pop-out button moves the Advanced Find pane itself (the same elements, with all their
+// handlers) into a window of its own, and back. The window is opened by this page, so the code
+// here keeps running it: filters, rows, bookmarks and jumping to a line all work as before.
+const advPopBtn = document.getElementById('adv-popout');
+let advPopup = null; // the pop-out window while the pane is in it
+let advPopTimer = 0;
+let advPopObserver = null;
+
+/** The window the Advanced pane is in now. */
+function paneWin() {
+  return advPane.ownerDocument.defaultView || window;
+}
+
+function advPoppedOut() {
+  return !!advPopup;
+}
+
+/** The page's styles, as text (the pop-out window doesn't load files of its own). */
+function pageCssText() {
+  let css = '';
+  for (const sheet of document.styleSheets) {
+    try {
+      for (const rule of sheet.cssRules) css += rule.cssText + '\n';
+    } catch (e) {
+      /* not readable: skip */
+    }
+  }
+  return css;
+}
+
+/** Theme, colours and settings classes follow the main window. */
+function syncPopupLook() {
+  const w = advPopup;
+  if (!w || w.closed) return;
+  const d = w.document;
+  for (const a of document.documentElement.attributes) d.documentElement.setAttribute(a.name, a.value);
+  d.body.className = document.body.className.replace(/\badv-maximised\b/g, '') + ' adv-popout-body';
+  d.body.style.cssText = document.body.style.cssText;
+}
+
+function updatePopButton() {
+  const out = advPoppedOut();
+  advPopBtn.classList.toggle('popped', out);
+  advPopBtn.title = out ? 'Put Advanced Find back into the main window' : 'Pop out: move Advanced Find into its own window';
+  advPopBtn.setAttribute('aria-label', out ? 'Put Advanced Find back' : 'Pop out Advanced Find');
+  advMax.classList.toggle('hidden', out);
+}
+
+function popOutAdvanced() {
+  if (advPopup) return;
+  // Open it over the main window, a little smaller.
+  const width = Math.max(700, Math.min(1200, Math.round(window.outerWidth * 0.85)));
+  const height = Math.max(360, Math.min(800, Math.round(window.outerHeight * 0.6)));
+  const left = Math.round(window.screenX + (window.outerWidth - width) / 2);
+  const top = Math.round(window.screenY + (window.outerHeight - height) / 3);
+  let w = null;
+  try {
+    w = window.open('', 'notepadmd-advanced-find', 'popup,width=' + width + ',height=' + height + ',left=' + left + ',top=' + top);
+  } catch (e) {
+    w = null;
+  }
+  if (!w) {
+    flashFindStatus('The Advanced Find window could not be opened.');
+    return;
+  }
+  advPopup = w;
+  const d = w.document;
+  d.title = 'Advanced Find - notepad.md';
+  const style = d.createElement('style');
+  style.textContent = pageCssText();
+  d.head.appendChild(style);
+  const empty = d.createElement('div');
+  empty.className = 'adv-pop-empty';
+  empty.innerHTML = '<p>Advanced Find isn\'t open in this tab.</p>';
+  const openBtn = d.createElement('button');
+  openBtn.textContent = 'Open Advanced Find in this tab';
+  openBtn.addEventListener('click', () => openFindBar(true));
+  const backBtn = d.createElement('button');
+  backBtn.textContent = 'Put this window back';
+  backBtn.addEventListener('click', dockAdvanced);
+  empty.append(openBtn, ' ', backBtn);
+  d.body.appendChild(empty);
+  syncPopupLook();
+  advPopObserver = new MutationObserver(syncPopupLook);
+  advPopObserver.observe(document.documentElement, { attributes: true });
+  advPopObserver.observe(document.body, { attributes: true, attributeFilter: ['class', 'style'] });
+  hideContextMenu();
+  hideLevelsPopup();
+  d.body.insertBefore(advPane, empty); // moves the pane, with everything wired to it
+  // Menus and popups close on a click elsewhere or Esc, as in the main window.
+  d.addEventListener('mousedown', (e) => {
+    if (!ctxMenu.classList.contains('hidden') && !contextMenuContains(e.target)) hideContextMenu();
+    if (!advLevelsPop.classList.contains('hidden') && !advLevelsPop.contains(e.target) && e.target !== advLevelsBtn) hideLevelsPopup();
+  });
+  d.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (!ctxMenu.classList.contains('hidden')) hideContextMenu();
+    else if (!advLevelsPop.classList.contains('hidden')) hideLevelsPopup();
+  });
+  w.addEventListener('resize', () => {
+    hideLevelsPopup();
+    scheduleGridRender();
+  });
+  w.addEventListener('blur', hideContextMenu);
+  // Closing the window (its X, or the app closing) puts the pane back.
+  w.addEventListener('pagehide', dockAdvanced);
+  advPopTimer = setInterval(() => {
+    if (advPopup && advPopup.closed) dockAdvanced();
+  }, 500);
+  updatePopButton();
+  applyAdvancedVisibility();
+  scheduleGridRender();
+  try {
+    w.focus();
+  } catch (e) {
+    /* ignore */
+  }
+}
+
+/** Puts the Advanced pane back under the editor and closes the pop-out window. */
+function dockAdvanced() {
+  const w = advPopup;
+  if (!w) return;
+  advPopup = null;
+  clearInterval(advPopTimer);
+  if (advPopObserver) advPopObserver.disconnect();
+  advPopObserver = null;
+  hideContextMenu();
+  hideLevelsPopup();
+  if (ctxMenu.ownerDocument !== document) document.body.appendChild(ctxMenu);
+  findBar.parentNode.insertBefore(advPane, findBar);
+  try {
+    if (!w.closed) w.close();
+  } catch (e) {
+    /* already gone */
+  }
+  invoke('cmd_close_popouts').catch(() => {});
+  updatePopButton();
+  applyAdvancedVisibility();
+  scheduleGridRender();
+}
+
+function toggleAdvancedPopout() {
+  if (advPoppedOut()) dockAdvanced();
+  else popOutAdvanced();
+}
 
 /* ---------- per-tab find bar ---------- */
 
@@ -2018,8 +2194,10 @@ function wireFind() {
     applyAdvancedVisibility();
     scheduleSessionSave();
   });
+  advPopBtn.addEventListener('click', toggleAdvancedPopout);
   // X: close the Advanced pane completely (same as unticking "Advanced"; the find bar stays).
   document.getElementById('adv-close').addEventListener('click', () => {
+    dockAdvanced(); // in the pop-out: the window closes too
     advToggle.checked = false;
     applyAdvancedVisibility();
     refreshFind(false);
@@ -2114,7 +2292,7 @@ function wireFind() {
     if (r && (col === 'time' || col === 'text')) {
       const c = lineTimes(r.doc);
       const value = col === 'time' ? timeCellText(r) : c.lines[r.line];
-      const sel = window.getSelection();
+      const sel = paneWin().getSelection();
       if (sel) sel.removeAllRanges(); // the double-click selected a word
       if (!value) {
         advStatus.textContent = 'This line has no time to copy.';
@@ -2149,6 +2327,14 @@ function wireFind() {
     refreshAdvanced();
     scheduleSessionSave();
   });
+  // Double-click a column edge: make the column as wide as its longest text.
+  advHeader.addEventListener('dblclick', (e) => {
+    const handle = e.target.closest('.col-resize');
+    if (!handle) return;
+    e.preventDefault();
+    e.stopPropagation();
+    autoFitColumn(handle.dataset.col);
+  });
   advHeader.addEventListener('mousedown', (e) => {
     const handle = e.target.closest('.col-resize');
     if (!handle) return;
@@ -2156,17 +2342,18 @@ function wireFind() {
     const col = handle.dataset.col;
     const startX = e.clientX;
     const startW = findState.colWidths[col];
+    const win = paneWin(); // the main window, or the pop-out
     const onMove = (ev) => {
-      findState.colWidths[col] = Math.max(40, Math.min(600, startW + ev.clientX - startX));
+      findState.colWidths[col] = Math.max(40, Math.min(1000, startW + ev.clientX - startX));
       applyColumnWidths();
     };
     const onUp = () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      win.removeEventListener('mousemove', onMove);
+      win.removeEventListener('mouseup', onUp);
       scheduleSessionSave();
     };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    win.addEventListener('mousemove', onMove);
+    win.addEventListener('mouseup', onUp);
   });
 
   // Splitter between the editor and the Advanced pane.

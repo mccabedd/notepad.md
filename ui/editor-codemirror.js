@@ -487,6 +487,15 @@ if (facade && facade.isCodeMirror) {
       tabC.of(EditorState.tabSize.of(tabSize())),
       EditorView.contentAttributes.of({ spellcheck: 'false', autocorrect: 'off', autocapitalize: 'off', 'aria-label': 'Editor' }),
       theme,
+      // Insert key (overtype): typed text replaces the characters after the cursor, up to the end
+      // of the line. Not while composing (IME) or with a selection, which is simply replaced.
+      EditorView.inputHandler.of((v, from, to, text) => {
+        if (!window.npOvertype || from !== to || v.composing || !text || text.includes('\n')) return false;
+        const end = Math.min(from + text.length, v.state.doc.lineAt(from).to);
+        if (end === from) return false;
+        v.dispatch({ changes: { from, to: end, insert: text }, selection: { anchor: from + text.length }, userEvent: 'input.type', scrollIntoView: true });
+        return true;
+      }),
       EditorView.updateListener.of((u) => {
         if (u.docChanged && u.transactions.some((tr) => tr.docChanged && !tr.annotation(appChange)) && api && api.onUserInput) {
           api.onUserInput();

@@ -289,6 +289,15 @@ body {
   background: var(--border);
 }
 
+/* List icons: the bullets and numbers in the accent colour. */
+.toolbar button .tb-mark {
+  fill: var(--accent);
+}
+
+.toolbar button .tb-num {
+  font: 700 6px Segoe UI, Arial, sans-serif;
+}
+
 .toolbar button svg {
   display: inline-block;
   vertical-align: middle;
@@ -1389,6 +1398,64 @@ body.adv-maximised .adv-pane {
 .adv-grid .c-level { width: var(--col-level); }
 .adv-grid .c-source { width: var(--col-source); }
 .adv-grid .c-review { width: var(--col-review); }
+
+/* Pop-out button and the pop-out window. */
+.adv-pane button.adv-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 6px;
+}
+
+.adv-icon-btn svg {
+  display: block;
+  pointer-events: none;
+}
+
+.adv-icon-btn .pop-in,
+.adv-icon-btn.popped .pop-out {
+  display: none;
+}
+
+.adv-icon-btn.popped .pop-in {
+  display: inline;
+}
+
+body.adv-popout-body {
+  margin: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-alt);
+  color: var(--fg);
+}
+
+body.adv-popout-body .adv-pane {
+  flex: 1 1 auto;
+  height: auto !important;
+  min-height: 0;
+}
+
+.adv-pop-empty {
+  display: none;
+  padding: 24px;
+  color: var(--fg-muted);
+  font: 13px "Segoe UI", sans-serif;
+}
+
+.adv-pane.hidden + .adv-pop-empty {
+  display: block;
+}
+
+.adv-pop-empty button {
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--fg);
+  border-radius: 4px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
 
 /* Log view (.log files, and .txt files with "log" in the name): levels popup and extra columns. */
 .adv-levels-pop {
@@ -2595,6 +2662,15 @@ body.caret-underscore .cm-editor .cm-cursor {
 }
 body.caret-block textarea, body.caret-block .preview[contenteditable="true"] { caret-shape: block; }
 body.caret-underscore textarea, body.caret-underscore .preview[contenteditable="true"] { caret-shape: underscore; }
+/* Insert key (overtype): an underscore, whatever the cursor setting. */
+body.overtype .cm-editor .cm-cursor {
+  border-left: none !important;
+  width: 1ch;
+  margin-left: 0;
+  background: none;
+  border-bottom: 2px solid var(--caret, var(--accent));
+}
+body.overtype textarea { caret-shape: underscore; }
 
 /* ---------- Translate ---------- */
 .modal-body .translate-key {

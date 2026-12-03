@@ -244,6 +244,56 @@ async fn cmd_session_save(app: tauri::AppHandle, json: String) -> Result<(), Str
     fileio::save_file(&path, json.as_bytes())
 }
 
+/// Pop-out windows opened by the page (Advanced Find): label prefix.
+const POPOUT_PREFIX: &str = "popout-";
+static POPOUT_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The main window, built here (not from the config alone) so the page may open a pop-out
+/// window: only an empty window that the page itself fills (Advanced Find). Every other
+/// window.open is refused, as before.
+fn build_main_window(app: &tauri::App) -> tauri::Result<()> {
+    let config = app.config().app.windows.iter().find(|w| w.label == "main").cloned().expect("main window config");
+    let handle = app.handle().clone();
+    tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
+        .on_new_window(move |url, features| {
+            if url.as_str() != "about:blank" {
+                return tauri::webview::NewWindowResponse::Deny;
+            }
+            let n = POPOUT_COUNT.fetch_add(1, Ordering::SeqCst);
+            let blank = match "about:blank".parse() {
+                Ok(u) => u,
+                Err(_) => return tauri::webview::NewWindowResponse::Deny,
+            };
+            let built = tauri::WebviewWindowBuilder::new(&handle, format!("{POPOUT_PREFIX}{n}"), tauri::WebviewUrl::External(blank))
+                .window_features(features)
+                .title("Advanced Find - notepad.md")
+                .on_document_title_changed(|w, title| {
+                    let _ = w.set_title(&title);
+                })
+                .build();
+            match built {
+                Ok(window) => tauri::webview::NewWindowResponse::Create { window },
+                Err(_) => tauri::webview::NewWindowResponse::Deny,
+            }
+        })
+        .build()?;
+    Ok(())
+}
+
+fn close_popouts(app: &tauri::AppHandle) {
+    for (label, w) in app.webview_windows() {
+        if label.starts_with(POPOUT_PREFIX) {
+            let _ = w.destroy();
+        }
+    }
+}
+
+/// The page put Advanced Find back: make sure its pop-out window is gone.
+#[tauri::command]
+fn cmd_close_popouts(app: tauri::AppHandle) {
+    close_popouts(&app);
+}
+
 fn main() {
     system::cleanup_after_update();
     let initial_files: Vec<PathBuf> = std::env::args()
@@ -298,6 +348,7 @@ fn main() {
             cmd_rename_file,
             cmd_file_stat,
             cmd_set_recent,
+            cmd_close_popouts,
             printpdf::cmd_print_to_pdf,
             linkmenu::cmd_set_hover_link,
             linkmenu::cmd_set_translate_menu,
@@ -321,6 +372,7 @@ fn main() {
             system::cmd_install_update,
         ])
         .setup(|app| {
+            build_main_window(app)?;
             instance::listen(app.handle().clone());
             if let Some(w) = app.get_webview_window("main") {
                 linkmenu::install(&w);
@@ -649,6 +701,15 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // A pop-out window just closes (the page puts its contents back). When the main window
+            // goes, its pop-outs go with it, so the app never stays running without it.
+            if window.label() != "main" {
+                return;
+            }
+            if let WindowEvent::Destroyed = event {
+                close_popouts(window.app_handle());
+                return;
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<AppState>();
                 // First close request: let the page snapshot the session (all tabs, including

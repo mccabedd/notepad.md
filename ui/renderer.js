@@ -1921,27 +1921,32 @@ function closeSubMenu() {
 
 function openSubMenu(anchor, items) {
   closeSubMenu();
-  subMenuEl = document.createElement('div');
+  const doc = ctxMenu.ownerDocument;
+  const win = doc.defaultView || window;
+  subMenuEl = doc.createElement('div');
   subMenuEl.className = 'ctx-menu';
-  document.body.appendChild(subMenuEl);
+  doc.body.appendChild(subMenuEl);
   buildMenu(subMenuEl, items, true);
   const r = anchor.getBoundingClientRect();
   const w = subMenuEl.offsetWidth;
   const h = subMenuEl.offsetHeight;
   let x = r.right - 2;
-  if (x + w > window.innerWidth - 4) x = r.left - w + 2;
+  if (x + w > win.innerWidth - 4) x = r.left - w + 2;
   subMenuEl.style.left = Math.max(4, x) + 'px';
-  subMenuEl.style.top = Math.max(4, Math.min(r.top - 4, window.innerHeight - h - 4)) + 'px';
+  subMenuEl.style.top = Math.max(4, Math.min(r.top - 4, win.innerHeight - h - 4)) + 'px';
 }
 
-function showContextMenu(x, y, items) {
+/** doc: the window the menu opens in (the main one, or the Advanced Find pop-out). */
+function showContextMenu(x, y, items, doc = document) {
   hideContextMenu();
+  if (ctxMenu.ownerDocument !== doc) doc.body.appendChild(ctxMenu);
+  const win = doc.defaultView || window;
   buildMenu(ctxMenu, items, false);
   ctxMenu.classList.remove('hidden');
   const w = ctxMenu.offsetWidth;
   const h = ctxMenu.offsetHeight;
-  ctxMenu.style.left = Math.max(4, Math.min(x, window.innerWidth - w - 4)) + 'px';
-  ctxMenu.style.top = Math.max(4, Math.min(y, window.innerHeight - h - 4)) + 'px';
+  ctxMenu.style.left = Math.max(4, Math.min(x, win.innerWidth - w - 4)) + 'px';
+  ctxMenu.style.top = Math.max(4, Math.min(y, win.innerHeight - h - 4)) + 'px';
 }
 
 function contextMenuContains(target) {
@@ -2007,6 +2012,33 @@ async function copyCodeBlock(pre) {
     }, 2000);
   }
   showToast('Code Copied');
+}
+
+/* ---------- Insert key: overtype ---------- */
+
+// Off at every start, as in Notepad. While on, typed characters replace the ones after the cursor
+// (up to the end of the line), the cursor is an underscore, and the status bar says Overtype.
+window.npOvertype = false;
+
+function setOvertype(on) {
+  window.npOvertype = !!on;
+  document.body.classList.toggle('overtype', window.npOvertype);
+  const st = document.getElementById('status-ovr');
+  if (st) st.classList.toggle('hidden', !window.npOvertype);
+}
+
+/** The textarea editor: typed text replaces what follows the cursor (CodeMirror does it itself). */
+function overtypeBeforeInput(e) {
+  if (!window.npOvertype || e.inputType !== 'insertText' || !e.data || e.isComposing) return;
+  const t = e.target;
+  const s = t.selectionStart;
+  if (s !== t.selectionEnd) return;
+  const lineEnd = t.value.indexOf('\n', s) === -1 ? t.value.length : t.value.indexOf('\n', s);
+  const end = Math.min(s + e.data.length, lineEnd);
+  if (end === s) return;
+  e.preventDefault();
+  t.setSelectionRange(s, end);
+  document.execCommand('insertText', false, e.data); // one undo step, like typing
 }
 
 /** A small message at the bottom of the window that goes away by itself. */
@@ -3690,6 +3722,9 @@ function runToolbarCommand(cmd) {
     case 'find-replace':
       openFindBar();
       break;
+    case 'find-advanced':
+      openFindBar(true);
+      break;
     case 'delete-file':
       deleteActiveFile();
       break;
@@ -3985,6 +4020,12 @@ function wireDomEvents() {
   );
   window.addEventListener('blur', () => (altAlone = false));
 
+  document.getElementById('editor').addEventListener('beforeinput', overtypeBeforeInput);
+  document.getElementById('status-ovr').addEventListener('click', () => {
+    setOvertype(false);
+    editor.focus();
+  });
+
   // Single source of truth for every keyboard shortcut (native menu accelerators are display-only).
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !ctxMenu.classList.contains('hidden')) {
@@ -3997,6 +4038,12 @@ function wireDomEvents() {
       return;
     }
     const noMods = !e.ctrlKey && !e.altKey && !e.metaKey;
+    // Insert: overtype on/off (Shift+Insert and Ctrl+Insert stay paste and copy).
+    if (e.key === 'Insert' && noMods && !e.shiftKey) {
+      e.preventDefault();
+      setOvertype(!window.npOvertype);
+      return;
+    }
     if (e.key === 'F7' && noMods && !e.shiftKey) {
       e.preventDefault();
       toggleSpell();

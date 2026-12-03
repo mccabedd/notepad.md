@@ -7,7 +7,11 @@
  * highlight.js colours any _text_ in Markdown as italic (and __text__ as bold), even inside a word:
  * "test_test1_test2" showed "test1" in italics. Markdown itself (and the preview) only treats an
  * underscore as emphasis at the edge of a word, so here underscore emphasis must start after a
- * non-word character and end before one. Asterisks are left as they are (they do work inside words).
+ * non-word character and end before one. Asterisks do work inside words.
+ *
+ * Also, highlight.js ended *emphasis* at the next * anywhere, so typing "*.txt" made the rest of the
+ * text italic up to the next "*". As in Markdown (and the preview), the closing * or ** must not
+ * follow a space, and it must be on the same line, otherwise the * is just a character.
  */
 function fixMarkdownUnderscores() {
   const md = typeof hljs !== 'undefined' && hljs.getLanguage('markdown');
@@ -25,11 +29,17 @@ function fixMarkdownUnderscores() {
           // (Letters: \w plus everything from U+00C0 up, so accented and non-Latin words count too.
           // No /u flag: highlight.js joins these into its own regex with its own flags.)
           if (b === '_(?![_\\s])') {
-            v.begin = /(?<![\wÀ-￿])_(?![_\s])/;
-            v.end = /_(?![\wÀ-￿])/;
+            v.begin = /(?<![\wÀ-￿])_(?![_\s])(?=[^\n]*?[^\s_]_(?![\wÀ-￿]))/;
+            v.end = /(?<!\s)_(?![\wÀ-￿])/;
           } else if (b === '_{2}(?!\\s)') {
-            v.begin = /(?<![\wÀ-￿])__(?!\s)/;
-            v.end = /__(?![\wÀ-￿])/;
+            v.begin = /(?<![\wÀ-￿])__(?!\s)(?=[^\n]*?[^\s_]__(?![\wÀ-￿]))/;
+            v.end = /(?<!\s)__(?![\wÀ-￿])/;
+          } else if (b === '\\*(?![*\\s])') {
+            v.begin = /\*(?![*\s])(?=[^\n]*?[^\s*\\]\*)/;
+            v.end = /(?<![\s\\])\*/;
+          } else if (b === '\\*{2}(?!\\s)') {
+            v.begin = /\*\*(?!\s)(?=[^\n]*?[^\s\\]\*\*)/;
+            v.end = /(?<![\s\\])\*\*/;
           }
         }
       }
