@@ -578,7 +578,7 @@ fn fetch_release() -> Result<Release, String> {
     Ok(Release {
         tag,
         page_url: v["html_url"].as_str().unwrap_or("").to_string(),
-        notes: v["body"].as_str().unwrap_or("").chars().take(1500).collect(),
+        notes: v["body"].as_str().unwrap_or("").chars().take(20000).collect(), // shown whole, in a scrolling box
         asset_name: exe_asset.and_then(|a| a["name"].as_str().map(String::from)),
         asset_url: exe_asset.and_then(|a| a["browser_download_url"].as_str().map(String::from)),
         asset_size: exe_asset.and_then(|a| a["size"].as_u64()),

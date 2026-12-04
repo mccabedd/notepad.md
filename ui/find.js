@@ -2163,6 +2163,7 @@ function openFindBar(advanced) {
   findInput.select();
   refreshFind(true);
   scheduleSessionSave();
+  syncToolbarFindButtons();
 }
 
 function closeFindBar() {
@@ -2181,6 +2182,7 @@ function closeFindBar() {
 }
 
 function applyAdvancedVisibility() {
+  syncToolbarFindButtons();
   const show = advancedActive();
   const out = advPoppedOut();
   advPane.classList.toggle('hidden', !show);
@@ -2812,6 +2814,7 @@ function popOutAdvanced() {
 function dockAdvanced() {
   const w = advPopup;
   if (!w) return;
+  endSideBySide(false); // the editor gets its old size back
   advPopup = null;
   clearInterval(advPopTimer);
   if (advPopObserver) advPopObserver.disconnect();
@@ -2837,18 +2840,77 @@ function toggleAdvancedPopout() {
 }
 
 /** Side by side: Advanced Find in its own window on the right half of the screen, the editor on the left. */
+let sideBySide = null; // { wasOut } while the windows are side by side
 async function tileSideBySide() {
-  if (!advPoppedOut()) popOutAdvanced();
+  if (sideBySide) {
+    endSideBySide(true); // a second click: back to how it was
+    return;
+  }
+  const wasOut = advPoppedOut();
+  if (!wasOut) popOutAdvanced();
   if (!advPoppedOut()) return;
   // The pop-out window is made by the app a moment after window.open: wait for it.
   for (let k = 0; k < 20; k++) {
     try {
-      await invoke('cmd_tile_side_by_side');
+      await invoke('cmd_tile_side_by_side', { popWasOut: wasOut });
+      sideBySide = { wasOut };
+      updateTileButton();
       return;
     } catch (e) {
       if (k === 19) flashFindStatus('The windows could not be put side by side.');
       await new Promise((r) => setTimeout(r, 100));
     }
+  }
+}
+
+/** Side by side ends: the windows go back to their places; `dock`: put Advanced Find back too if it wasn't popped out before. */
+function endSideBySide(dock) {
+  const s = sideBySide;
+  if (!s) return;
+  sideBySide = null;
+  updateTileButton();
+  invoke('cmd_untile_side_by_side').catch((e) => console.error('side by side', e));
+  if (dock && !s.wasOut) dockAdvanced();
+}
+
+function updateTileButton() {
+  const b = advPane.querySelector('#adv-tile'); // in the pop-out window while Advanced Find is there
+  b.classList.toggle('active', !!sideBySide);
+  b.setAttribute('aria-pressed', sideBySide ? 'true' : 'false');
+  b.title = sideBySide
+    ? 'Side by side is on: click to put the windows back as they were'
+    : 'Side by side: the editor fills the left half of the screen and Advanced Find, in its own window, the right half';
+}
+
+/* ---------- toolbar Find / Advanced Find: click to show, click again to hide ---------- */
+
+let advOpenedFindBar = false; // the toolbar's Advanced Find opened the find bar too (so it closes it too)
+function toggleFindFromToolbar() {
+  if (!findBar.classList.contains('hidden') && !advToggle.checked) closeFindBar();
+  else openFindBar(false);
+}
+
+function toggleAdvancedFromToolbar() {
+  if (advancedActive()) {
+    if (advOpenedFindBar) {
+      advOpenedFindBar = false;
+      dockAdvanced();
+      closeFindBar();
+    } else advPane.querySelector('#adv-close').click(); // the find bar stays, as it was
+    return;
+  }
+  advOpenedFindBar = findBar.classList.contains('hidden');
+  openFindBar(true);
+}
+
+/** The toolbar's Find and Advanced Find buttons look pressed while what they show is showing. */
+function syncToolbarFindButtons() {
+  const open = !findBar.classList.contains('hidden');
+  for (const [cmd, on] of [['find-replace', open && !advToggle.checked], ['find-advanced', open && advToggle.checked]]) {
+    const b = document.querySelector('.toolbar [data-cmd="' + cmd + '"]');
+    if (!b) continue;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
   }
 }
 /* ---------- per-tab find bar ---------- */
@@ -2947,6 +3009,7 @@ function syncFindToActiveTab() {
   findOwnerId = activeId;
   const doc = getActive();
   applyTabFind(doc && doc.findUi);
+  syncToolbarFindButtons();
 }
 
 function captureFindState() {

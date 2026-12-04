@@ -316,17 +316,64 @@ fn cmd_close_popouts(app: tauri::AppHandle) {
     close_popouts(&app);
 }
 
-/// Side by side: the main window fills the left half of its screen (above the taskbar) and the
-/// Advanced Find pop-out the right half.
+/// Where the two windows were before Side by side (size, position, maximised), to put them back.
+static BEFORE_TILE: Mutex<Option<(WindowSpot, Option<WindowSpot>)>> = Mutex::new(None);
+
+#[derive(Clone, Copy)]
+struct WindowSpot(windows::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT);
+// Only plain numbers (no handles) inside.
+unsafe impl Send for WindowSpot {}
+
+fn window_spot(hwnd: isize) -> Option<WindowSpot> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, WINDOWPLACEMENT};
+    let mut p = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    unsafe { GetWindowPlacement(HWND(hwnd as *mut core::ffi::c_void), &mut p).ok().map(|_| WindowSpot(p)) }
+}
+
+fn set_window_spot(hwnd: isize, spot: &WindowSpot) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPlacement, SW_SHOWMINIMIZED, SW_SHOWNORMAL};
+    let mut p = spot.0;
+    if p.showCmd == SW_SHOWMINIMIZED.0 as u32 {
+        p.showCmd = SW_SHOWNORMAL.0 as u32;
+    }
+    unsafe {
+        let _ = SetWindowPlacement(HWND(hwnd as *mut core::ffi::c_void), &p);
+    }
+}
+
+fn popout_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
+    app.webview_windows().into_iter().find(|(label, _)| label.starts_with(POPOUT_PREFIX)).map(|(_, w)| w)
+}
+
+/// Side by side ended: the windows go back to where they were before it.
 #[tauri::command]
-fn cmd_tile_side_by_side(app: tauri::AppHandle) -> Result<(), String> {
+fn cmd_untile_side_by_side(app: tauri::AppHandle) {
+    let Some((main_spot, pop_spot)) = BEFORE_TILE.lock().ok().and_then(|mut b| b.take()) else { return };
+    if let Some(Ok(h)) = app.get_webview_window("main").map(|w| w.hwnd()) {
+        set_window_spot(h.0 as isize, &main_spot);
+    }
+    if let (Some(spot), Some(Ok(h))) = (pop_spot, popout_window(&app).map(|w| w.hwnd())) {
+        set_window_spot(h.0 as isize, &spot);
+    }
+}
+
+/// Side by side: the main window fills the left half of its screen (above the taskbar) and the
+/// Advanced Find pop-out the right half. `pop_was_out`: the pop-out was open before (its place is
+/// then kept to go back to as well).
+#[tauri::command]
+fn cmd_tile_side_by_side(app: tauri::AppHandle, pop_was_out: bool) -> Result<(), String> {
     let main = app.get_webview_window("main").ok_or("no main window")?;
-    let pop = app
-        .webview_windows()
-        .into_iter()
-        .find(|(label, _)| label.starts_with(POPOUT_PREFIX))
-        .map(|(_, w)| w)
-        .ok_or("Advanced Find is not in its own window")?;
+    let pop = popout_window(&app).ok_or("Advanced Find is not in its own window")?;
+    if let (Ok(mh), Ok(ph)) = (main.hwnd(), pop.hwnd()) {
+        if let Some(m) = window_spot(mh.0 as isize) {
+            let p = if pop_was_out { window_spot(ph.0 as isize) } else { None };
+            if let Ok(mut b) = BEFORE_TILE.lock() {
+                *b = Some((m, p));
+            }
+        }
+    }
     let monitor = match main.current_monitor().map_err(|e| e.to_string())? {
         Some(m) => m,
         None => main.primary_monitor().map_err(|e| e.to_string())?.ok_or("no screen")?,
@@ -432,6 +479,7 @@ fn main() {
             cmd_set_recent,
             cmd_close_popouts,
             cmd_tile_side_by_side,
+            cmd_untile_side_by_side,
             printpdf::cmd_print_to_pdf,
             linkmenu::cmd_set_hover_link,
             linkmenu::cmd_set_translate_menu,

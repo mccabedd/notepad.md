@@ -2879,12 +2879,20 @@ function askSaveYesNoCancel(text) {
  */
 let appDialogPending = null;
 const APP_DIALOG_ICONS = { question: '?', info: 'i', warning: '!', error: '✕' };
-function showAppDialog({ title, text, kind = 'info', buttons, escape }) {
+function showAppDialog({ title, text, kind = 'info', buttons, escape, notes, after }) {
   const box = document.getElementById('save-ask');
   if (appDialogPending) appDialogPending(null);
   hideContextMenu();
   document.getElementById('save-ask-title').textContent = title || 'notepad.md';
   document.getElementById('save-ask-text').textContent = text;
+  // Long text (release notes) in a box of its own that scrolls, and a question after it.
+  const notesEl = document.getElementById('save-ask-notes');
+  notesEl.textContent = notes || '';
+  notesEl.classList.toggle('hidden', !notes);
+  notesEl.scrollTop = 0;
+  const afterEl = document.getElementById('save-ask-after');
+  afterEl.textContent = after || '';
+  afterEl.classList.toggle('hidden', !after);
   const icon = box.querySelector('.save-ask-icon');
   icon.textContent = APP_DIALOG_ICONS[kind] || 'i';
   icon.dataset.kind = APP_DIALOG_ICONS[kind] ? kind : 'info';
@@ -2956,6 +2964,8 @@ async function appAsk(text, opts = {}) {
   const answer = await showAppDialog({
     title: opts.title,
     text,
+    notes: opts.notes,
+    after: opts.after,
     kind: opts.kind === 'warning' || opts.kind === 'error' ? opts.kind : 'question',
     buttons: [
       { answer: 'yes', label: ok, key: ok === 'Yes' ? 'y' : undefined, primary: true },
@@ -3776,10 +3786,10 @@ function runToolbarCommand(cmd) {
       changeFontSize(1);
       break;
     case 'find-replace':
-      openFindBar();
+      toggleFindFromToolbar(); // click again to hide
       break;
     case 'find-advanced':
-      openFindBar(true);
+      toggleAdvancedFromToolbar();
       break;
     case 'delete-file':
       deleteActiveFile();

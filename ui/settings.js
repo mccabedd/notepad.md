@@ -203,6 +203,31 @@ function toggleMenuBar() {
   changeSetting('menuBar', !settings.menuBar);
 }
 
+/**
+ * A release's description as plain text for the update box: what changed, without the download
+ * and licence sections, the title line or the Markdown marks.
+ */
+function releaseNotesText(md) {
+  let t = String(md || '').replace(/\r/g, '');
+  const cut = t.search(/^#{1,6}\s*(Download|Licence|License)\b/im);
+  if (cut >= 0) t = t.slice(0, cut);
+  return t
+    .split('\n')
+    .filter((l) => !/^#\s|^##\s*notepad\.md\b|^The notes for each version/i.test(l.trim()))
+    .map((l) =>
+      l
+        .replace(/^#{1,6}\s*/, '')
+        .replace(/^(\s*)[-*]\s+/, '$1• ')
+        .replace(/\*\*([^*]+)\*\*/g, '$1')
+        .replace(/(^|[^*\w])\*([^*\n]+)\*(?=[^*\w]|$)/g, '$1$2')
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+        .replace(/`([^`]+)`/g, '$1')
+    )
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 /** Alt on its own while the menu bar is switched off: show it until a command is picked (Alt again, a click or a key hides it). */
 function peekMenuBar() {
   if (settings.menuBar) return; // shown for good; View > Menu Bar switches it off
@@ -384,13 +409,14 @@ async function checkForUpdates() {
       aboutStatus.textContent = 'Version ' + u.latest + ' is available, but it has no Windows download attached. See ' + u.page_url;
       return;
     }
-    const notes = (u.notes || '').replace(/\r/g, '').trim();
-    const ok = await dialogApi.ask(
-      'Version ' + u.latest + ' is available (you have ' + u.current + ').\n\n' +
-        (notes ? notes.slice(0, 600) + (notes.length > 600 ? '…' : '') + '\n\n' : '') +
-        'Download and install it now? notepad.md will close and reopen with your tabs.',
-      { title: 'Update available', kind: 'info', okLabel: 'Update now', cancelLabel: 'Later' }
-    );
+    const ok = await dialogApi.ask('Version ' + u.latest + ' is available (you have ' + u.current + ').', {
+      title: 'Update available',
+      kind: 'info',
+      okLabel: 'Update now',
+      cancelLabel: 'Later',
+      notes: releaseNotesText(u.notes),
+      after: 'Download and install it now? notepad.md will close and reopen with your tabs.',
+    });
     if (!ok) {
       aboutStatus.textContent = 'Update postponed. Version ' + u.latest + ' is available.';
       return;

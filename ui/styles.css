@@ -1353,6 +1353,12 @@ body.adv-maximised .adv-pane {
   background: var(--border);
 }
 
+/* Side by side while it is on. */
+.adv-pane button.active {
+  background: var(--selection);
+  border-color: var(--accent);
+}
+
 .adv-bm-nav button + button {
   margin-left: 4px;
 }
@@ -2726,6 +2732,30 @@ pre.plain-text {
   max-height: 50vh;
   overflow: auto;
   overflow-wrap: anywhere;
+}
+.save-ask-texts {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+/* Release notes in the update box: all of them, in a box that scrolls. */
+.save-ask-notes {
+  max-height: 40vh;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) transparent;
+  outline: none;
+}
+.save-ask-notes:focus-visible {
+  border-color: var(--accent);
 }
 
 /* CodeMirror's problem margin (left of the line numbers): as the old gutter's markers. */
