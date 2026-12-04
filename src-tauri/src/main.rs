@@ -178,6 +178,22 @@ fn cmd_set_menu_visible(window: tauri::Window, state: State<AppState>, visible: 
     r.map_err(|e| e.to_string())
 }
 
+/// Alt on its own while the menu bar is switched off: shows it if it is hidden and hides it if
+/// it is shown. Goes by the menu bar itself, not by what the page thinks, so the two can't drift
+/// apart (Windows sometimes keeps an Alt press for its own menu handling). Returns whether it is shown.
+#[tauri::command]
+fn cmd_toggle_menu_peek(window: tauri::Window, state: State<AppState>) -> Result<bool, String> {
+    let shown = window.is_menu_visible().map_err(|e| e.to_string())?;
+    if shown {
+        state.menu_peek.store(false, Ordering::SeqCst);
+        window.hide_menu().map_err(|e| e.to_string())?;
+    } else {
+        state.menu_peek.store(true, Ordering::SeqCst);
+        window.show_menu().map_err(|e| e.to_string())?;
+    }
+    Ok(!shown)
+}
+
 /// Sets the ticks in the View menu (async so it doesn't run on, and wait for, the main thread).
 #[tauri::command]
 async fn cmd_set_menu_checks(state: State<'_, MenuChecks>, checks: HashMap<String, bool>) -> Result<(), String> {
@@ -344,6 +360,7 @@ fn main() {
             cmd_close_ack,
             cmd_close_cancelled,
             cmd_set_menu_visible,
+            cmd_toggle_menu_peek,
             cmd_set_menu_checks,
             cmd_rename_file,
             cmd_file_stat,

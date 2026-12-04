@@ -1,0 +1,15 @@
+Level,Date and Time,Source,Event ID,Task Category,Message
+Information,12/4/2026 8:00:01 AM,Service Control Manager,7036,None,"The Recorder Upload Agent service entered the running state."
+Warning,12/4/2026 8:02:17 AM,Microsoft-Windows-Time-Service,36,None,"The time service has not synchronized the system time for 86400 seconds because none of the time service providers provided a usable time stamp."
+Information,12/4/2026 8:03:11 AM,ScoringService,1000,Scoring,"Job 88412 accepted."
+Error,12/4/2026 8:04:09 AM,ScoringService,2004,Scoring,"Job 88413 failed.
+Channel: SpO2
+Reason: Unexpected end of block at offset 18874368
+The job was moved to the retry list."
+Information,12/4/2026 8:09:30 AM,ScoringService,1010,Maintenance,"Removed 6 temp files (212 MB)."
+Warning,12/4/2026 11:58:40 AM,disk,153,None,"The IO operation at logical block address 0x1a2b3c for Disk 1 (PDO name: \Device\00000032) was retried."
+Error,12/4/2026 12:01:05 PM,Application Error,1000,(100),"Faulting application name: Viewer.exe, version: 6.3.0.0, time stamp: 0x6740a1f2
+Faulting module name: ntdll.dll, version: 10.0.26100.2454
+Exception code: 0xc0000374"
+Critical,12/4/2026 12:01:30 PM,Microsoft-Windows-Kernel-Power,41,(63),"The system has rebooted without cleanly shutting down first."
+Information,12/4/2026 12:02:44 PM,EventLog,6005,None,"The Event log service was started."

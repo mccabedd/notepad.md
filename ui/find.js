@@ -43,6 +43,7 @@ const advLevelsBtn = document.getElementById('adv-levels');
 const advLevelsPop = document.getElementById('adv-levels-pop');
 const advReadable = document.getElementById('adv-readable');
 const advLogSummary = document.getElementById('adv-log-summary');
+const advLayout = document.getElementById('adv-layout');
 
 const BOOKMARK_COLOURS = ['Green', 'Orange', 'Red'];
 const ADV_ROW_HEIGHT = 22;
@@ -63,7 +64,10 @@ const findState = {
   navLine: null, // { docId, line } briefly highlighted in the editor after jumping to a row
   colWidths: { line: 70, time: 170, file: 160, level: 90, source: 190, review: 175 },
   levels: new Set(['All']), // log view: the ticked entries of "Choose levels" (this tab)
-  readableTime: false, // log view: show compact times (20261029T100158) as 2026-10-29 10:01:58 (this tab)
+  readableTime: false, // log view: show every logged time as 2026-10-29 10:01:58 (this tab)
+  logLayout: 'auto', // log view: how the lines are read, 'auto' or a layout key (this tab)
+  colFilters: [], // log view: [{ key, label, value, not }] column filters (this tab)
+  colPrefs: {}, // log view: per layout, the columns shown ({ show, hide, message }); all tabs
   inSel: null, // { docId, s, e }: "In selection" is on, and this is the text it searches
   history: { find: [], replace: [] }, // most recent first
 };
@@ -103,11 +107,71 @@ function lineOf(c, pos) {
 const TS_ISO = /(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2})(?:[.,](\d{1,6}))?)?/;
 const TS_COMPACT = /\b(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(?:[.,](\d{1,6}))?\b/;
 const TS_TIME = /^[\s\[(]{0,3}(\d{2}):(\d{2}):(\d{2})(?:[.,](\d{1,6}))?\b/;
+const TS_MON = '(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)';
+// 04/Dec/2026:08:01:12 (web server access logs)
+const TS_WEB = new RegExp('\\b(\\d{1,2})/' + TS_MON + '/(\\d{4}):(\\d{2}):(\\d{2}):(\\d{2})', 'i');
+// Dec  4 08:14:02 (syslog: no year) at the start of the line
+const TS_SYSLOG = new RegExp('^' + TS_MON + '\\s+(\\d{1,2}) (\\d{2}):(\\d{2}):(\\d{2})(?:[.,](\\d{1,6}))?');
+// 04-12-2026 08:00:00.120, 12/4/2026 8:00:01 AM, 04.12.2026 08:00 (day or month first: see numericDayFirst)
+const TS_NUMDATE = /(?<!\d)(\d{1,2})([/.-])(\d{1,2})\2(\d{4})[ T,]+(\d{1,2}):(\d{2})(?::(\d{2})(?:[.,](\d{1,6}))?)?(?:\s*([AaPp])\.?[Mm]\.?)?(?!\d)/;
+const MONTH_NO = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
 const DAY_MS = 86400000;
 
 function msOf(y, mo, d, h, mi, s, frac) {
   const ms = frac ? Math.round(Number('0.' + frac) * 1000) : 0;
   return Date.UTC(+y, +mo - 1, +d, +h || 0, +mi || 0, +s || 0, ms);
+}
+
+/**
+ * Dates like 03/04/2026: day first or month first? Decided once per file. A first number over 12
+ * means day first and a second number over 12 means month first. Otherwise AM/PM times suggest
+ * US-style month first, and anything else is read day first.
+ */
+function numericDayFirst(lines) {
+  let ampm = false;
+  for (let i = 0, seen = 0; i < lines.length && seen < 3000; i++) {
+    const m = TS_NUMDATE.exec(lines[i].length > 160 ? lines[i].slice(0, 160) : lines[i]);
+    if (!m) continue;
+    seen++;
+    if (+m[1] > 12) return true;
+    if (+m[3] > 12) return false;
+    if (m[9]) ampm = true;
+  }
+  return !ampm;
+}
+
+/** The time stamp nearest the start of a line, in any format above: { s: as logged, t: ms } or null. */
+function findStamp(head, c) {
+  let best = null;
+  const take = (m, t) => {
+    if (m && !isNaN(t) && (!best || m.index < best.i)) best = { i: m.index, s: m[0].trim(), t };
+  };
+  let m = TS_ISO.exec(head);
+  take(m, m && msOf(m[1], m[2], m[3], m[4], m[5], m[6], m[7]));
+  m = TS_COMPACT.exec(head);
+  take(m, m && msOf(m[1], m[2], m[3], m[4], m[5], m[6], m[7]));
+  if (best && best.i <= 2) return best;
+  m = TS_SYSLOG.exec(head);
+  if (m) {
+    const mo = MONTH_NO[m[1].toLowerCase()];
+    // No year in syslog: this year, and the next one after December.
+    if (c.sysYear === undefined) c.sysYear = new Date().getUTCFullYear();
+    if (c.sysMonth && mo < c.sysMonth - 6) c.sysYear++;
+    c.sysMonth = mo;
+    take(m, msOf(c.sysYear, mo, m[2], m[3], m[4], m[5], m[6]));
+  }
+  m = TS_WEB.exec(head);
+  take(m, m && msOf(m[3], MONTH_NO[m[2].toLowerCase()], m[1], m[4], m[5], m[6]));
+  m = TS_NUMDATE.exec(head);
+  if (m) {
+    if (c.dayFirst === undefined) c.dayFirst = numericDayFirst(c.lines);
+    const d = c.dayFirst ? m[1] : m[3];
+    const mo = c.dayFirst ? m[3] : m[1];
+    let h = +m[5];
+    if (m[9]) h = (h % 12) + (/p/i.test(m[9]) ? 12 : 0);
+    if (+mo >= 1 && +mo <= 12 && +d >= 1 && +d <= 31) take(m, msOf(m[4], mo, d, h, m[6], m[7], m[8]));
+  }
+  return best;
 }
 
 /** Effective time per line: lines without their own timestamp inherit the previous one (log continuations). */
@@ -117,25 +181,25 @@ function lineTimes(doc) {
   const n = c.lines.length;
   c.times = new Array(n);
   c.stamps = new Array(n);
+  c.dated = new Array(n); // the line's own stamp has a date (not just a time of day)
   let last = null;
   let day = null;
   let lastTimeOnly = null;
   for (let i = 0; i < n; i++) {
     const head = c.lines[i].length > 120 ? c.lines[i].slice(0, 120) : c.lines[i];
-    let m = TS_ISO.exec(head) || TS_COMPACT.exec(head);
-    if (m) {
-      const t = msOf(m[1], m[2], m[3], m[4], m[5], m[6], m[7]);
-      if (!isNaN(t)) {
-        last = t;
-        day = t - (t % DAY_MS);
-        lastTimeOnly = null;
-        if (c.firstDay === null) c.firstDay = day;
-        c.stamps[i] = m[0];
-        c.times[i] = t;
-        continue;
-      }
+    const st = findStamp(head, c);
+    if (st) {
+      const t = st.t;
+      last = t;
+      day = t - (t % DAY_MS);
+      lastTimeOnly = null;
+      if (c.firstDay === null) c.firstDay = day;
+      c.stamps[i] = st.s;
+      c.times[i] = t;
+      c.dated[i] = true;
+      continue;
     }
-    m = TS_TIME.exec(head);
+    const m = TS_TIME.exec(head);
     if (m) {
       let base = day === null ? 0 : day;
       let t = base + ((+m[1] * 60 + +m[2]) * 60 + +m[3]) * 1000 + (m[4] ? Math.round(Number('0.' + m[4]) * 1000) : 0);
@@ -160,22 +224,54 @@ function lineTimes(doc) {
 
 /* ---------- log view: levels, sources and review flags ---------- */
 
-// The same line formats as the Noxturnal monitoring tool:
-//   20261029T100158 sys:info Logger : Started.                       (recording LOG.TXT)
-//   CODE;20261029T100158;event message                               (recording LOG.TXT events)
-//   2026-10-29 10:01:58,123 [thread] INFO Logger.Name - message      (detailed application log)
-// Other logs: a level word near the start of a line that has a time stamp.
+// Each log is read with one layout, picked from its first few hundred lines (Auto) or chosen
+// under Layout. Lines that don't fit the layout but carry on the entry above (stack traces,
+// multi-line messages) belong to that entry: same level, Source "↳ part of line N".
+//   recording   20261029T100158 sys:info Logger : Started.   /   CODE;20261029T100158;event message
+//   java        <time> [thread] LEVEL logger - message           (log4j, logback, NLog...)
+//   syslog      Dec  4 08:14:02 host program[pid]: message      (<3>-style priorities or level words)
+//   web         192.0.2.10 - user [04/Dec/2026:08:01:12 +0000] "GET /path HTTP/1.1" 200 5123 ...
+//   json        {"ts":"...","level":"info","logger":"...","msg":"..."} on each line
+//   w3c         #Fields: date time ... sc-status ... (IIS), the columns named by the #Fields line
+//   csv         a header row with Level and Date/Time columns (Event Viewer exports and others)
+//   generic     anything else: a level word near the time stamp
 const LOG_STANDARD = /^\s*(\d{8}T\d{6})\s+([\w-]+):(info|debug|warning|error|fatal|critical)\s+(.*)$/i;
 const LOG_EVENT = /^\s*([^;]+);(\d{8}T\d{6});(event)(?:;|[ \t]+)?(.*)$/i;
-const LOG_DETAILED = /^\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}) \[([^\]]+)\]\s+(trace|debug|info|warn|warning|error|fatal|critical)\s+(\S+)\s+-\s+(.*)$/i;
+const LOG_JAVA = /^\s*(.+?)\s+\[([^\]]+)\]\s+(trace|debug|info|warn|warning|error|fatal|critical)\s+(\S+)\s+-\s?(.*)$/i;
+const LOG_SYSLOG = /^((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2} \d{2}:\d{2}:\d{2}(?:[.,]\d+)?)\s+(\S+)\s+([^\s:[\]]+)(?:\[(\d+)\])?:\s?(.*)$/;
+const LOG_WEB = /^(\S+) (\S+) (\S+) \[([^\]]+)\] "([^"]*)" (\d{3}|-) (\S+)(?: "([^"]*)" "([^"]*)")?(?: (\S+))?/;
+const LOG_CONTINUES = /^(?:\s+\S|Caused by:|\.\.\. \d+ (?:more|common)|Traceback \(most recent|During handling of)/;
+const LOG_SYSLOG_WORDS = [
+  [/\b(?:emerg|emergency|panic|alert|crit|critical|fatal)\b/i, 'critical'],
+  [/\b(?:err|error|errors|fail|failed|failure)\b/i, 'error'],
+  [/\b(?:warn|warning)\b/i, 'warning'],
+  [/\bdebug\b/i, 'debug'],
+];
+// fields: the extra columns shown at first (the others can be ticked on a right-click of the
+// column headings); null: the fields that most lines have.
+const LOG_LAYOUTS = {
+  recording: { label: 'Recording log (LOG.TXT)', fields: [] },
+  java: { label: 'Application log (time [thread] LEVEL logger)', multiline: true, fields: ['thread'] },
+  syslog: { label: 'Syslog', fields: ['host', 'pid'] },
+  web: { label: 'Web server access log', fields: ['method', 'url', 'status', 'bytes'] },
+  json: { label: 'JSON lines', fields: null },
+  w3c: { label: 'IIS / W3C extended log', fields: ['cs-method', 'cs-uri-stem', 'sc-status', 'time-taken'] },
+  csv: { label: 'CSV with a Level column', fields: null },
+  generic: { label: 'Other: time stamp and level word', fields: [] },
+};
+const FIELD_LABELS = {
+  host: 'Host', pid: 'PID', program: 'Program', thread: 'Thread', client: 'Client', user: 'User', method: 'Method', url: 'URL',
+  protocol: 'Protocol', status: 'Status', bytes: 'Bytes', referrer: 'Referrer', agent: 'User agent', duration: 'Duration',
+};
 const LOG_GENERIC_LEVEL = /(?:^|[\s[|:(<])(trace|debug|info|information|notice|warn|warning|error|err|fatal|critical|crit)(?=[\s\]|:)>]|$)/i;
 const LOG_REVIEW_WORDS = /\b(error|failed|failure|exception|fault|reset reason|not found|missing|calibration required)\b/i;
 const LOG_SEVERE = new Set(['warning', 'error', 'fatal', 'critical']);
 
-/** True for .log files, and .txt files with "log" in the name: Advanced Find shows them as a log. */
+/** True for .log files, .txt files with "log" or "logs" as a word of the name, and tabs shown
+ * as Log File: Advanced Find shows them as a log. */
 function isLogDoc(doc) {
-  const name = ((doc && doc.path) || '').split(/[\\/]/).pop().toLowerCase();
-  return /\.log$/.test(name) || (/\.txt$/.test(name) && name.includes('log'));
+  const name = ((doc && doc.path) || '').split(/[\\/]/).pop();
+  return (!!doc && doc.lang === 'log') || /\.log$/i.test(name) || (/\.txt$/i.test(name) && isLogFileName(name)) || (!!name && !!layoutForFile(name));
 }
 
 /** The log view is on when the Advanced pane is open on a log file. */
@@ -183,75 +279,591 @@ function logMode() {
   return isLogDoc(getActive());
 }
 
+const LEVEL_WORDS = {
+  trace: 'trace', finest: 'trace', finer: 'trace',
+  debug: 'debug', fine: 'debug', verbose: 'debug', dbg: 'debug',
+  info: 'info', information: 'info', informational: 'info', notice: 'info', inf: 'info', 'audit success': 'info',
+  warn: 'warning', warning: 'warning', wrn: 'warning', 'audit failure': 'warning',
+  error: 'error', err: 'error', severe: 'error', eror: 'error',
+  fatal: 'fatal', critical: 'critical', crit: 'critical', emerg: 'critical', emergency: 'critical', alert: 'critical', panic: 'critical',
+  event: 'event',
+};
+
+/** A level as written in a log -> trace, debug, info, warning, error, fatal, critical, event or other. */
 function normaliseLevel(w) {
-  w = w.toLowerCase();
-  if (w === 'warn') return 'warning';
-  if (w === 'err') return 'error';
-  if (w === 'crit') return 'critical';
-  if (w === 'information' || w === 'notice') return 'info';
-  return w;
+  if (typeof w === 'number') return w >= 60 ? 'fatal' : w >= 50 ? 'error' : w >= 40 ? 'warning' : w >= 30 ? 'info' : w >= 20 ? 'debug' : 'trace'; // pino / bunyan numbers
+  return LEVEL_WORDS[String(w).trim().toLowerCase()] || 'other';
 }
 
-/** Per line: time as logged, level, source and review flag (cached with the line index). */
+/** An HTTP status as a level: 5xx error, 4xx warning, anything else info. */
+function statusLevel(s) {
+  return /^5\d\d$/.test(s) ? 'error' : /^4\d\d$/.test(s) ? 'warning' : /^\d{3}$/.test(s) ? 'info' : 'other';
+}
+
+/** One line of a JSON-lines log as an object, or null. */
+function jsonLine(line) {
+  const t = line.trim();
+  if (t[0] !== '{' || t[t.length - 1] !== '}') return null;
+  try {
+    const o = JSON.parse(t);
+    return o && typeof o === 'object' && !Array.isArray(o) ? o : null;
+  } catch {
+    return null;
+  }
+}
+
+function firstField(o, names) {
+  for (const k of names) if (o[k] !== undefined && o[k] !== null && o[k] !== '') return o[k];
+  return undefined;
+}
+
+/** A CSV line's cells, and whether a quoted cell runs on to the next line. */
+function splitCsv(line) {
+  const cells = [];
+  let cur = '';
+  let q = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (q) {
+      if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; }
+      else if (ch === '"') q = false;
+      else cur += ch;
+    } else if (ch === '"') q = true;
+    else if (ch === ',') { cells.push(cur); cur = ''; }
+    else cur += ch;
+  }
+  cells.push(cur);
+  return { cells, open: q };
+}
+
+/** Column numbers of a CSV log's header row, or null when it isn't one. */
+function csvColumns(cells) {
+  const find = (re) => cells.findIndex((h) => re.test(h.trim()));
+  const col = {
+    level: find(/^(level|severity|type|entry ?type|log ?level|level ?name)$/i),
+    time: find(/date|time|timestamp/i),
+    source: find(/^(source|provider|provider ?name|logger|component|module|application|category|service)$/i),
+    id: find(/^(event ?id|id)$/i),
+    message: find(/^(message|description|text|details?)$/i),
+  };
+  return cells.length >= 3 && col.level >= 0 && col.time >= 0 ? col : null;
+}
+
+function quoteCount(s) {
+  let n = 0;
+  for (let i = s.indexOf('"'); i !== -1; i = s.indexOf('"', i + 1)) n++;
+  return n;
+}
+
+/**
+ * The layout that fits a file best, from its first few hundred lines. One of your layouts wins when
+ * the file name matches its "Use for files named", and on a tie with a built-in layout.
+ */
+function detectLogLayout(c, doc) {
+  const byName = doc && layoutForFile(doc.path);
+  if (byName) return byName;
+  const sample = [];
+  for (let i = 0; i < c.lines.length && sample.length < 300; i++) if (c.lines[i].trim()) sample.push(i);
+  if (!sample.length) return 'generic';
+  const head = (i) => (c.lines[i].length > 4000 ? c.lines[i].slice(0, 4000) : c.lines[i]);
+  if (sample.slice(0, 20).some((i) => /^#Fields:/i.test(c.lines[i]))) return 'w3c';
+  if (csvColumns(splitCsv(c.lines[sample[0]]).cells)) return 'csv';
+  const tests = {};
+  for (const d of customLayouts()) {
+    const k = compileLayout(d);
+    if (k.re) tests[d.id] = (i) => k.re.test(head(i));
+  }
+  Object.assign(tests, {
+    recording: (i) => LOG_STANDARD.test(head(i)) || LOG_EVENT.test(head(i)),
+    java: (i) => !!c.stamps[i] && LOG_JAVA.test(head(i)),
+    syslog: (i) => LOG_SYSLOG.test(head(i)),
+    web: (i) => LOG_WEB.test(head(i)),
+    json: (i) => jsonLine(head(i)) !== null,
+  });
+  let best = 'generic';
+  let bestScore = 0.3; // at least 30% of the lines must fit
+  for (const [id, test] of Object.entries(tests)) {
+    let hits = 0;
+    for (const i of sample) if (test(i)) hits++;
+    const score = hits / sample.length;
+    if (score > bestScore) {
+      best = id;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+/** The layout a tab is read with: the one chosen under Layout, or the one detected. */
+function logLayoutChoice(doc) {
+  const s = doc.id === findOwnerId ? findState.logLayout : doc.findUi && doc.findUi.logLayout;
+  return s && layoutDef(s) ? s : 'auto';
+}
+
+/** Recording and application lines (any layout falls back to these and to a level word). */
+function parseCommonLine(head, i, c) {
+  let m;
+  if ((m = LOG_STANDARD.exec(head))) return { ts: m[1], src: m[2], lv: m[3].toLowerCase(), msg: m[4] };
+  if ((m = LOG_EVENT.exec(head))) return { ts: m[2], src: 'Event code ' + m[1].trim() + ' · ' + m[3], lv: 'event', msg: m[4] };
+  if (c.stamps[i] && (m = LOG_JAVA.exec(head))) return { ts: m[1].trim(), lv: normaliseLevel(m[3]), src: m[4], msg: m[5], f: { thread: m[2] } };
+  return null;
+}
+
+function parseSyslogLine(head) {
+  const m = LOG_SYSLOG.exec(head);
+  if (!m) return null;
+  let msg = m[5];
+  let lv = '';
+  const p = /^<(\d)>/.exec(msg);
+  if (p) {
+    lv = ['critical', 'critical', 'critical', 'error', 'warning', 'info', 'info', 'debug'][+p[1]];
+    msg = msg.slice(p[0].length);
+  } else {
+    for (const [re, l] of LOG_SYSLOG_WORDS) if (re.test(msg)) { lv = l; break; }
+  }
+  return { ts: m[1], lv: lv || 'info', src: m[3], msg, f: { host: m[2], pid: m[4] || '' } };
+}
+
+function parseWebLine(head) {
+  const m = LOG_WEB.exec(head);
+  if (!m) return null;
+  const req = m[5].split(' ');
+  const dash = (v) => (v === undefined || v === '-' ? '' : v);
+  return {
+    ts: m[4],
+    lv: statusLevel(m[6]),
+    src: m[1] + (m[3] !== '-' ? ' · ' + m[3] : ''),
+    msg: m[5] + ' ' + m[6],
+    f: {
+      client: m[1], user: dash(m[3]), method: req.length > 1 ? req[0] : '', url: req.length > 1 ? req[1] : m[5], protocol: req[2] || '',
+      status: dash(m[6]), bytes: dash(m[7]), referrer: dash(m[8]), agent: dash(m[9]), duration: dash(m[10]),
+    },
+  };
+}
+
+const JSON_TIME_KEYS = ['ts', 'time', 'timestamp', '@timestamp', '@t', 'datetime', 'date', 't'];
+const JSON_LEVEL_KEYS = ['level', 'lvl', 'severity', 'levelname', 'loglevel', 'log.level', '@l', 'level_name'];
+const JSON_SOURCE_KEYS = ['logger', 'logger_name', 'name', 'module', 'component', 'source', 'service', 'category', 'SourceContext'];
+const JSON_MSG_KEYS = ['msg', 'message', '@m', '@mt', 'text'];
+
+function parseJsonLine(head) {
+  const o = jsonLine(head);
+  if (!o) return null;
+  const tv = firstField(o, JSON_TIME_KEYS);
+  const lvRaw = firstField(o, JSON_LEVEL_KEYS);
+  const src = firstField(o, JSON_SOURCE_KEYS);
+  const msg = firstField(o, JSON_MSG_KEYS);
+  const err = firstField(o, ['error', 'err', 'exception', '@x']);
+  let t = null;
+  if (typeof tv === 'number') t = tv < 1e12 ? tv * 1000 : tv; // seconds or milliseconds since 1970
+  const lv = lvRaw === undefined ? 'info' : normaliseLevel(typeof lvRaw === 'string' && /^\d+$/.test(lvRaw) ? +lvRaw : lvRaw);
+  // Every other key is a field (objects as JSON text).
+  const keyOf = (names, v) => (v === undefined ? null : names.find((k) => o[k] === v));
+  const used = new Set([keyOf(JSON_TIME_KEYS, tv), keyOf(JSON_LEVEL_KEYS, lvRaw), keyOf(JSON_SOURCE_KEYS, src), keyOf(JSON_MSG_KEYS, msg)]);
+  const f = {};
+  for (const [k, v] of Object.entries(o)) if (!used.has(k) && v !== null && v !== undefined) f[k] = typeof v === 'object' ? JSON.stringify(v) : String(v);
+  return {
+    f,
+    ts: tv === undefined ? '' : String(tv),
+    t,
+    lv,
+    src: src === undefined ? '' : String(src),
+    msg: String(msg === undefined ? '' : msg) + (err ? ' ' + (typeof err === 'object' ? JSON.stringify(err) : String(err)) : ''),
+  };
+}
+
+/* ---------- your own layouts (Layout > New layout...) ---------- */
+
+// A layout is a pattern such as "{time} {source}:{level} {message}": {time}, {level}, {source} and
+// {message} fill those columns, any other {name} becomes a column of its own, {*} skips text.
+// A pattern in slashes is a regular expression with named groups: /^(?<time>\S+) (?<level>\w+)/.
+// Settings keep them in settings.logLayouts: { id: 'u:...', name, pattern, timeFormat, levels,
+// unmatched: 'continue' | 'own', files }.
+
+let layoutsVersion = 0; // goes up when a layout is added, changed or deleted: open logs are read again
+const layoutCompileCache = new Map();
+
+/** Your layouts from the settings (anything malformed is left out). */
+function customLayouts() {
+  const list = typeof settings !== 'undefined' && Array.isArray(settings.logLayouts) ? settings.logLayouts : [];
+  return list.filter((d) => d && typeof d === 'object' && typeof d.id === 'string' && d.id.startsWith('u:') && typeof d.name === 'string' && typeof d.pattern === 'string');
+}
+
+/** A layout by key: a built-in one, or one of yours ({ label, custom, multiline }). */
+function layoutDef(id) {
+  if (Object.prototype.hasOwnProperty.call(LOG_LAYOUTS, id)) return LOG_LAYOUTS[id];
+  if (typeof id !== 'string' || !id.startsWith('u:')) return null;
+  const d = customLayouts().find((x) => x.id === id);
+  return d ? { label: d.name, custom: d, multiline: d.unmatched !== 'own', fields: null } : null;
+}
+
+function globToRegExp(glob) {
+  return new RegExp('^' + glob.split('*').map((part) => part.split('?').map(escapeRegExp).join('.')).join('.*') + '$', 'i');
+}
+
+/** Your layout whose "Use for files named" matches a file's name, or null. */
+function layoutForFile(path) {
+  const name = String(path || '').split(/[\\/]/).pop();
+  if (!name) return null;
+  for (const d of customLayouts()) {
+    const globs = String(d.files || '').split(/[;,]+/).map((g) => g.trim()).filter(Boolean);
+    if (globs.some((g) => globToRegExp(g).test(name))) return d.id;
+  }
+  return null;
+}
+
+// {time} without a time format: any of the usual time stamps.
+const TIME_ANY =
+  '\\d{4}-\\d{2}-\\d{2}[ T]\\d{1,2}:\\d{2}(?::\\d{2})?(?:[.,]\\d+)?(?:Z|[+-]\\d{2}:?\\d{2})?' +
+  '|\\d{8}T\\d{6}(?:[.,]\\d+)?' +
+  '|\\d{1,2}[/.-]\\d{1,2}[/.-]\\d{2,4}[ T,]+\\d{1,2}:\\d{2}(?::\\d{2})?(?:[.,]\\d+)?(?:\\s*[AaPp]\\.?[Mm]\\.?)?' +
+  '|[A-Z][a-z]{2}\\s+\\d{1,2} \\d{2}:\\d{2}:\\d{2}(?:[.,]\\d+)?' +
+  '|\\d{1,2}/[A-Za-z]{3}/\\d{4}:\\d{2}:\\d{2}:\\d{2}(?: [+-]\\d{4})?' +
+  '|\\d{1,2}:\\d{2}:\\d{2}(?:[.,]\\d+)?' +
+  '|\\d{10,13}(?:\\.\\d+)?';
+
+const TIME_TOKENS = {
+  yyyy: ['(\\d{4})', 'y'], yy: ['(\\d{2})', 'y2'], MMMM: ['([A-Za-z]{3,9})', 'mon'], MMM: ['([A-Za-z]{3})', 'mon'], MM: ['(\\d{2})', 'mo'], M: ['(\\d{1,2})', 'mo'],
+  dd: ['(\\d{2})', 'd'], d: ['(\\d{1,2})', 'd'], HH: ['(\\d{2})', 'h'], H: ['(\\d{1,2})', 'h'], hh: ['(\\d{2})', 'h'], h: ['(\\d{1,2})', 'h'],
+  mm: ['(\\d{2})', 'mi'], m: ['(\\d{1,2})', 'mi'], ss: ['(\\d{2})', 's'], s: ['(\\d{1,2})', 's'], tt: ['([AaPp]\\.?[Mm]\\.?)', 'ap'], a: ['([AaPp]\\.?[Mm]\\.?)', 'ap'],
+  zzz: ['(?:Z|[+-]\\d{2}:?\\d{2})', null], zz: ['(?:Z|[+-]\\d{2}:?\\d{2})', null], z: ['(?:Z|[+-]\\d{2}:?\\d{2})', null], Z: ['(?:Z|[+-]\\d{2}:?\\d{2})', null],
+};
+
+/**
+ * A time format such as yyyy-MM-dd HH:mm:ss.fff, dd/MM/yy h:mm tt or yyyyMMdd'T'HHmmss, or
+ * "epoch" / "epoch ms" (seconds / milliseconds since 1970): { src, parse(text) -> ms or null }.
+ */
+function compileTimeFormat(fmt) {
+  fmt = String(fmt || '').trim();
+  if (!fmt) return null;
+  if (/^epoch(\s*s|\s*seconds)?$/i.test(fmt)) return { src: '\\d{9,10}(?:\\.\\d+)?', parse: (v) => (isFinite(+v) ? Math.round(+v * 1000) : null) };
+  if (/^epoch\s*ms$/i.test(fmt)) return { src: '\\d{12,13}', parse: (v) => (isFinite(+v) ? +v : null) };
+  const roles = [];
+  let src = ''; // with a group for each part, to read the time
+  let emb = ''; // without groups, to go inside a layout's pattern
+  const tok = /yyyy|yy|MMMM|MMM|MM|M|dd|d|HH|H|hh|h|mm|m|ss|s|f+|F+|S+|tt|a|zzz|zz|z|Z|'[^']*'|\s+|./g;
+  const add = (s) => {
+    src += s;
+    emb += s.replace(/^\((?!\?)/, '(?:');
+  };
+  let m;
+  let any = false;
+  while ((m = tok.exec(fmt))) {
+    const t = m[0];
+    if (TIME_TOKENS[t]) {
+      add(TIME_TOKENS[t][0]);
+      if (TIME_TOKENS[t][1]) roles.push(TIME_TOKENS[t][1]);
+      any = true;
+    } else if (/^[fFS]+$/.test(t)) {
+      add('(\\d{1,' + t.length + '})');
+      roles.push('frac');
+    } else if (t[0] === "'") add(escapeRegExp(t.slice(1, -1)));
+    else if (/^\s+$/.test(t)) add('\\s+');
+    else add(escapeRegExp(t));
+  }
+  if (!any) return { error: 'The time format has no parts of a date or time in it (yyyy, MM, dd, HH, mm, ss...).' };
+  const re = new RegExp('^' + src + '$');
+  return {
+    src: emb,
+    parse: (text) => {
+      const x = re.exec(String(text).trim());
+      if (!x) return null;
+      const v = {};
+      roles.forEach((r, k) => (v[r] = x[k + 1]));
+      let y = v.y !== undefined ? +v.y : v.y2 !== undefined ? 2000 + +v.y2 : null;
+      let mo = v.mo !== undefined ? +v.mo : v.mon !== undefined ? MONTH_NO[v.mon.slice(0, 3).toLowerCase()] : null;
+      const d = v.d !== undefined ? +v.d : null;
+      if (y === null && mo !== null && d !== null) y = new Date().getUTCFullYear(); // no year: this year
+      if (y === null || !mo || d === null) return null; // a time of day only
+      let h = +(v.h || 0);
+      if (v.ap) h = (h % 12) + (/p/i.test(v.ap) ? 12 : 0);
+      const t = msOf(y, mo, d, h, v.mi, v.s, v.frac);
+      return isNaN(t) ? null : t;
+    },
+  };
+}
+
+const LEVEL_TARGETS = ['trace', 'debug', 'info', 'warning', 'error', 'fatal', 'critical', 'event', 'other'];
+
+/** A layout's pattern as { re, names, named, time, levels, error }. Cached. */
+function compileLayout(def) {
+  const key = JSON.stringify([def.pattern, def.timeFormat || '', def.levels || '']);
+  let k = layoutCompileCache.get(key);
+  if (k) return k;
+  k = { re: null, names: [], named: false, time: null, levels: {}, error: '' };
+  try {
+    for (const part of String(def.levels || '').split(/[,;\n]+/)) {
+      if (!part.trim()) continue;
+      const m = /^\s*(.+?)\s*=\s*(.+?)\s*$/.exec(part);
+      if (!m) throw new Error('Write level words as word=level, for example E=error, W=warning.');
+      const lv = normaliseLevel(m[2]);
+      if (!LEVEL_TARGETS.includes(lv) || (lv === 'other' && m[2].trim().toLowerCase() !== 'other')) throw new Error('"' + m[2] + '" is not a level: use trace, debug, info, warning, error, fatal or critical.');
+      k.levels[m[1].toLowerCase()] = lv;
+    }
+    const tf = compileTimeFormat(def.timeFormat);
+    if (tf && tf.error) throw new Error(tf.error);
+    k.time = tf;
+    const p = String(def.pattern || '').trim();
+    if (!p) throw new Error('Type a pattern, for example {time} {level} {message}.');
+    if (p.length > 2 && p[0] === '/' && p[p.length - 1] === '/') {
+      k.re = new RegExp(p.slice(1, -1));
+      k.names = [...p.matchAll(/\(\?<([A-Za-z_]\w*)>/g)].map((m) => m[1]);
+      k.named = true;
+      if (!k.names.length) throw new Error('A regular expression needs named groups, such as (?<time>...) and (?<level>...).');
+    } else {
+      const pieces = p.split(/(\{[^{}]*\})/);
+      let src = '^\\s*';
+      const seen = new Set();
+      for (let j = 0; j < pieces.length; j++) {
+        const piece = pieces[j];
+        if (j % 2 === 0) {
+          src += piece.split(/\s+/).map(escapeRegExp).join('\\s+');
+          continue;
+        }
+        const name = piece.slice(1, -1).trim();
+        if (!/^(\*|[A-Za-z_][\w.-]*)$/.test(name)) throw new Error('"' + piece + '" is not a field: use letters, digits and _ (for example {time}, {thread_id}), or {*} to skip text.');
+        const low = name.toLowerCase();
+        if (name !== '*') {
+          if (seen.has(low)) throw new Error('{' + name + '} is in the pattern twice.');
+          seen.add(low);
+        }
+        const next = pieces[j + 1] || '';
+        const atEnd = j + 1 === pieces.length - 1 && !next.trim();
+        let g;
+        if (low === 'time') g = tf ? tf.src : TIME_ANY;
+        else if (atEnd) g = '.*';
+        else if (low === 'message' || low === 'msg') g = '.*?';
+        else if (!next || /^\s/.test(next)) g = next ? '\\S+' : '.*?';
+        else g = '.*?';
+        if (name === '*') src += '(?:' + g + ')';
+        else {
+          src += '(' + g + ')';
+          k.names.push(name);
+        }
+      }
+      if (!k.names.length) throw new Error('Put at least one {field} in the pattern, for example {time} {level} {message}.');
+      k.re = new RegExp(src);
+    }
+  } catch (e) {
+    k.re = null;
+    k.error = e.message || String(e);
+  }
+  layoutCompileCache.set(key, k);
+  return k;
+}
+
+/** One line read with one of your layouts, or null when it doesn't fit. */
+function parseCustomLine(def, head) {
+  const k = compileLayout(def);
+  if (!k.re) return null;
+  const m = k.re.exec(head);
+  if (!m) return null;
+  const vals = k.named ? m.groups || {} : Object.fromEntries(k.names.map((nm, x) => [nm, m[x + 1]]));
+  let ts = '';
+  let lvRaw;
+  let src = '';
+  let msg;
+  const f = {};
+  for (const [nm, raw] of Object.entries(vals)) {
+    const v = (raw || '').trim();
+    const low = nm.toLowerCase();
+    if (low === 'time') ts = v;
+    else if (low === 'level') lvRaw = v;
+    else if (low === 'source') src = v;
+    else if (low === 'message' || low === 'msg') msg = v;
+    else f[nm] = v;
+  }
+  let lv;
+  if (lvRaw !== undefined) {
+    lv = k.levels[lvRaw.toLowerCase()] || normaliseLevel(lvRaw);
+    if (lv === 'other' && !k.levels[lvRaw.toLowerCase()]) lv = 'info'; // words you haven't listed count as Info
+  } else {
+    const g = LOG_GENERIC_LEVEL.exec(head.slice(0, 160));
+    lv = g ? normaliseLevel(g[1]) : 'info';
+  }
+  const t = ts && k.time ? k.time.parse(ts) : undefined;
+  return { ts, t: t === null ? undefined : t, lv, src, msg: msg === undefined ? head.trim() : msg, f };
+}
+
+/** The column key of a field: f_ and the name, as a CSS name. */
+function fieldColKey(name) {
+  return 'f_' + String(name).replace(/[^A-Za-z0-9_-]/g, '_');
+}
+
+/**
+ * Per line: time as logged, level, source, review flag and kind (cached with the line index).
+ * kind: 'entry', 'cont' (carries on the entry above), 'head' (a header line, not an entry) or ''.
+ * Also each entry's own fields (fields[i], an object or null), message, and the time From / To use.
+ */
 function logInfo(doc) {
   const c = lineTimes(doc);
-  if (c.log) return c.log;
+  const want = logLayoutChoice(doc);
+  if (c.log && c.logWant === want && c.logVer === layoutsVersion) return c.log;
+  if (!c.detected || c.detVer !== layoutsVersion) {
+    c.detected = detectLogLayout(c, doc);
+    c.detVer = layoutsVersion;
+  }
+  const id = want !== 'auto' ? want : c.detected;
+  const def = layoutDef(id) || LOG_LAYOUTS.generic;
+  const multiline = !!def.multiline;
   const n = c.lines.length;
+  const fields = new Array(n);
+  const msgs = new Array(n);
+  const parentOf = new Array(n);
+  const ftime = new Array(n);
+  const fieldSeen = new Map(); // name -> entries that have it, in order of first appearance
+  let csvHeader = null;
   const stamp = new Array(n);
+  const time = new Array(n);
   const level = new Array(n);
   const source = new Array(n);
   const review = new Array(n);
+  const kind = new Array(n);
   const counts = { error: 0, warning: 0, info: 0, debug: 0, trace: 0, event: 0, other: 0, review: 0 };
-  let detailed = 0;
+  let entries = 0;
+  let parent = -1; // the entry that continuation lines belong to
+  let w3cFields = null;
+  let csvCols = null;
+  let csvOpen = false; // inside a quoted CSV cell that runs over several lines
+  const cont = (i) => {
+    stamp[i] = '';
+    level[i] = level[parent];
+    source[i] = '↳ part of line ' + (parent + 1);
+    review[i] = review[parent];
+    kind[i] = 'cont';
+    parentOf[i] = parent;
+    fields[i] = null;
+    msgs[i] = c.lines[i];
+    ftime[i] = ftime[parent];
+  };
+  const skip = (i, k) => {
+    stamp[i] = level[i] = source[i] = review[i] = '';
+    kind[i] = k;
+    parentOf[i] = -1;
+    fields[i] = null;
+    msgs[i] = c.lines[i];
+    ftime[i] = c.times[i];
+  };
   for (let i = 0; i < n; i++) {
     const line = c.lines[i];
+    if (id === 'csv' && csvOpen && parent >= 0) {
+      cont(i);
+      if (quoteCount(line) % 2) csvOpen = false;
+      continue;
+    }
     if (!line.trim()) {
-      stamp[i] = level[i] = source[i] = review[i] = '';
+      skip(i, '');
+      if (i < n - 1 || line !== '') entries++; // empty lines count, as before (not the one after the last line break)
       continue;
     }
     const head = line.length > 4000 ? line.slice(0, 4000) : line;
-    let ts = '';
-    let lv = 'other';
-    let src = 'Unclassified log line';
-    let msg = head.trim();
-    let m;
-    if ((m = LOG_STANDARD.exec(head))) {
-      ts = m[1];
-      src = m[2];
-      lv = m[3].toLowerCase();
-      msg = m[4];
-    } else if ((m = LOG_EVENT.exec(head))) {
-      ts = m[2];
-      src = 'Event code ' + m[1].trim() + ' · ' + m[3];
-      lv = 'event';
-      msg = m[4];
-    } else if ((m = LOG_DETAILED.exec(head))) {
-      ts = m[1];
-      lv = normaliseLevel(m[3]);
-      src = m[4];
-      msg = m[5];
-      detailed++;
-    } else if (c.stamps[i]) {
-      ts = c.stamps[i];
-      const g = LOG_GENERIC_LEVEL.exec(head.slice(0, 160));
-      if (g) {
-        lv = normaliseLevel(g[1]);
-        src = '';
-      }
+    let e = null;
+    if (id === 'w3c' && line[0] === '#') {
+      if (/^#Fields:/i.test(line)) w3cFields = line.replace(/^#Fields:\s*/i, '').trim().split(/\s+/);
+      skip(i, 'head');
+      continue;
     }
-    const rv = LOG_SEVERE.has(lv) ? 'Explicit log severity' : LOG_REVIEW_WORDS.test(msg) ? 'Review keyword' : '';
-    stamp[i] = ts;
+    if (id === 'csv') {
+      const { cells, open } = splitCsv(head);
+      if (!csvCols) {
+        csvCols = csvColumns(cells);
+        if (csvCols) {
+          csvHeader = cells.map((h) => h.trim());
+          skip(i, 'head');
+          continue;
+        }
+      } else {
+        const get = (k) => (csvCols[k] >= 0 ? (cells[csvCols[k]] || '').trim() : '');
+        const f = {};
+        const used = new Set([csvCols.level, csvCols.time, csvCols.source, csvCols.message]);
+        csvHeader.forEach((h, x) => {
+          if (!used.has(x) && h && cells[x] !== undefined) f[h] = cells[x].trim();
+        });
+        e = { ts: get('time'), lv: normaliseLevel(get('level')), src: get('source') + (get('id') ? ' · ' + get('id') : ''), msg: get('message') || head, f };
+        csvOpen = open;
+      }
+    } else if (id === 'w3c' && w3cFields) {
+      const cells = head.split(' ');
+      const get = (k) => {
+        const x = w3cFields.indexOf(k);
+        return x >= 0 && cells[x] !== undefined && cells[x] !== '-' ? cells[x] : '';
+      };
+      if (cells.length >= Math.min(3, w3cFields.length)) {
+        const st = get('sc-status');
+        const f = {};
+        for (const k of w3cFields) if (k !== 'date' && k !== 'time') f[k] = get(k);
+        e = {
+          ts: [get('date'), get('time')].filter(Boolean).join(' '),
+          lv: st ? statusLevel(st) : 'info',
+          src: get('c-ip') + (get('cs-username') ? ' · ' + get('cs-username') : ''),
+          msg: [get('cs-method'), get('cs-uri-stem'), st].filter(Boolean).join(' '),
+          f,
+        };
+      }
+    } else if (id === 'syslog') e = parseSyslogLine(head);
+    else if (id === 'web') e = parseWebLine(head);
+    else if (id === 'json') e = parseJsonLine(head);
+    else if (def.custom) e = parseCustomLine(def.custom, head);
+    if (!e) e = parseCommonLine(head, i, c);
+    if (!e && parent >= 0 && !c.stamps[i] && (multiline || LOG_CONTINUES.test(line))) {
+      cont(i);
+      continue;
+    }
+    if (!e && c.stamps[i]) {
+      const g = LOG_GENERIC_LEVEL.exec(head.slice(0, 160));
+      e = g ? { ts: c.stamps[i], lv: normaliseLevel(g[1]), src: '', msg: head } : { ts: c.stamps[i], lv: 'other', src: 'Unclassified log line', msg: head };
+    }
+    if (!e) e = { ts: '', lv: 'other', src: 'Unclassified log line', msg: head.trim() };
+    const lv = e.lv || 'other';
+    const rv = LOG_SEVERE.has(lv) ? 'Explicit log severity' : LOG_REVIEW_WORDS.test(e.msg || '') ? 'Review keyword' : '';
+    stamp[i] = e.ts || '';
+    time[i] = e.t === undefined ? null : e.t;
     level[i] = lv;
-    source[i] = src;
+    source[i] = e.src || '';
     review[i] = rv;
+    kind[i] = 'entry';
+    parentOf[i] = i;
+    fields[i] = e.f || null;
+    msgs[i] = e.msg === undefined ? line : String(e.msg);
+    ftime[i] = time[i] !== null ? time[i] : c.times[i];
+    if (e.f) for (const k of Object.keys(e.f)) fieldSeen.set(k, (fieldSeen.get(k) || 0) + 1);
+    parent = i;
+    entries++;
     if (lv === 'fatal' || lv === 'critical') counts.error++;
     else counts[lv] = (counts[lv] || 0) + 1;
     if (rv) counts.review++;
   }
-  // A file that ends with a line break has an empty last "line": not an entry.
-  const entries = n && c.lines[n - 1] === '' ? n - 1 : n;
-  c.log = { stamp, level, source, review, counts, entries, detailed: detailed > 0 };
+  const detailed = counts.trace > 0 || (id !== 'recording' && id !== 'generic');
+  // The extra columns: every field seen; the layout says which are shown at first (JSON and CSV:
+  // up to 4 that at least 30% of the entries have; your layouts: all of them).
+  const names = [...fieldSeen.keys()];
+  const withFields = Math.max(1, ...fieldSeen.values());
+  const shown = def.custom ? names : def.fields ? def.fields.filter((k) => fieldSeen.has(k)) : names.filter((k) => fieldSeen.get(k) >= withFields * 0.3).slice(0, 4);
+  const keys = new Set();
+  const fieldCols = [];
+  for (const name of names) {
+    let key = fieldColKey(name);
+    while (keys.has(key)) key += '_';
+    keys.add(key);
+    fieldCols.push({ key, name, label: FIELD_LABELS[name] || name, def: shown.includes(name) });
+  }
+  const colByKey = new Map(fieldCols.map((x) => [x.key, x]));
+  c.log = { stamp, time, level, source, review, kind, counts, entries, detailed, layout: id, detected: c.detected, fields, msgs, parentOf, ftime, fieldCols, colByKey };
+  c.logWant = want;
+  c.logVer = layoutsVersion;
   return c.log;
+}
+
+/** A log column's value on a line (continuation lines: their entry's). */
+function logCellValue(doc, i, key) {
+  const info = logInfo(doc);
+  const p = info.parentOf[i];
+  if (key === 'level' || key === 'source' || key === 'review') return info[key][p >= 0 ? p : i] || '';
+  if (key === 'message') return info.msgs[i] || '';
+  const col = info.colByKey.get(key);
+  if (!col) return '';
+  const f = p >= 0 ? info.fields[p] : null;
+  return f && f[col.name] !== undefined ? f[col.name] : '';
 }
 
 /** "Choose levels" entries: [key, label]. Detailed logs have Trace where recording logs have Events. */
@@ -304,17 +916,57 @@ function logLevelMatches(info, i, bookmarked) {
   return false;
 }
 
-/** Readable time: 20261029T100158 -> 2026-10-29 10:01:58 (other formats are already readable). */
-function readableStamp(s) {
+/**
+ * Readable time: any logged time as yyyy-MM-dd HH:mm:ss (,mmm when the log has fractions), e.g.
+ * 20261029T100158, Dec  4 08:14:02, 04/Dec/2026:08:01:12 +0000, 12/4/2026 8:00:01 AM.
+ * t: the time in ms when known. Times of day without a date stay as they are.
+ */
+function readableStamp(s, t) {
   if (!s || !findState.readableTime) return s || '';
   const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})([.,]\d{1,6})?$/.exec(s);
-  return m ? m[1] + '-' + m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5] + ':' + m[6] + (m[7] ? ',' + m[7].slice(1) : '') : s;
+  if (m) return m[1] + '-' + m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5] + ':' + m[6] + (m[7] ? ',' + m[7].slice(1) : '');
+  if (t === null || t === undefined || !isFinite(t)) return s;
+  const d = new Date(t);
+  if (isNaN(d.getTime())) return s;
+  const p = (v, w = 2) => String(v).padStart(w, '0');
+  const frac = /:\d{2}[.,]\d/.test(s) || (/^\d{12,}$/.test(s) && d.getUTCMilliseconds());
+  return d.getUTCFullYear() + '-' + p(d.getUTCMonth() + 1) + '-' + p(d.getUTCDate()) + ' ' + p(d.getUTCHours()) + ':' + p(d.getUTCMinutes()) + ':' + p(d.getUTCSeconds()) + (frac ? ',' + p(d.getUTCMilliseconds(), 3) : '');
 }
 
 /** Time column text: in the log view the time as logged (or readable), otherwise the stamp found. */
 function timeCellText(r) {
-  if (logMode()) return readableStamp(logInfo(r.doc).stamp[r.line] || lineTimes(r.doc).stamps[r.line] || '');
-  return lineTimes(r.doc).stamps[r.line] || '';
+  const c = lineTimes(r.doc);
+  if (!logMode()) return c.stamps[r.line] || '';
+  const info = logInfo(r.doc);
+  const s = info.stamp[r.line] || c.stamps[r.line] || '';
+  const own = info.time[r.line];
+  return readableStamp(s, own !== null && own !== undefined ? own : c.dated[r.line] ? c.times[r.line] : null);
+}
+
+function escapeAttr(s) {
+  return escapeHtml(String(s)).replace(/"/g, '&quot;');
+}
+
+/** The Layout list: Auto (with what it found), every built-in layout, your layouts, then New / Edit / Import / Export. */
+function syncLayoutSelect(info) {
+  const want = findState.logLayout || 'auto';
+  const opt = ([k, l]) => '<option value="' + escapeAttr(k) + '">' + escapeHtml(l) + '</option>';
+  const mine = customLayouts();
+  const current = layoutDef(info.layout);
+  const actions = [['__new', 'New layout…']];
+  if (current && current.custom) actions.push(['__edit', 'Edit “' + current.label + '”…']);
+  actions.push(['__import', 'Import layouts…']);
+  if (mine.length) actions.push(['__export', 'Export your layouts…']);
+  const html =
+    opt(['auto', 'Auto: ' + (layoutDef(info.detected) || LOG_LAYOUTS.generic).label]) +
+    Object.entries(LOG_LAYOUTS).map(([k, v]) => opt([k, v.label])).join('') +
+    (mine.length ? '<optgroup label="Your layouts">' + mine.map((d) => opt([d.id, d.name])).join('') + '</optgroup>' : '') +
+    '<optgroup label="────────">' + actions.map(opt).join('') + '</optgroup>';
+  if (advLayout.dataset.html !== html) {
+    advLayout.innerHTML = html;
+    advLayout.dataset.html = html;
+  }
+  advLayout.value = want;
 }
 
 function updateLogSummary() {
@@ -328,7 +980,8 @@ function updateLogSummary() {
   }
   const info = logInfo(doc);
   const k = info.counts;
-  const name = tabTitle(doc);
+  const name = tabTitle(doc) + ' · ' + (layoutDef(info.layout) || LOG_LAYOUTS.generic).label;
+  syncLayoutSelect(info);
   const s = info.detailed
     ? name + ' · ' + fmtCount(info.entries) + ' entries: ' + fmtCount(k.error) + ' errors, ' + fmtCount(k.warning) + ' warnings, ' + fmtCount(k.info) + ' info, ' + fmtCount(k.debug) + ' debug, ' + fmtCount(k.trace) + ' trace, ' + fmtCount(k.other + k.event) + ' other.'
     : name + ' · ' + fmtCount(info.entries) + ' entries: ' + fmtCount(k.error) + ' errors, ' + fmtCount(k.warning) + ' warnings, ' + fmtCount(k.info) + ' info, ' + fmtCount(k.debug + k.trace) + ' debug, ' + fmtCount(k.event + k.other) + ' events/other.';
@@ -556,9 +1209,25 @@ function computeRows() {
   lastRangeInfo = { error: null, desc: '', note: '' };
   const log = logMode();
   const levelsOn = log && !findState.levels.has('All');
+  // Column filters (log view): rows whose column is one of the values asked for, in every column
+  // that has some; none whose column has a value hidden.
+  const colIs = new Map();
+  const colNot = [];
+  if (log) {
+    for (const f of findState.colFilters) {
+      if (f.not) colNot.push(f);
+      else {
+        if (!colIs.has(f.key)) colIs.set(f.key, new Set());
+        colIs.get(f.key).add(f.value);
+      }
+    }
+  }
+  const colsOn = colIs.size > 0 || colNot.length > 0;
   for (const doc of scopeDocs()) {
     const c = lineTimes(doc);
-    const info = levelsOn ? logInfo(doc) : null;
+    const linfo = log ? logInfo(doc) : null;
+    const info = levelsOn ? linfo : null;
+    const times = linfo ? linfo.ftime : c.times;
     // Log view: the empty "line" after a file's last line break is not an entry.
     const n = log && c.lines.length > 1 && c.lines[c.lines.length - 1] === '' ? c.lines.length - 1 : c.lines.length;
     total += n;
@@ -579,9 +1248,13 @@ function computeRows() {
     for (let i = 0; i < n; i++) {
       if (removed.has(i)) continue;
       let ok = true;
-      if (useRange && !range.matches(i + 1, c.times[i])) ok = false;
+      if (useRange && !range.matches(i + 1, times[i])) ok = false;
       if (ok && matchLines && !matchLines.has(i)) ok = false;
       if (ok && info && !logLevelMatches(info, i, !!bms[i])) ok = false;
+      if (ok && colsOn) {
+        for (const [key, values] of colIs) if (!values.has(logCellValue(doc, i, key))) ok = false;
+        if (ok && colNot.some((f) => logCellValue(doc, i, f.key) === f.value)) ok = false;
+      }
       if (ok && hide.length) {
         const low = c.lines[i].toLowerCase();
         if (hide.some((h) => (h.re ? h.re.test(low) : low.includes(h)))) ok = false;
@@ -601,10 +1274,12 @@ function sortRows(rows) {
   const order = new Map(docs.map((x, i) => [x.id, i]));
   const byDocLine = (a, b) => order.get(a.doc.id) - order.get(b.doc.id) || a.line - b.line;
   let cmp;
+  const log = logMode();
+  const timeOf = (r) => (log ? logInfo(r.doc).ftime[r.line] : lineTimes(r.doc).times[r.line]);
   if (k === 'time') {
     cmp = (a, b) => {
-      const ta = lineTimes(a.doc).times[a.line];
-      const tb = lineTimes(b.doc).times[b.line];
+      const ta = timeOf(a);
+      const tb = timeOf(b);
       if (ta == null && tb == null) return byDocLine(a, b);
       if (ta == null) return 1;
       if (tb == null) return -1;
@@ -612,8 +1287,16 @@ function sortRows(rows) {
     };
   } else if (k === 'file') {
     cmp = (a, b) => tabTitle(a.doc).localeCompare(tabTitle(b.doc)) * d || a.line - b.line;
-  } else if (k === 'level' || k === 'source' || k === 'review') {
-    cmp = (a, b) => (logInfo(a.doc)[k][a.line] || '').localeCompare(logInfo(b.doc)[k][b.line] || '') * d || byDocLine(a, b);
+  } else if (log && (k === 'level' || k === 'source' || k === 'review' || k.startsWith('f_'))) {
+    // Numbers in order (2 before 10); empty values last either way.
+    const coll = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+    const vals = new Map(rows.map((r) => [r.key, logCellValue(r.doc, r.line, k)]));
+    cmp = (a, b) => {
+      const va = vals.get(a.key);
+      const vb = vals.get(b.key);
+      if (!va !== !vb) return va ? -1 : 1;
+      return coll.compare(va, vb) * d || byDocLine(a, b);
+    };
   } else if (k === 'text') {
     cmp = (a, b) => lineIndex(a.doc).lines[a.line].localeCompare(lineIndex(b.doc).lines[b.line]) * d || byDocLine(a, b);
   } else {
@@ -637,6 +1320,7 @@ function refreshAdvanced() {
   findState.current = prevCurrentKey ? rows.findIndex((r) => r.key === prevCurrentKey) : -1;
   updateLogSummary();
   updateAdvancedStatus(matcher);
+  renderColumnFilters();
   renderGrid();
   renderHeader();
 }
@@ -694,39 +1378,50 @@ function renderGrid() {
   const showFile = advScope.value === 'all';
   const log = logMode();
   advGrid.classList.toggle('show-file', showFile);
+  const cols = gridColumns();
+  const msgOnly = log && logColPrefs(logInfo(getActive()).layout).message;
   let html = '';
   for (let i = first; i < last; i++) {
     const r = rows[i];
     const c = lineTimes(r.doc);
     const bm = (r.doc.bookmarks || {})[r.line];
     const text = c.lines[r.line];
+    const info = log ? logInfo(r.doc) : null;
     let cls = 'adv-row' + (i % 2 ? ' alt' : '');
     if (findState.selected.has(r.key)) cls += ' selected';
     if (i === findState.current) cls += ' current';
     if (bm) cls += ' bm bm-' + bm.toLowerCase();
-    let logCells = '';
-    if (log) {
-      const info = logInfo(r.doc);
-      const lv = info.level[r.line] || '';
-      const lvCls = lv === 'error' || lv === 'fatal' || lv === 'critical' ? ' lv-error' : lv === 'warning' ? ' lv-warning' : '';
-      logCells =
-        '<span class="c c-level' + lvCls + '">' + escapeHtml(lv) + '</span>' +
-        '<span class="c c-source">' + escapeHtml(info.source[r.line] || '') + '</span>' +
-        '<span class="c c-review">' + escapeHtml(info.review[r.line] || '') + '</span>';
+    html += '<div class="' + cls + '" data-i="' + i + '">';
+    for (const col of cols) {
+      if (col.key === 'file' && !showFile) continue;
+      if (col.key === 'text') {
+        const shown = msgOnly && info.kind[r.line] === 'entry' ? info.msgs[r.line] : text;
+        html += '<span class="c c-text" data-col="text" title="' + escapeAttr(text.slice(0, 500)) + '">' + highlightLineHtml(shown, matcher) + '</span>';
+        continue;
+      }
+      let v;
+      let extra = '';
+      if (col.key === 'line') v = String(r.line + 1);
+      else if (col.key === 'time') v = timeCellText(r);
+      else if (col.key === 'file') v = tabTitle(r.doc);
+      else if (col.key === 'level' || col.key === 'source' || col.key === 'review') {
+        v = info[col.key][r.line] || '';
+        if (col.key === 'level') extra = v === 'error' || v === 'fatal' || v === 'critical' ? ' lv-error' : v === 'warning' ? ' lv-warning' : '';
+      } else v = info.kind[r.line] === 'entry' ? fieldValue(info, r.line, col.name) : '';
+      html += '<span class="c ' + col.cls + extra + '" data-col="' + escapeAttr(col.key) + '"' + (col.field ? ' style="width:var(--col-' + col.key + ',120px)" title="' + escapeAttr(v.slice(0, 500)) + '"' : '') + '>' + escapeHtml(v) + '</span>';
     }
-    html +=
-      '<div class="' + cls + '" data-i="' + i + '">' +
-      '<span class="c c-line">' + (r.line + 1) + '</span>' +
-      '<span class="c c-time">' + escapeHtml(timeCellText(r)) + '</span>' +
-      (showFile ? '<span class="c c-file">' + escapeHtml(tabTitle(r.doc)) + '</span>' : '') +
-      logCells +
-      '<span class="c c-text" title="' + escapeHtml(text.slice(0, 500)).replace(/"/g, '&quot;') + '">' + highlightLineHtml(text, matcher) + '</span>' +
-      '</div>';
+    html += '</div>';
   }
   advRows.innerHTML = html;
   if (!rows.length) {
-    advRows.innerHTML = '<div class="adv-empty">' + (findInput.value || advFrom.value || advTo.value || advHide.value || (log && !findState.levels.has('All')) ? 'No lines match the filters.' : 'This document is empty.') + '</div>';
+    advRows.innerHTML = '<div class="adv-empty">' + (findInput.value || advFrom.value || advTo.value || advHide.value || (log && (!findState.levels.has('All') || findState.colFilters.length)) ? 'No lines match the filters.' : 'This document is empty.') + '</div>';
   }
+}
+
+/** An entry's field by name ('' when it has none). */
+function fieldValue(info, i, name) {
+  const f = info.fields[i];
+  return f && f[name] !== undefined ? String(f[name]) : '';
 }
 
 const COLUMNS = [
@@ -736,27 +1431,136 @@ const COLUMNS = [
   { key: 'text', label: 'Text', cls: 'c-text' },
 ];
 
-// Log view: the columns of the monitoring tool's LOG.TXT tab.
-const LOG_COLUMNS = [
-  { key: 'line', label: 'Line #', cls: 'c-line' },
-  { key: 'time', label: 'Time (as logged)', cls: 'c-time' },
-  { key: 'file', label: 'File', cls: 'c-file' },
-  { key: 'level', label: 'Level', cls: 'c-level' },
-  { key: 'source', label: 'Source', cls: 'c-source' },
-  { key: 'review', label: 'Review flag', cls: 'c-review' },
-  { key: 'text', label: 'Original log line', cls: 'c-text' },
+// Log view columns that can be switched off (Line # and the text can't).
+const LOG_OPTIONAL_COLUMNS = [
+  ['time', 'Time (as logged)'],
+  ['level', 'Level'],
+  ['source', 'Source'],
+  ['review', 'Review flag'],
 ];
 
-function renderHeader() {
-  const log = logMode();
-  if (!log && ['level', 'source', 'review'].includes(findState.sortKey)) {
+/** The column settings of a layout: { show: [keys], hide: [keys], message: bool }. */
+function logColPrefs(layout) {
+  const p = findState.colPrefs[layout];
+  return p && typeof p === 'object' ? p : {};
+}
+
+/**
+ * Log view columns for the active tab's layout: Line #, Time, File, Level, Source, Review flag,
+ * the layout's own fields, then the line (or only its message). A right-click on the headings
+ * shows / hides them; each layout remembers its choice.
+ */
+function logColumns(info) {
+  const p = logColPrefs(info.layout);
+  const on = (key, d) => ((p.show || []).includes(key) ? true : (p.hide || []).includes(key) ? false : d);
+  const cols = [{ key: 'line', label: 'Line #', cls: 'c-line' }];
+  if (on('time', true)) cols.push({ key: 'time', label: 'Time (as logged)', cls: 'c-time' });
+  cols.push({ key: 'file', label: 'File', cls: 'c-file' });
+  for (const [key, label] of LOG_OPTIONAL_COLUMNS.slice(1)) if (on(key, true)) cols.push({ key, label, cls: 'c-' + key });
+  for (const f of info.fieldCols) if (on(f.key, f.def)) cols.push({ key: f.key, label: f.label, name: f.name, cls: 'c-field', field: true });
+  cols.push({ key: 'text', label: p.message ? 'Message' : 'Original log line', cls: 'c-text' });
+  return cols;
+}
+
+function gridColumns() {
+  return logMode() ? logColumns(logInfo(getActive())) : COLUMNS;
+}
+
+function setLogColumn(layout, key, on) {
+  const p = { show: [], hide: [], ...logColPrefs(layout) };
+  p.show = p.show.filter((k) => k !== key);
+  p.hide = p.hide.filter((k) => k !== key);
+  (on ? p.show : p.hide).push(key);
+  findState.colPrefs = { ...findState.colPrefs, [layout]: p };
+  if (!on && findState.sortKey === key) {
     findState.sortKey = 'line';
     findState.sortDir = 1;
   }
-  advHeader.innerHTML = (log ? LOG_COLUMNS : COLUMNS).map((col) => {
+  refreshAdvanced();
+  scheduleSessionSave();
+}
+
+/** Right-click on the column headings: tick the columns to show. */
+function showColumnsMenu(x, y) {
+  if (!logMode()) return;
+  const info = logInfo(getActive());
+  const layout = info.layout;
+  const shown = new Set(logColumns(info).map((c) => c.key));
+  const p = logColPrefs(layout);
+  const item = (key, label) => ({ label, checked: shown.has(key), action: () => setLogColumn(layout, key, !shown.has(key)) });
+  const items = [{ label: 'COLUMNS · ' + (layoutDef(layout) || LOG_LAYOUTS.generic).label.toUpperCase(), header: true }];
+  for (const [key, label] of LOG_OPTIONAL_COLUMNS) items.push(item(key, label));
+  if (info.fieldCols.length) {
+    items.push('sep');
+    const many = info.fieldCols.length > 14;
+    const fieldItems = info.fieldCols.map((f) => item(f.key, f.label));
+    if (many) items.push({ label: 'Fields of this log', submenu: fieldItems });
+    else items.push(...fieldItems);
+  }
+  items.push('sep');
+  items.push({
+    label: 'Last column: the message only',
+    checked: !!p.message,
+    action: () => {
+      findState.colPrefs = { ...findState.colPrefs, [layout]: { show: [], hide: [], ...p, message: !p.message } };
+      refreshAdvanced();
+      scheduleSessionSave();
+    },
+  });
+  items.push({
+    label: 'Columns this layout starts with',
+    icon: '↺',
+    disabled: !findState.colPrefs[layout],
+    action: () => {
+      const next = { ...findState.colPrefs };
+      delete next[layout];
+      findState.colPrefs = next;
+      refreshAdvanced();
+      scheduleSessionSave();
+    },
+  });
+  showContextMenu(x, y, items, advPane.ownerDocument);
+}
+
+/* ---------- column filters (log view: "Status = 500", "Program ≠ kernel") ---------- */
+
+const advColFilters = document.getElementById('adv-col-filters');
+
+function addColumnFilter(key, label, value, not) {
+  if (findState.colFilters.some((f) => f.key === key && f.value === value && f.not === not)) return;
+  findState.colFilters = findState.colFilters.filter((f) => !(f.key === key && f.value === value)).concat([{ key, label, value, not }]);
+  refreshFind(false);
+  scheduleSessionSave();
+}
+
+function removeColumnFilter(n) {
+  findState.colFilters = findState.colFilters.filter((_, k) => k !== n);
+  refreshFind(false);
+  scheduleSessionSave();
+}
+
+function renderColumnFilters() {
+  const on = advancedActive() && logMode() && findState.colFilters.length > 0;
+  advColFilters.classList.toggle('hidden', !on);
+  if (!on) return;
+  advColFilters.innerHTML =
+    '<span class="adv-chips-label">Column filters:</span>' +
+    findState.colFilters
+      .map((f, n) => '<span class="adv-chip' + (f.not ? ' not' : '') + '" title="' + (f.not ? 'Hiding rows where ' : 'Showing rows where ') + escapeAttr(f.label) + ' is ' + escapeAttr(f.value ? '“' + f.value + '”' : 'empty') + '">' + escapeHtml(f.label) + (f.not ? ' ≠ ' : ' = ') + escapeHtml(f.value ? quoteLabel(f.value) : '(empty)') + '<button data-n="' + n + '" title="Remove this filter" aria-label="Remove this filter">✕</button></span>')
+      .join('');
+}
+
+function renderHeader() {
+  const log = logMode();
+  if (!log && !['line', 'time', 'file', 'text'].includes(findState.sortKey)) {
+    findState.sortKey = 'line';
+    findState.sortDir = 1;
+  }
+  advHeader.innerHTML = gridColumns().map((col) => {
     const arrow = findState.sortKey === col.key ? (findState.sortDir > 0 ? ' ▲' : ' ▼') : '';
-    const resizer = col.key === 'text' ? '' : '<span class="col-resize" data-col="' + col.key + '"></span>';
-    return '<span class="c ' + col.cls + '" data-sort="' + col.key + '">' + col.label + arrow + resizer + '</span>';
+    const resizer = col.key === 'text' ? '' : '<span class="col-resize" data-col="' + escapeAttr(col.key) + '"></span>';
+    const style = col.field ? ' style="width:var(--col-' + col.key + ',120px)"' : '';
+    return '<span class="c ' + col.cls + '" data-sort="' + escapeAttr(col.key) + '"' + style + ' title="' + escapeAttr(col.label + (log ? ' · click to sort, right-click to choose the columns' : ' · click to sort')) + '">' + escapeHtml(col.label) + arrow + resizer + '</span>';
   }).join('');
   applyColumnWidths();
 }
@@ -768,7 +1572,7 @@ function autoFitColumn(col) {
   if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d');
   const sample = advRows.querySelector('.adv-row .c') || null;
   const cellFont = sample ? paneWin().getComputedStyle(sample).font : '12px Consolas, monospace';
-  const headEl = advHeader.querySelector('.c-' + col);
+  const headEl = advHeader.querySelector('[data-sort="' + col + '"]');
   const headFont = headEl ? paneWin().getComputedStyle(headEl).font : '600 12.5px Segoe UI, sans-serif';
   measureCtx.font = headFont;
   let max = headEl ? measureCtx.measureText(headEl.textContent).width + 14 : 0; // + room for the sort arrow
@@ -789,6 +1593,15 @@ function autoFitColumn(col) {
 
 function applyColumnWidths() {
   for (const [k, w] of Object.entries(findState.colWidths)) advGrid.style.setProperty('--col-' + k, w + 'px');
+  // The list is as wide as its columns with room for the text (300px), and scrolls sideways when the
+  // pane is narrower; the headings move with it.
+  const showFile = advScope.value === 'all';
+  let w = 4 + 2 + 300;
+  for (const col of gridColumns()) {
+    if (col.key === 'text' || (col.key === 'file' && !showFile)) continue;
+    w += findState.colWidths[col.key] || 120;
+  }
+  advGrid.style.setProperty('--grid-min', w + 'px');
 }
 
 /* ---------- selection & navigation ---------- */
@@ -1657,10 +2470,8 @@ function copyRows(rows, what) {
       const c = lineTimes(r.doc);
       if (what === 'numbers') return String(r.line + 1);
       if (what === 'table') {
-        if (logMode()) {
-          const info = logInfo(r.doc);
-          return [r.line + 1, timeCellText(r), tabTitle(r.doc), info.level[r.line], info.source[r.line], info.review[r.line], c.lines[r.line]].join('\t');
-        }
+        // Log view: the columns shown (and File), the whole line last.
+        if (logMode()) return gridColumns().map((col) => (col.key === 'text' ? c.lines[r.line] : cellTextFor(r, col.key, null))).join('\t');
         return [r.line + 1, c.stamps[r.line] || '', tabTitle(r.doc), c.lines[r.line]].join('\t');
       }
       return c.lines[r.line];
@@ -1683,6 +2494,7 @@ function cellTextFor(r, col, rowEl) {
   if (col === 'time') return timeCellText(r);
   if (col === 'file') return tabTitle(r.doc);
   if (col === 'level' || col === 'source' || col === 'review') return logInfo(r.doc)[col][r.line] || '';
+  if (col.startsWith('f_')) return logInfo(r.doc).kind[r.line] === 'entry' ? logCellValue(r.doc, r.line, col) : '';
   const sel = paneWin().getSelection();
   const selText = sel && rowEl && rowEl.contains(sel.anchorNode) ? sel.toString().trim() : '';
   return selText || c.lines[r.line].trim();
@@ -1721,21 +2533,28 @@ function showRowMenu(x, y, rowEl, col) {
   if (cell) items.push({ label: 'Copy ' + quoteLabel(cell), icon: '⧉', action: () => clipboard.writeText(cell) });
   items.push({ label: many ? 'Copy ' + fmtCount(rows.length) + ' lines' : 'Copy line', icon: '⧉', gesture: 'Ctrl+C', action: () => copyRows(rows, 'text') });
   items.push({ label: many ? 'Copy line numbers' : 'Copy line number', icon: '#', gesture: 'Ctrl+Shift+C', action: () => copyRows(rows, 'numbers') });
-  items.push({ label: logMode() ? 'Copy as table (line, time, file, level, source, review flag, text)' : 'Copy as table (line, time, file, text)', icon: '⧉', action: () => copyRows(rows, 'table') });
+  items.push({ label: logMode() ? 'Copy as table (the columns shown, and the file)' : 'Copy as table (line, time, file, text)', icon: '⧉', action: () => copyRows(rows, 'table') });
   items.push('sep');
   if (rv) {
     items.push({ label: 'Show from here   (' + rv + ')', icon: '↓', action: () => setFilterBox(advFrom, rv) });
     items.push({ label: 'Show up to here   (' + rv + ')', icon: '↑', action: () => setFilterBox(advTo, rv) });
   }
-  if (cell && cell.length <= 120) {
-    items.push({
-      label: 'Filter by ' + quoteLabel(cell),
-      icon: '⎽',
-      submenu: [
-        { label: 'Show only rows containing this', icon: '◉', disabled: advRegex.checked, action: () => appendTerm(advFind, cell) },
-        { label: 'Hide rows containing this', icon: '◌', action: () => appendTerm(advHide, cell) },
-      ],
-    });
+  // Log view, on a Level, Source, Review flag or field cell: filter on that column's value.
+  const colDef = logMode() && !many ? gridColumns().find((x) => x.key === col && (x.field || ['level', 'source', 'review'].includes(x.key))) : null;
+  const colValue = colDef ? logCellValue(r.doc, r.line, col) : null;
+  if ((cell && cell.length <= 120) || colDef) {
+    const sub = [];
+    if (colDef && colValue.length <= 200) {
+      const what = colDef.label + ' = ' + (colValue ? quoteLabel(colValue) : '(empty)');
+      sub.push({ label: 'Show only rows where ' + what, icon: '◉', action: () => addColumnFilter(colDef.key, colDef.label, colValue, false) });
+      sub.push({ label: 'Hide rows where ' + what, icon: '◌', action: () => addColumnFilter(colDef.key, colDef.label, colValue, true) });
+      if (cell && cell.length <= 120) sub.push('sep');
+    }
+    if (cell && cell.length <= 120) {
+      sub.push({ label: 'Show only rows containing this', icon: '◉', disabled: advRegex.checked, action: () => appendTerm(advFind, cell) });
+      sub.push({ label: 'Hide rows containing this', icon: '◌', action: () => appendTerm(advHide, cell) });
+    }
+    items.push({ label: 'Filter by ' + (colDef ? colDef.label + ' ' + (colValue ? quoteLabel(colValue) : '(empty)') : quoteLabel(cell)), icon: '⎽', submenu: sub });
   }
   items.push('sep');
   items.push({ label: 'Go to line', icon: '↵', gesture: 'Enter', disabled: many, action: () => revealRow(Number(rowEl.dataset.i), true) });
@@ -1958,6 +2777,8 @@ function snapshotTabFind() {
     addBookmarks: findState.addBookmarks,
     levels: [...findState.levels],
     readableTime: findState.readableTime,
+    logLayout: findState.logLayout,
+    colFilters: findState.colFilters.map((f) => ({ ...f })),
   };
 }
 
@@ -1976,6 +2797,8 @@ function cleanTabFind(s) {
     addBookmarks: !!s.addBookmarks,
     levels: levels.length ? levels : ['All'],
     readableTime: !!s.readableTime,
+    logLayout: typeof s.logLayout === 'string' && (LOG_LAYOUTS[s.logLayout] || s.logLayout.startsWith('u:')) ? s.logLayout : 'auto',
+    colFilters: (Array.isArray(s.colFilters) ? s.colFilters : []).filter((f) => f && typeof f.key === 'string' && typeof f.label === 'string' && typeof f.value === 'string').map((f) => ({ key: f.key, label: f.label, value: f.value, not: !!f.not })),
   };
 }
 
@@ -1983,7 +2806,7 @@ function cleanTabFind(s) {
 function tabFindForSession(doc) {
   const s = doc.id === findOwnerId ? snapshotTabFind() : doc.findUi;
   if (!s) return undefined;
-  const used = s.open || s.find || s.replace || s.from || s.to || s.hide || s.addBookmarks || s.readableTime || (s.levels && !(s.levels.length === 1 && s.levels[0] === 'All'));
+  const used = s.open || s.find || s.replace || s.from || s.to || s.hide || s.addBookmarks || s.readableTime || (s.logLayout && s.logLayout !== 'auto') || (s.colFilters && s.colFilters.length) || (s.levels && !(s.levels.length === 1 && s.levels[0] === 'All'));
   return used ? s : undefined;
 }
 
@@ -2001,6 +2824,8 @@ function applyTabFind(s) {
   findState.levels = new Set(s.levels);
   findState.readableTime = s.readableTime;
   advReadable.checked = s.readableTime;
+  findState.logLayout = s.logLayout;
+  findState.colFilters = s.colFilters;
   advToggle.checked = s.advanced;
   findState.rows = [];
   findState.selected.clear();
@@ -2043,6 +2868,7 @@ function captureFindState() {
     sortKey: findState.sortKey,
     sortDir: findState.sortDir,
     colWidths: findState.colWidths,
+    colPrefs: findState.colPrefs,
     findHistory: findState.history.find,
     replaceHistory: findState.history.replace,
   };
@@ -2071,6 +2897,7 @@ function restoreSharedFindState(s) {
   if (s.sortKey) findState.sortKey = s.sortKey;
   if (s.sortDir) findState.sortDir = s.sortDir;
   if (s.colWidths) findState.colWidths = { ...findState.colWidths, ...s.colWidths };
+  if (s.colPrefs && typeof s.colPrefs === 'object' && !Array.isArray(s.colPrefs)) findState.colPrefs = s.colPrefs;
   const strings = (a) => (Array.isArray(a) ? a.filter((v) => typeof v === 'string' && v).slice(0, FIND_HISTORY_MAX) : []);
   findState.history = { find: strings(s.findHistory), replace: strings(s.replaceHistory) };
   syncFindToggles();
@@ -2167,10 +2994,35 @@ function wireFind() {
     renderGrid();
     scheduleSessionSave();
   });
+  advLayout.addEventListener('change', () => {
+    const v = advLayout.value;
+    if (v.startsWith('__')) {
+      advLayout.value = findState.logLayout || 'auto'; // an action, not a layout
+      const info = logInfo(getActive());
+      if (v === '__new') openLayoutDialog(null);
+      else if (v === '__edit') openLayoutDialog(info.layout);
+      else if (v === '__import') importLayouts();
+      else if (v === '__export') exportLayouts();
+      return;
+    }
+    findState.logLayout = layoutDef(v) ? v : 'auto';
+    refreshAdvanced();
+    scheduleSessionSave();
+  });
+  advColFilters.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-n]');
+    if (b) removeColumnFilter(Number(b.dataset.n));
+  });
+  advHeader.addEventListener('contextmenu', (e) => {
+    if (!logMode()) return;
+    e.preventDefault();
+    showColumnsMenu(e.clientX, e.clientY);
+  });
   advClearFilters.addEventListener('click', () => {
     advFrom.value = advTo.value = advHide.value = '';
     findInput.value = advFind.value = '';
     findState.levels = new Set(['All']);
+    findState.colFilters = [];
     matcherCache.key = null;
     refreshFind(false);
     scheduleSessionSave();
@@ -2180,6 +3032,7 @@ function wireFind() {
     findInput.value = advFind.value = '';
     for (const d of docs) d.removedLines = new Set();
     findState.levels = new Set(['All']);
+    findState.colFilters = [];
     findState.addBookmarks = false;
     advAddBm.checked = false;
     advAddBmLabel.textContent = 'Add Bookmarks';
@@ -2251,6 +3104,7 @@ function wireFind() {
 
   // Grid
   advBody.addEventListener('scroll', () => {
+    advHeader.style.transform = advBody.scrollLeft ? 'translateX(' + -advBody.scrollLeft + 'px)' : '';
     scheduleGridRender();
     hideContextMenu();
   });
@@ -2288,7 +3142,7 @@ function wireFind() {
     const i = Number(rowEl.dataset.i);
     const r = findState.rows[i];
     const cellEl = e.target.closest('.c');
-    const col = cellEl ? (cellEl.className.match(/c-(line|time|file|level|source|review|text)/) || [])[1] : null;
+    const col = cellEl ? cellEl.dataset.col || null : null;
     if (r && (col === 'time' || col === 'text')) {
       const c = lineTimes(r.doc);
       const value = col === 'time' ? timeCellText(r) : c.lines[r.line];
@@ -2309,7 +3163,7 @@ function wireFind() {
     if (!rowEl) return;
     e.preventDefault();
     const cellEl = e.target.closest('.c');
-    const col = cellEl ? (cellEl.className.match(/c-(line|time|file|level|source|review|text)/) || [])[1] : 'text';
+    const col = cellEl ? cellEl.dataset.col || 'text' : 'text';
     showRowMenu(e.clientX, e.clientY, rowEl, col || 'text');
   });
 
@@ -2341,7 +3195,7 @@ function wireFind() {
     e.preventDefault();
     const col = handle.dataset.col;
     const startX = e.clientX;
-    const startW = findState.colWidths[col];
+    const startW = findState.colWidths[col] || (handle.parentElement ? handle.parentElement.offsetWidth : 120);
     const win = paneWin(); // the main window, or the pop-out
     const onMove = (ev) => {
       findState.colWidths[col] = Math.max(40, Math.min(1000, startW + ev.clientX - startX));

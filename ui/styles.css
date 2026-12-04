@@ -1222,11 +1222,22 @@ body.nowrap .preview.code-view pre code {
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  min-height: 110px;
+  /* Never shorter than its heading, summary, filters and status plus a few rows of the list, so
+     those lines are never squashed (the log summary and "Showing..." were cut in half). */
+  min-height: min-content;
   padding: 6px 8px 4px;
   gap: 5px;
   background: var(--bg-alt);
   font-size: 12.5px;
+}
+
+.adv-pane > * {
+  flex-shrink: 0;
+}
+
+.adv-pane > .adv-grid {
+  flex-shrink: 1;
+  min-height: 84px; /* the column headings and about three rows */
 }
 
 /* Maximised: the list takes the space of the editor/preview. */
@@ -1360,6 +1371,8 @@ body.adv-maximised .adv-pane {
   border-bottom: 1px solid var(--border);
   font-weight: 600;
   user-select: none;
+  min-width: var(--grid-min, 0);
+  box-sizing: border-box;
 }
 
 .adv-header .c {
@@ -1398,6 +1411,77 @@ body.adv-maximised .adv-pane {
 .adv-grid .c-level { width: var(--col-level); }
 .adv-grid .c-source { width: var(--col-source); }
 .adv-grid .c-review { width: var(--col-review); }
+.adv-grid .c-field { width: 120px; }
+
+/* Column filters (log view): Status = 500, Program ≠ kernel... */
+.adv-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  font-size: 12px;
+}
+.adv-chips-label { color: var(--fg-muted); }
+.adv-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 340px;
+  padding: 1px 2px 1px 8px;
+  border: 1px solid var(--accent, #2f7de1);
+  border-radius: 10px;
+  background: var(--bg-alt);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.adv-chip.not { border-style: dashed; color: var(--fg-muted); }
+.adv-pane .adv-chip button {
+  padding: 0 5px;
+  border: none;
+  background: transparent;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+/* New / Edit log layout dialog */
+.layout-panel { width: min(900px, calc(100vw - 32px)); }
+.layout-dlg .mono { font-family: Consolas, 'Cascadia Code', monospace; }
+.layout-dlg .ld-grid {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 8px 12px;
+  align-items: start;
+  padding-top: 8px;
+}
+.layout-dlg .ld-grid > label { padding-top: 5px; font-weight: 600; }
+.layout-dlg .modal-body .ld-grid input[type="text"],
+.layout-dlg .modal-body .ld-grid select { width: 100%; box-sizing: border-box; }
+.layout-dlg .ld-help { margin-top: 3px; color: var(--fg-muted); font-size: 11.5px; line-height: 1.4; }
+.layout-dlg .ld-help code { font-family: Consolas, monospace; font-size: 11.5px; }
+.layout-dlg h3 { margin-top: 14px; }
+.layout-dlg .ld-note { text-transform: none; letter-spacing: 0; font-weight: normal; }
+.layout-dlg textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+.layout-dlg .ld-error { margin-top: 6px; color: var(--log-error, #e5534b); }
+.layout-dlg .ld-preview { max-height: 220px; overflow: auto; border: 1px solid var(--border); border-radius: 4px; }
+.layout-dlg .ld-preview table { border-collapse: collapse; font-family: Consolas, monospace; font-size: 12px; white-space: nowrap; }
+.layout-dlg .ld-preview th,
+.layout-dlg .ld-preview td { padding: 2px 8px; border-bottom: 1px solid var(--border); text-align: left; max-width: 360px; overflow: hidden; text-overflow: ellipsis; }
+.layout-dlg .ld-preview th { position: sticky; top: 0; background: var(--bg-alt); font-family: 'Segoe UI', sans-serif; }
+.layout-dlg .ld-preview tr.cont td { color: var(--fg-muted); }
+.layout-dlg .ld-preview tr.nofit td { color: var(--log-warning, #c69026); }
+.layout-dlg .ld-preview td.lv-error { color: var(--log-error, #e5534b); font-weight: 600; }
+.layout-dlg .ld-preview td.lv-warning { color: var(--log-warning, #c69026); font-weight: 600; }
 
 /* Pop-out button and the pop-out window. */
 .adv-pane button.adv-icon-btn {
@@ -1507,7 +1591,7 @@ body.adv-popout-body .adv-pane {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  overflow-x: hidden;
+  overflow-x: auto;
   outline: none;
   scrollbar-width: thin;
   scrollbar-color: var(--scroll-thumb) transparent;
@@ -1515,6 +1599,7 @@ body.adv-popout-body .adv-pane {
 
 .adv-spacer {
   position: relative;
+  min-width: var(--grid-min, 0);
 }
 
 .adv-rows {

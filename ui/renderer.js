@@ -180,11 +180,25 @@ const FILENAME_PATTERNS = [
   [/^requirements[-_.].*\.txt$/, 'requirements'],
 ];
 
+/* "log" or "logs" as a word of the name: app.log.txt, server-logs.txt, Error_Log 2026.txt,
+   AppLog.txt, LOG.TXT, syslog.txt. Not blog, catalog(ue), login, dialogue, prologue, analog,
+   technology... (there "log" is only part of a longer word). */
+const LOG_NAME_WORDS = new Set(['log', 'logs', 'syslog', 'eventlog', 'errorlog', 'applog', 'accesslog', 'debuglog', 'tracelog', 'logfile', 'logfiles']);
+function isLogFileName(fileName) {
+  const base = String(fileName || '').split(/[\\/]/).pop().replace(/\.[^.]*$/, '');
+  const words = base
+    .replace(/([a-z])([A-Z])/g, '$1 $2') // AppLog -> App Log
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2') // HTTPLogs -> HTTP Logs
+    .split(/[^A-Za-z]+/);
+  return words.some((w) => LOG_NAME_WORDS.has(w.toLowerCase()));
+}
+
 function langForPath(p) {
   if (!p) return 'markdown';
   const parts = p.split(/[\\/]/);
   const name = parts[parts.length - 1].toLowerCase();
   if (FILENAME_LANG[name]) return FILENAME_LANG[name];
+  if (/\.txt$/.test(name) && isLogFileName(parts[parts.length - 1])) return 'log';
   for (const [re, lang] of FILENAME_PATTERNS) if (re.test(name)) return lang;
   // NGINX keeps its sites and snippets in an nginx folder: *.conf there (or no extension in sites-*).
   const dirs = parts.slice(0, -1).map((d) => d.toLowerCase());
@@ -258,6 +272,16 @@ function setupMarkdownEngine() {
       content = content.replace(/^\n+/, '').replace(/\n+$/, '') + (isParagraph ? '\n' : '');
       content = content.replace(/\n/gm, '\n' + ' '.repeat(prefix.length));
       return prefix + content + (node.nextSibling ? '\n' : '');
+    },
+  });
+  // Two line breaks in a row (Enter twice in the preview) are a blank line. Turndown's own rule
+  // gives each <br> one "\n" and then merges neighbouring new lines, so the blank line was lost.
+  turndownService.addRule('lineBreak', {
+    filter: 'br',
+    replacement: (content, node) => {
+      let prev = node.previousSibling;
+      while (prev && prev.nodeType === 3 && !prev.data) prev = prev.previousSibling;
+      return prev && prev.nodeName === 'BR' ? '\n\n' : '\n';
     },
   });
   turndownService.addRule('underline', {
@@ -1483,6 +1507,22 @@ function ensureTrailingParagraph() {
 }
 
 /**
+ * Enter in a Markdown paragraph of the preview starts a new line, as it does in the editor
+ * (one Enter = one line break in the source), instead of a new paragraph (a blank line).
+ * Lists, headings, quotes, tables and code blocks keep their own Enter.
+ */
+function previewEnterKey(e) {
+  if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return false;
+  if (langInfo(getActive()).render !== 'markdown') return false;
+  const node = selectionNode();
+  if (!node || !preview.contains(node)) return false;
+  if (node.closest('li, h1, h2, h3, h4, h5, h6, blockquote, table, pre')) return false;
+  e.preventDefault();
+  document.execCommand('insertLineBreak');
+  return true;
+}
+
+/**
  * Arrow Down / Right at the end of a code block (or Up / Left at its start) leaves it, adding an
  * empty paragraph when nothing follows; Enter on an empty last line, or Ctrl+Enter, also leaves it.
  */
@@ -2522,7 +2562,10 @@ function renderTabs() {
       e.stopPropagation();
       startTabRename(doc, title);
     });
-    tab.addEventListener('click', () => setActiveTab(doc.id));
+    tab.addEventListener('click', () => {
+      setActiveTab(doc.id);
+      focusActivePane();
+    });
     tab.addEventListener('mousedown', (e) => {
       if (e.button === 1) e.preventDefault(); // stop middle-click autoscroll
       startTabDrag(e, doc);
@@ -2754,6 +2797,19 @@ function setActiveTab(id) {
     else recomputeMatches(false);
   }
   scheduleSessionSave();
+}
+
+/**
+ * After a tab is clicked, the keyboard goes back to the pane you were typing in, so its
+ * selection (still shown) is live: Ctrl+V pastes over it, typing replaces it.
+ */
+function focusActivePane() {
+  const doc = getActive();
+  if (!doc || document.querySelector('.tab-rename')) return;
+  const mode = doc.layoutMode;
+  const usePreview = mode === 'preview-only' || (mode !== 'edit-only' && lastFocused === 'preview' && isEditablePreview(doc));
+  if (usePreview && isEditablePreview(doc)) preview.focus({ preventScroll: true });
+  else if (mode !== 'preview-only') editor.focus();
 }
 
 function cycleTab(dir) {
@@ -3779,6 +3835,7 @@ function wireDomEvents() {
     }
     if (preview.getAttribute('contenteditable') !== 'true') return;
     if (handleCodeBlockKey(e)) return;
+    if (previewEnterKey(e)) return;
     if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
       previewTabKey(e.shiftKey);

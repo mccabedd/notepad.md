@@ -1,0 +1,20 @@
+Dec  4 08:14:02 recsrv01 systemd[1]: Started Daily apt download activities.
+Dec  4 08:14:05 recsrv01 kernel: [ 1204.551203] usb 1-1.2: new full-speed USB device number 7 using xhci_hcd
+Dec  4 08:14:05 recsrv01 kernel: [ 1204.702911] usb 1-1.2: New USB device found, idVendor=0483, idProduct=5740
+Dec  4 08:14:06 recsrv01 recorder-agent[2231]: <6>Device connected: serial=A1-004512 fw=3.2.1
+Dec  4 08:14:06 recsrv01 recorder-agent[2231]: <4>Battery at 18% - charge before next study
+Dec  4 08:14:09 recsrv01 sshd[2310]: Accepted publickey for tech from 192.0.2.44 port 51234 ssh2: ED25519 SHA256:k3Yx...
+Dec  4 08:14:09 recsrv01 sshd[2310]: pam_unix(sshd:session): session opened for user tech(uid=1001) by (uid=0)
+Dec  4 08:15:31 recsrv01 recorder-agent[2231]: <3>Upload failed: connection reset by peer (attempt 1 of 3)
+Dec  4 08:15:41 recsrv01 recorder-agent[2231]: <3>Upload failed: connection reset by peer (attempt 2 of 3)
+Dec  4 08:15:51 recsrv01 recorder-agent[2231]: <6>Upload complete: 412 MB in 9.8 s
+Dec  4 08:17:00 recsrv01 CRON[2402]: (root) CMD (/usr/local/bin/rotate-recordings --keep 30)
+Dec  4 08:17:01 recsrv01 rotate-recordings[2403]: removed 3 recordings older than 30 days
+Dec  4 08:20:44 recsrv01 kernel: [ 1603.118220] EXT4-fs warning (device sda2): ext4_dx_add_entry:2516: Directory index full!
+Dec  4 08:22:13 recsrv01 systemd[1]: recorder-agent.service: Main process exited, code=killed, status=9/KILL
+Dec  4 08:22:13 recsrv01 systemd[1]: recorder-agent.service: Failed with result 'signal'.
+Dec  4 08:22:18 recsrv01 systemd[1]: recorder-agent.service: Scheduled restart job, restart counter is at 1.
+Dec  4 08:22:18 recsrv01 systemd[1]: Started Recorder upload agent.
+Dec  4 08:22:19 recsrv01 recorder-agent[2519]: <6>recorder-agent 4.1.0 starting
+Dec  4 08:22:19 recsrv01 sshd[2310]: Received disconnect from 192.0.2.44 port 51234:11: disconnected by user
+Dec  5 00:00:01 recsrv01 rsyslogd: [origin software="rsyslogd" swVersion="8.2312.0" x-pid="702"] rsyslogd was HUPed

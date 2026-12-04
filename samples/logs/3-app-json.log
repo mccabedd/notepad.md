@@ -1,0 +1,12 @@
+{"ts":"2026-12-04T08:00:00.112Z","level":"info","logger":"api.server","msg":"Listening","port":8443,"pid":4120}
+{"ts":"2026-12-04T08:00:03.540Z","level":"debug","logger":"db.pool","msg":"Connection opened","pool":"primary","size":4,"idle":3}
+{"ts":"2026-12-04T08:01:19.008Z","level":"info","logger":"auth","msg":"Login ok","user":"jsmith","ip":"192.0.2.10","mfa":true,"request_id":"9f2c1e7a"}
+{"ts":"2026-12-04T08:02:03.771Z","level":"warn","logger":"auth","msg":"Rate limit reached","ip":"203.0.113.77","window_s":60,"hits":31,"request_id":"0b77d3aa"}
+{"ts":"2026-12-04T08:05:40.002Z","level":"error","logger":"health","msg":"Dependency check failed","dependency":"blob-store","latency_ms":5003,"error":{"type":"TimeoutError","message":"timed out after 5000 ms"}}
+{"ts":"2026-12-04T08:05:50.014Z","level":"info","logger":"health","msg":"Dependency recovered","dependency":"blob-store","latency_ms":41}
+{"ts":"2026-12-04T08:06:02.390Z","level":"error","logger":"api.notes","msg":"Unhandled exception","user":"mlee","study_id":88413,"request_id":"5d1a90c4","error":{"type":"NullReferenceError","message":"note.author is undefined","stack":"at saveNote (notes.js:118:22)\nat handler (routes/notes.js:40:11)"}}
+{"ts":"2026-12-04T08:06:09.120Z","level":"info","logger":"api.notes","msg":"Note saved","user":"mlee","study_id":88413,"request_id":"77e0b2d9","duration_ms":63}
+{"ts":"2026-12-04T08:07:30.000Z","level":"trace","logger":"scheduler","msg":"Tick","jobs_due":0}
+{"ts":"2026-12-04T08:10:00.004Z","level":"info","logger":"scheduler","msg":"Job finished","job":"purge-temp","removed":128,"duration_ms":2211}
+{"ts":"2026-12-04T08:10:44.861Z","level":"info","logger":"auth","msg":"Logout","user":"jsmith","request_id":"c3f9e012"}
+{"ts":"2026-12-04T08:12:15.330Z","level":"fatal","logger":"db.pool","msg":"Primary database unreachable, shutting down","attempts":5,"last_error":"ECONNREFUSED 10.0.0.12:5432"}

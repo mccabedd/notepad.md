@@ -47,6 +47,7 @@ const DEFAULT_SETTINGS = {
   validateWarnings: true,
   validateTooltips: true,
   validateFixes: true,
+  logLayouts: [], // your own log layouts (Advanced Find > Layout > New layout...), see log-layouts.js
 };
 
 let settings = { ...DEFAULT_SETTINGS };
@@ -87,6 +88,8 @@ function loadSettings(saved) {
   if (!['general', 'filetypes', 'validation'].includes(settings.settingsTab)) settings.settingsTab = 'general';
   settings.validateDelay = Math.min(5000, Math.max(200, Math.round(settings.validateDelay)));
   settings.tabFontSize = clampTabFont(settings.tabFontSize);
+  if (!Array.isArray(settings.logLayouts)) settings.logLayouts = [];
+  if (typeof layoutsVersion !== 'undefined') layoutsVersion++; // open logs are read again with these layouts
 }
 
 function clampTabFont(v) {
@@ -204,12 +207,16 @@ function toggleMenuBar() {
 function peekMenuBar() {
   if (settings.menuBar) return; // shown for good; View > Menu Bar switches it off
   if (!debounceAction('toggle-menubar')) return;
+  // The app looks at the menu bar itself, so a missed Alt press can't leave this out of step.
   menuPeek = !menuPeek;
-  invoke('cmd_set_menu_visible', { visible: menuPeek, peek: true }).catch((e) => console.error('menu bar', e));
+  invoke('cmd_toggle_menu_peek')
+    .then((shown) => (menuPeek = !!shown))
+    .catch((e) => console.error('menu bar', e));
 }
 
-function endMenuPeek() {
-  if (!menuPeek) return;
+/** Hides a menu bar shown with Alt. `force`: even if this page thinks it is hidden already. */
+function endMenuPeek(force) {
+  if (!menuPeek && !force) return;
   menuPeek = false;
   if (!settings.menuBar) invoke('cmd_set_menu_visible', { visible: false, peek: false }).catch((e) => console.error('menu bar', e));
 }
@@ -326,7 +333,8 @@ function closeSettings(keepFocus) {
 }
 
 function resetSettings() {
-  loadSettings(null);
+  const layouts = settings.logLayouts; // your log layouts are kept, like the dictionary
+  loadSettings({ logLayouts: layouts });
   themeOverride = null;
   applyTheme();
   setLineNumbersVisible(false);

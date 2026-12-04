@@ -1,0 +1,24 @@
+04-12-2026 08:00:00.120 [main] INFO  c.e.scoring.ScoringService - Scoring service 7.4.2 starting (Java 21.0.5, 8 CPUs, max heap 4096 MB)
+04-12-2026 08:00:01.884 [main] INFO  c.e.scoring.config.ConfigLoader - Loaded 14 settings from C:\ProgramData\Scoring\scoring.properties
+04-12-2026 08:00:02.003 [main] WARN  c.e.scoring.config.ConfigLoader - Setting 'autoScore.arousalRule' is deprecated, use 'scoring.arousal.rule'
+04-12-2026 08:00:02.517 [pool-1-thread-1] DEBUG c.e.scoring.queue.JobQueue - Queue empty, waiting
+04-12-2026 08:03:11.042 [pool-1-thread-2] INFO  c.e.scoring.queue.JobQueue - Job 88412 accepted (study length 07:52:10, 21 channels)
+04-12-2026 08:03:58.776 [pool-1-thread-2] INFO  c.e.scoring.engine.Stager - Job 88412: 944 epochs staged in 47.7 s
+04-12-2026 08:04:02.310 [pool-1-thread-3] INFO  c.e.scoring.queue.JobQueue - Job 88413 accepted (study length 06:30:44, 19 channels)
+04-12-2026 08:04:09.655 [pool-1-thread-3] ERROR c.e.scoring.engine.SignalReader - Job 88413: could not read channel 'SpO2'
+java.io.IOException: Unexpected end of block at offset 18874368 (expected 4096 bytes, got 1520)
+	at c.e.scoring.io.EdfReader.readBlock(EdfReader.java:212)
+	at c.e.scoring.io.EdfReader.readChannel(EdfReader.java:148)
+	at c.e.scoring.engine.SignalReader.load(SignalReader.java:77)
+	at c.e.scoring.engine.Stager.run(Stager.java:51)
+	at java.base/java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1144)
+	at java.base/java.lang.Thread.run(Thread.java:1583)
+Caused by: java.io.EOFException: null
+	at java.base/java.io.DataInputStream.readFully(DataInputStream.java:210)
+	at c.e.scoring.io.EdfReader.readBlock(EdfReader.java:205)
+	... 5 common frames omitted
+04-12-2026 08:04:09.660 [pool-1-thread-3] WARN  c.e.scoring.queue.JobQueue - Job 88413 moved to the retry list (1 of 3)
+04-12-2026 08:09:30.001 [scheduler-1] INFO  c.e.scoring.maint.Cleanup - Removed 6 temp files (212 MB)
+04-12-2026 08:12:44.218 [pool-1-thread-1] TRACE c.e.scoring.engine.Stager - Epoch 1 of 780: W (confidence 0.97)
+04-12-2026 08:12:44.219 [pool-1-thread-1] TRACE c.e.scoring.engine.Stager - Epoch 2 of 780: W (confidence 0.95)
+04-12-2026 08:15:00.000 [main] INFO  c.e.scoring.ScoringService - Heap used 1712 MB of 4096 MB, 2 jobs queued
