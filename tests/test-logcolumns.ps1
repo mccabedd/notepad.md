@@ -21,7 +21,7 @@ $device = "{ id: 'u:dev1', name: 'Device', pattern: '[{time}] {device} {level}: 
 
 try {
 Start-App $Exe $null
-J "dialogApi.message = async (m) => { (window.__msgs = window.__msgs || []).push(String(m)); }; dialogApi.ask = async () => true; clipboard.writeText = async (t) => { window.__clip = t; }; window.__wait = (ms) => new Promise((r) => setTimeout(r, ms)); findState.paneHeight = 300; return 1" | Out-Null
+J "dialogApi.message = async (m) => { (window.__msgs = window.__msgs || []).push(String(m)); }; dialogApi.ask = async () => true; clipboard.writeText = async (t) => { window.__clip = t; }; window.__wait = (ms) => new Promise((r) => setTimeout(r, ms)); findState.paneHeight = 560; return 1" | Out-Null
 
 # ---------- step 2: the layouts' own columns ----------
 $r = J "const open = $open; const heads = $heads; const out = []; for (const f of ['1-syslog.log', '2-web-access.log', '3-app-json.log', '4-java-service.log', '5-iis-w3c.log', '6-windows-events.csv.log']) { await open(f); out.push(heads()); } return out.join(' // ')"
@@ -48,7 +48,7 @@ $r = J "const heads = $heads; const cells = $cells; setLogColumn('web', 'review'
 T 'Columns hidden / shown and message only, remembered for the layout' $r ($r -eq 'line,time,level,source,f_method,f_url,f_status,f_bytes,f_agent,text / GET /wp-login.php HTTP/1.1 404 / Message / {"show":["f_agent"],"hide":["review"],"message":true}')
 $r = J "const rows = findState.rows.slice(0, 1); copyRows(rows, 'table'); const t = window.__clip.split(String.fromCharCode(9)); delete findState.colPrefs.web; refreshAdvanced(); return t.length + '|' + t.slice(0, 9).join('|') + '|' + t[10].slice(0, 20)"
 T 'Copy as table: the columns shown' $r ($r -eq '11|1|2026-12-04 08:01:12|2-web-access.log|info|192.0.2.10|GET|/portal/login|200|5123|192.0.2.10 - - [04/D')
-$r = J "const open = $open; await open('5-iis-w3c.log'); findState.paneHeight = 300; applyAdvancedVisibility(); await __wait(200); return [advBody.scrollWidth > advBody.clientWidth || parseInt(advGrid.style.getPropertyValue('--grid-min')) <= advBody.clientWidth, parseInt(advGrid.style.getPropertyValue('--grid-min')) > 1000].join('|')"
+$r = J "const open = $open; await open('5-iis-w3c.log'); findState.paneHeight = 560; applyAdvancedVisibility(); await __wait(200); return [advBody.scrollWidth > advBody.clientWidth || parseInt(advGrid.style.getPropertyValue('--grid-min')) <= advBody.clientWidth, parseInt(advGrid.style.getPropertyValue('--grid-min')) > 1000].join('|')"
 T 'Many columns: the list scrolls sideways instead of squeezing them' $r ($r -eq 'true|true')
 
 # ---------- step 3: your own layouts ----------

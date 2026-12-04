@@ -58,7 +58,7 @@ T 'A session from v2.0.5 (one find bar for all) opens it on the active tab only'
 J "docs.forEach((x) => { x.findUi = null; }); closeFindBar(); return 1" | Out-Null
 
 # ---------- log view ----------
-$r = J "await openPath('$w\\LOG.TXT'); openFindBar(true); await __wait(300); const vis = (el) => !el.classList.contains('hidden') && el.offsetParent !== null; return [[...advHeader.querySelectorAll('.c')].filter((e) => getComputedStyle(e).display !== 'none').map((e) => e.textContent.replace(/ [▲▼]$/, '')).join(','), vis(advLevelsBtn), vis(advReadable), vis(document.getElementById('adv-log-summary'))].join('|')"
+$r = J "await openPath('$w\\LOG.TXT'); findState.paneHeight = 520; openFindBar(true); await __wait(300); const vis = (el) => !el.classList.contains('hidden') && el.offsetParent !== null; return [[...advHeader.querySelectorAll('.c')].filter((e) => getComputedStyle(e).display !== 'none').map((e) => e.textContent.replace(/ [▲▼]$/, '')).join(','), vis(advLevelsBtn), vis(advReadable), vis(document.getElementById('adv-log-summary'))].join('|')"
 T 'LOG.TXT: columns Line #, Time (as logged), Level, Source, Review flag, Original log line; Choose levels and Readable time shown' $r ($r -eq 'Line #,Time (as logged),Level,Source,Review flag,Original log line|true|true|true')
 $r = J "return document.getElementById('adv-log-summary').textContent"
 T 'Summary of the entries by level' $r ($r -eq 'LOG.TXT · Recording log (LOG.TXT) · 12 entries: 0 errors, 3 warnings, 4 info, 2 debug, 2 events/other. Explicit error and warning levels are not a diagnosis.')

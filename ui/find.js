@@ -1321,8 +1321,31 @@ function refreshAdvanced() {
   updateLogSummary();
   updateAdvancedStatus(matcher);
   renderColumnFilters();
+  updateAdvancedMinHeight();
   renderGrid();
   renderHeader();
+}
+
+/**
+ * The pane is never shorter than its heading, summary, filters and status lines plus a few rows of
+ * the list, so those lines are never squashed; any taller is up to the splitter. (A CSS min-height
+ * of min-content can't do this: in height it means the whole list.)
+ */
+function updateAdvancedMinHeight() {
+  if (advPane.classList.contains('hidden')) return;
+  const win = paneWin();
+  const cs = win.getComputedStyle(advPane);
+  let h = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) + parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth);
+  const gap = parseFloat(cs.rowGap) || 0;
+  let n = 0;
+  for (const el of advPane.children) {
+    const s = win.getComputedStyle(el);
+    if (s.display === 'none' || s.position === 'absolute' || s.position === 'fixed') continue;
+    h += el === advGrid ? 84 : el.offsetHeight; // the list: its headings and about three rows
+    n++;
+  }
+  h += gap * Math.max(0, n - 1);
+  advPane.style.minHeight = Math.ceil(h) + 'px';
 }
 
 function updateAdvancedStatus(matcher) {
@@ -3231,5 +3254,8 @@ function wireFind() {
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
   });
-  window.addEventListener('resize', scheduleGridRender);
+  window.addEventListener('resize', () => {
+    scheduleGridRender();
+    updateAdvancedMinHeight(); // the filters may wrap onto more lines
+  });
 }

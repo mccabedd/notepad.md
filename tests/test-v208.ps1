@@ -21,6 +21,7 @@ $work = "$sp\workv208"; Remove-Item $work -Recurse -Force -ErrorAction SilentlyC
 $utf8 = New-Object Text.UTF8Encoding $false
 [IO.File]::WriteAllText("$work\server-logs.txt", "20261029T100158 sys:info Started`r`n20261029T100159 sys:error Broken`r`n", $utf8)
 [IO.File]::WriteAllText("$work\blog post.txt", "Just a blog post.`r`n", $utf8)
+[IO.File]::WriteAllText("$work\long.log", ((1..400 | ForEach-Object { "2026-12-04 08:{0:D2}:{1:D2} INFO line $_" -f [int][Math]::Floor($_ / 60), ($_ % 60) }) -join "`r`n") + "`r`n", $utf8)
 $w = $work.Replace('\', '\\')
 
 try {
@@ -40,6 +41,15 @@ $r = J "await openPath('$w\\server-logs.txt'); await __wait(400); const a = getA
 T 'Opening the files: server-logs.txt is a Log File with the log view, blog post.txt is text' $r ($r -eq 'log|true|plaintext|false')
 $r = J "await openPath('$w\\server-logs.txt'); openFindBar(true); findState.paneHeight = 110; applyAdvancedVisibility(); await __wait(400); const cut = [...advPane.querySelectorAll('.adv-head, .adv-status, .adv-filters')].filter((e) => e.offsetParent && e.scrollHeight > e.clientHeight + 1).map((e) => e.id || e.className); const g = advPane.querySelector('.adv-grid').getBoundingClientRect(); const p = advPane.getBoundingClientRect(); closeFindBar(); return [cut.join(',') || 'none cut', g.height >= 80, g.bottom <= p.bottom + 1].join('|')"
 T 'Advanced Find at its smallest: summary and status lines whole, the list still shows rows' $r ($r -eq 'none cut|true|true')
+# A long log: the pane follows the splitter both ways (it was held at the height of the whole list).
+$r = J "await openPath('$w\\long.log'); openFindBar(true); findState.paneHeight = 520; applyAdvancedVisibility(); await __wait(400); const s = advSplitter.getBoundingClientRect(); return [Math.round(advPane.getBoundingClientRect().height), Math.round(s.left + s.width / 2), Math.round(s.top + s.height / 2)].join(',')"
+$h0, $sx, $sy = $r -split ','
+Cdp 'Input.dispatchMouseEvent' @{ type = 'mousePressed'; x = [int]$sx; y = [int]$sy; button = 'left'; clickCount = 1 } | Out-Null
+foreach ($dy in 60, 120, 200, 300) { Cdp 'Input.dispatchMouseEvent' @{ type = 'mouseMoved'; x = [int]$sx; y = [int]$sy + $dy; button = 'left' } | Out-Null; Start-Sleep -Milliseconds 50 }
+Cdp 'Input.dispatchMouseEvent' @{ type = 'mouseReleased'; x = [int]$sx; y = [int]$sy + 300; button = 'left'; clickCount = 1 } | Out-Null
+$r = J "await __wait(300); const a = Math.round(advPane.getBoundingClientRect().height); const cut = [...advPane.querySelectorAll('.adv-head, .adv-status, .adv-filters')].filter((e) => e.offsetParent && e.scrollHeight > e.clientHeight + 1).length; const sh = advBody.scrollHeight > advBody.clientHeight; closeFindBar(); return [a, findState.paneHeight, cut, sh].join('|')"
+$a, $ph, $cut, $sh = $r -split '\|'
+T 'A long log: dragging the splitter down makes Advanced Find smaller' "$h0 -> $r" (([int]$a -le [int]$h0 - 250) -and ([int]$a -eq [int]$ph -or [int]$a -gt [int]$ph) -and $cut -eq '0' -and $sh -eq 'true')
 
 # ---------- clicking a tab gives its editor the keyboard ----------
 $r = J "addDocAndActivate(newUntitledDoc()); setLayoutMode('edit-only'); editor.value = 'tab one text'; syncFromEditor(); window.__t1 = getActive().id; editor.focus(); editor.setSelectionRange(0, editor.value.length); await __wait(50); addDocAndActivate(newUntitledDoc()); setLayoutMode('edit-only'); editor.value = 'tab two'; syncFromEditor(); window.__t2 = getActive().id; document.activeElement.blur(); await __wait(50); const el = document.querySelector('.tab[data-id=\'' + window.__t1 + '\'] .tab-title'); const rc = el.getBoundingClientRect(); return Math.round(rc.left + 5) + ',' + Math.round(rc.top + rc.height / 2)"

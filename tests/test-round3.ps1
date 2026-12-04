@@ -100,7 +100,7 @@ T 'BBCode: spellcheck text, not tags/values' $r ($r -match 'Helo' -and $r -notma
 Shot 'bbcode'
 
 # ---------- Advanced find ----------
-J "await openPath('$(P 'app.log')'); setLayoutMode('edit-only'); openFindBar(true); return 1" | Out-Null
+J "await openPath('$(P 'app.log')'); setLayoutMode('edit-only'); findState.paneHeight = 420; openFindBar(true); return 1" | Out-Null
 Start-Sleep -Milliseconds 300
 $r = J "return !advPane.classList.contains('hidden') + '|' + findState.rows.length + '|' + advStatus.textContent"
 T 'Advanced checkbox opens pane listing all lines (a .log: the log view counts entries)' $r ($r -eq 'true|8|Showing 8 of 8 entries.')

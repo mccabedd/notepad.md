@@ -1222,9 +1222,6 @@ body.nowrap .preview.code-view pre code {
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  /* Never shorter than its heading, summary, filters and status plus a few rows of the list, so
-     those lines are never squashed (the log summary and "Showing..." were cut in half). */
-  min-height: min-content;
   padding: 6px 8px 4px;
   gap: 5px;
   background: var(--bg-alt);
