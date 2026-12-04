@@ -411,7 +411,9 @@ body > * {
 .find-box {
   position: relative;
   display: flex;
-  flex: 0 1 220px;
+  /* A small basis so a narrower window shrinks the boxes before the buttons wrap onto a second line. */
+  flex: 1 1 140px;
+  max-width: 240px;
   min-width: 90px;
 }
 .find-bar .find-box input {
@@ -455,7 +457,12 @@ body > * {
 #find-status {
   color: var(--fg-muted);
   font-size: 12px;
-  margin-left: 4px;
+  /* Beside the Find box: room for "12 of 345" so the arrows after it don't jump; a longer message
+     is cut short (its whole text is the tooltip). */
+  min-width: 64px;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 #find-close {

@@ -50,6 +50,54 @@ $r = J "await __wait(500); const se = document.scrollingElement; const fb = find
 T 'A narrow window: no scrollbars on the whole app, the find bar and Advanced Find wrap to fit' $r ($r -eq 'true|true|hidden|all in|all in')
 Cdp 'Emulation.clearDeviceMetricsOverride' @{} | Out-Null
 J "closeFindBar(); return 1" | Out-Null
+# ---------- the find bar: Find box, count, arrows, Clear, then the rest ----------
+$r = J "openFindBar(); await __wait(200); findInput.value = 'line'; findInput.dispatchEvent(new Event('input')); await __wait(400); return [...findBar.children].filter((e) => e.offsetParent).map((e) => e.id || e.className).join(',') + '|' + findStatus.textContent"
+T 'Find bar: Find box, x of xx, up, down, Clear, then the options, Replace, Bookmark All, Advanced' $r ($r -match '^find-box,find-status,find-prev,find-next,find-clear,find-toggles,find-box,replace-one,replace-all,find-bookmark,find-adv,find-close\|\d+ of \d+$')
+
+# ---------- side by side ----------
+Add-Type @"
+using System; using System.Runtime.InteropServices; using System.Collections.Generic;
+public static class Tile {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int l, t, r, b; }
+  [StructLayout(LayoutKind.Sequential)] public struct MI { public int cb; public RECT mon, work; public uint flags; }
+  [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr v);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int n);
+  [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint f);
+  [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref MI i);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr h);
+  [DllImport("user32.dll")] static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
+  delegate bool EP(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EP f, IntPtr l);
+  public static void Aware() { SetProcessDpiAwarenessContext(new IntPtr(-4)); }
+  public static string Frame(uint pid, string title) {
+    string o = null;
+    EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p != pid || !IsWindowVisible(h)) return true;
+      var sb = new System.Text.StringBuilder(256); GetWindowText(h, sb, 256); if (!sb.ToString().StartsWith(title)) return true;
+      RECT f; DwmGetWindowAttribute(h, 9, out f, Marshal.SizeOf(typeof(RECT)));
+      var mi = new MI(); mi.cb = Marshal.SizeOf(mi); GetMonitorInfo(MonitorFromWindow(h, 2), ref mi);
+      o = f.l + "," + f.t + "," + f.r + "," + f.b + "|" + mi.work.l + "," + mi.work.t + "," + mi.work.r + "," + mi.work.b; return false; }, IntPtr.Zero);
+    return o;
+  }
+}
+"@
+[Tile]::Aware()
+$full = (Resolve-Path $Exe).Path
+$appPid = (Get-Process | Where-Object { $_.Path -and $_.Path -eq $full -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1).Id
+$r = J "closeFindBar(); await openPath('$w\\app.log'); openFindBar(true); await __wait(400); document.getElementById('adv-tile').click(); await __wait(2000); return [advPoppedOut(), document.title].join('|')"
+$main = [Tile]::Frame([uint32]$appPid, 'app.log')
+$pop = [Tile]::Frame([uint32]$appPid, 'Advanced Find')
+function Near($a, $b) { [Math]::Abs([int]$a - [int]$b) -le 2 }
+$ok = $false
+if ($main -and $pop) {
+    $mf, $wk = $main -split '\|'; $pf, $wk2 = $pop -split '\|'
+    $m = [int[]]($mf -split ','); $q = [int[]]($pf -split ','); $k = [int[]]($wk -split ',')
+    $mid = $k[0] + [int][Math]::Floor(($k[2] - $k[0]) / 2)
+    $ok = (Near $m[0] $k[0]) -and (Near $m[1] $k[1]) -and (Near $m[3] $k[3]) -and (Near $m[2] $mid) -and (Near $q[0] $mid) -and (Near $q[1] $k[1]) -and (Near $q[2] $k[2]) -and (Near $q[3] $k[3]) -and ($wk -eq $wk2)
+}
+T 'Side by side: Advanced Find pops out; the editor fills the left half of the screen, Advanced Find the right half' "$r main=$main pop=$pop" ($r -like 'true|*' -and $ok)
+J "dockAdvanced(); await __wait(400); closeFindBar(); return 1" | Out-Null
 # ---------- the menu bar after a pop-out ----------
 Add-Type @"
 using System; using System.Runtime.InteropServices;

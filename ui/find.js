@@ -12,6 +12,8 @@ const findNextBtn = document.getElementById('find-next');
 const replaceOneBtn = document.getElementById('replace-one');
 const replaceAllBtn = document.getElementById('replace-all');
 const findStatus = document.getElementById('find-status');
+// Its whole text as the tooltip (a long message is cut short beside the Find box).
+new MutationObserver(() => (findStatus.title = findStatus.textContent)).observe(findStatus, { childList: true, characterData: true, subtree: true });
 const findCloseBtn = document.getElementById('find-close');
 const advToggle = document.getElementById('find-advanced');
 
@@ -2834,6 +2836,21 @@ function toggleAdvancedPopout() {
   else popOutAdvanced();
 }
 
+/** Side by side: Advanced Find in its own window on the right half of the screen, the editor on the left. */
+async function tileSideBySide() {
+  if (!advPoppedOut()) popOutAdvanced();
+  if (!advPoppedOut()) return;
+  // The pop-out window is made by the app a moment after window.open: wait for it.
+  for (let k = 0; k < 20; k++) {
+    try {
+      await invoke('cmd_tile_side_by_side');
+      return;
+    } catch (e) {
+      if (k === 19) flashFindStatus('The windows could not be put side by side.');
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+}
 /* ---------- per-tab find bar ---------- */
 
 // Each tab has its own find bar: open or closed, Advanced or not, and its own Find / Replace /
@@ -3134,6 +3151,7 @@ function wireFind() {
     scheduleSessionSave();
   });
   advPopBtn.addEventListener('click', toggleAdvancedPopout);
+  document.getElementById('adv-tile').addEventListener('click', tileSideBySide);
   // X: close the Advanced pane completely (same as unticking "Advanced"; the find bar stays).
   document.getElementById('adv-close').addEventListener('click', () => {
     dockAdvanced(); // in the pop-out: the window closes too

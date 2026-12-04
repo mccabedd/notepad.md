@@ -316,6 +316,65 @@ fn cmd_close_popouts(app: tauri::AppHandle) {
     close_popouts(&app);
 }
 
+/// Side by side: the main window fills the left half of its screen (above the taskbar) and the
+/// Advanced Find pop-out the right half.
+#[tauri::command]
+fn cmd_tile_side_by_side(app: tauri::AppHandle) -> Result<(), String> {
+    let main = app.get_webview_window("main").ok_or("no main window")?;
+    let pop = app
+        .webview_windows()
+        .into_iter()
+        .find(|(label, _)| label.starts_with(POPOUT_PREFIX))
+        .map(|(_, w)| w)
+        .ok_or("Advanced Find is not in its own window")?;
+    let monitor = match main.current_monitor().map_err(|e| e.to_string())? {
+        Some(m) => m,
+        None => main.primary_monitor().map_err(|e| e.to_string())?.ok_or("no screen")?,
+    };
+    let area = *monitor.work_area();
+    let (x, y) = (area.position.x, area.position.y);
+    let (w, h) = (area.size.width as i32, area.size.height as i32);
+    let half = w / 2;
+    for (win, left, width) in [(&main, x, half), (&pop, x + half, w - half)] {
+        if win.is_minimized().unwrap_or(false) {
+            let _ = win.unminimize();
+        }
+        if win.is_maximized().unwrap_or(false) {
+            let _ = win.unmaximize();
+        }
+        let hwnd = win.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        // Twice: a window coming from a screen with another scale is resized by Windows on the way.
+        place_window(hwnd, left, y, width, h);
+        place_window(hwnd, left, y, width, h);
+    }
+    let _ = pop.set_focus();
+    Ok(())
+}
+
+/// Moves a window so that its visible frame is exactly this rectangle (physical pixels). Windows 10
+/// and 11 windows have invisible resize borders outside the frame; they are added back here so the
+/// two halves meet without a gap.
+fn place_window(hwnd: isize, x: i32, y: i32, w: i32, h: i32) {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+    let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+    unsafe {
+        let mut outer = RECT::default();
+        let mut frame = RECT::default();
+        let (mut l, mut t, mut r, mut b) = (0, 0, 0, 0);
+        if GetWindowRect(hwnd, &mut outer).is_ok()
+            && DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut frame as *mut RECT as *mut core::ffi::c_void, std::mem::size_of::<RECT>() as u32).is_ok()
+        {
+            l = frame.left - outer.left;
+            t = frame.top - outer.top;
+            r = outer.right - frame.right;
+            b = outer.bottom - frame.bottom;
+        }
+        let _ = SetWindowPos(hwnd, None, x - l, y - t, w + l + r, h + t + b, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
 fn main() {
     system::cleanup_after_update();
     let initial_files: Vec<PathBuf> = std::env::args()
@@ -372,6 +431,7 @@ fn main() {
             cmd_file_stat,
             cmd_set_recent,
             cmd_close_popouts,
+            cmd_tile_side_by_side,
             printpdf::cmd_print_to_pdf,
             linkmenu::cmd_set_hover_link,
             linkmenu::cmd_set_translate_menu,

@@ -52,7 +52,7 @@ T 'It shrinks a too-wide column too' $r ($r -eq 'true')
 
 # ---------- pop-out window ----------
 $r = J "const btn = advPopBtn; const sib = [btn.previousElementSibling.id, btn.nextElementSibling.id].join(','); btn.click(); await __wait(1200); const out = advPoppedOut(); const w = advPopup; const d = advPane.ownerDocument; return [sib, out, d !== document, d.title, advRows.querySelectorAll('.adv-row').length, advSplitter.classList.contains('hidden'), btn.classList.contains('popped'), advMax.classList.contains('hidden')].join('|')"
-T 'Pop-out button (between Reset and Maximize) moves Advanced Find into its own window' $r ($r -eq 'adv-reset,adv-max|true|true|Advanced Find - notepad.md|4|true|true|true')
+T 'Pop-out button (between Side by side and Maximize) moves Advanced Find into its own window' $r ($r -eq 'adv-tile,adv-max|true|true|Advanced Find - notepad.md|4|true|true|true')
 $r = J "const d = advPane.ownerDocument; const bg = d.defaultView.getComputedStyle(d.body).backgroundColor; const h = advBody.clientHeight; return [bg !== 'rgba(0, 0, 0, 0)', h > 150, d.body.contains(advLevelsBtn)].join('|')"
 T 'The window has the app''s look and the list fills it' $r ($r -eq 'true|true|true')
 $r = J "advFind.value = 'warning'; advFind.dispatchEvent(new Event('input')); await __wait(400); const n = findState.rows.length; const row = advRows.querySelector('.adv-row'); row.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, detail: 1 })); await __wait(200); const line = editor.value.slice(0, editor.selectionStart).split('\n').length; return [n, line].join('|')"
