@@ -288,7 +288,13 @@ fn build_main_window(app: &tauri::App) -> tauri::Result<()> {
                 })
                 .build();
             match built {
-                Ok(window) => tauri::webview::NewWindowResponse::Create { window },
+                Ok(window) => {
+                    // No menu bar in the pop-out. It would get the app's own menu, and Windows destroys a
+                    // window's menu with the window: closing the pop-out then took the main window's menu
+                    // bar with it (Alt no longer showed it).
+                    let _ = window.remove_menu();
+                    tauri::webview::NewWindowResponse::Create { window }
+                }
                 Err(_) => tauri::webview::NewWindowResponse::Deny,
             }
         })

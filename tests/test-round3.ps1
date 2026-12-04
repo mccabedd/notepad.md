@@ -282,8 +282,8 @@ $x, $y, $h0 = $sb.Split(',')
 Mouse 'mousePressed' ([int]$x) ([int]$y); Mouse 'mouseMoved' ([int]$x) ([int]$y - 60); Mouse 'mouseMoved' ([int]$x) ([int]$y - 100); Mouse 'mouseReleased' ([int]$x) ([int]$y - 100); Wait1
 $h1 = J "return advPane.offsetHeight"
 T 'Splitter resizes the pane' "$h0 -> $h1" ([int]$h1 -ge [int]$h0 + 95 -and [int]$h1 -le [int]$h0 + 105)
-$r = J "advMax.click(); const a=getComputedStyle(document.querySelector('.main-area')).display; const t=advMax.textContent; advMax.click(); return a + '|' + t + '|' + getComputedStyle(document.querySelector('.main-area')).display"
-T 'Maximise fills the window and back' $r ($r -eq 'none|Restore|flex')
+$r = J "advMax.click(); const a=getComputedStyle(document.querySelector('.main-area')).display; const t=advMax.getAttribute('aria-label') + (advMax.querySelector('path') ? ' icon' : ''); advMax.click(); return a + '|' + t + '|' + getComputedStyle(document.querySelector('.main-area')).display"
+T 'Maximise fills the window and back' $r ($r -eq 'none|Restore icon|flex')
 
 # ---------- remembered state across restart ----------
 $r = J @"

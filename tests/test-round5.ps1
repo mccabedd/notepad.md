@@ -26,8 +26,8 @@ Remove-Item "HKCU:\Software\NotepadMD-Test" -Recurse -Force -ErrorAction Silentl
 Start-App $Exe $null
 
 # ---------- Advanced pane: Maximize wording + close X ----------
-$r = J "openFindBar(true); await new Promise(r=>setTimeout(r,300)); const b=[...document.querySelectorAll('.adv-head button')].map(b=>b.id+':'+b.textContent.trim()); return b.join(',')"
-T 'Advanced header: Reset, pop-out, Maximize, X (in that order)' $r ($r -eq 'adv-reset:Reset,adv-popout:,adv-max:Maximize,adv-close:✕')
+$r = J "openFindBar(true); await new Promise(r=>setTimeout(r,300)); const b=[...document.querySelectorAll('.adv-head button')].map(b=>b.id+':'+(b.textContent.trim() || b.getAttribute('aria-label') || '')); return b.join(',')"
+T 'Advanced header: Reset, pop-out, Maximize, X (in that order)' $r ($r -eq 'adv-reset:Reset,adv-popout:Pop out Advanced Find,adv-max:Maximize,adv-close:✕')
 $r = J "document.getElementById('adv-close').click(); await new Promise(r=>setTimeout(r,200)); return advPane.classList.contains('hidden') + '|' + advToggle.checked + '|' + !findBar.classList.contains('hidden') + '|' + (document.activeElement===findInput)"
 T 'X closes the Advanced pane (find bar stays)' $r ($r -eq 'true|false|true|true')
 J "closeFindBar(); return 1" | Out-Null

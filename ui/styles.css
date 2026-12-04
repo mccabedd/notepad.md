@@ -80,6 +80,11 @@ body {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  overflow: hidden; /* a narrow window never scrolls the whole app: each bar fits or wraps */
+}
+
+body > * {
+  min-width: 0;
 }
 
 .hidden {
@@ -344,6 +349,7 @@ body {
 /* Bottom find bar (sits above the status bar). */
 .find-bar {
   display: flex;
+  flex-wrap: wrap; /* a narrow window: the buttons go onto a second line */
   align-items: center;
   flex: 0 0 auto;
   gap: 6px;
@@ -462,6 +468,7 @@ body {
   flex: 1 1 auto;
   display: flex;
   min-height: 0;
+  min-width: 0;
 }
 
 .workspace {
@@ -1268,9 +1275,20 @@ body.adv-maximised .adv-pane {
 
 .adv-filters {
   display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* Two lines: the filters (Show, Find, Hide, From, To, Layout), then the options; each wraps when narrow. */
+.adv-filter-row {
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 10px;
+}
+
+.adv-filter-row:empty {
+  display: none;
 }
 
 .adv-field,
@@ -1332,6 +1350,15 @@ body.adv-maximised .adv-pane {
   margin-left: 4px;
 }
 
+.adv-pane button#adv-max {
+  align-self: stretch;
+  min-width: 30px;
+}
+
+.adv-bm-nav button {
+  padding: 3px 7px;
+}
+
 .adv-status {
   color: var(--fg-muted);
   white-space: nowrap;
@@ -1385,7 +1412,7 @@ body.adv-maximised .adv-pane {
 .col-resize {
   position: absolute;
   top: 0;
-  right: -3px;
+  right: 0; /* inside the heading: the heading cuts off anything past its edge */
   width: 6px;
   height: 100%;
   cursor: col-resize;
@@ -2014,6 +2041,7 @@ body.adv-popout-body .adv-pane {
   background: var(--bg-alt);
   border-top: 1px solid var(--border);
   flex: 0 0 auto;
+  overflow: hidden;
 }
 
 .statusbar > * {

@@ -129,28 +129,31 @@
       <span class="adv-desc">Lines matching the filters &middot; click a row to jump to it, double-click a Time or Text cell to copy it, Enter to edit there, right-click for more</span>
       <button id="adv-reset" title="Clear the filters and bring back rows you removed (bookmarks are kept)">Reset</button>
       <button id="adv-popout" class="adv-icon-btn" title="Pop out: move Advanced Find into its own window" aria-label="Pop out Advanced Find"><svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path class="pop-out" d="M8.5 3.5H4.5a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-4M11.5 3.5h5v5M16.3 3.7L9.5 10.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path class="pop-in" d="M8.5 3.5H4.5a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-4M9.5 5.5v5h5M16.3 3.7L9.7 10.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-      <button id="adv-max" title="Make the list fill the window (and back)">Maximize</button>
+      <button id="adv-max" class="adv-icon-btn" title="Maximize: make the list fill the window" aria-label="Maximize"><svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><rect x="0.5" y="0.5" width="9" height="9" fill="none" stroke="currentColor"/></svg></button>
       <button id="adv-close" class="adv-close" title="Close the Advanced pane (the find bar stays open)">&#10005;</button>
     </div>
     <div id="adv-log-summary" class="adv-status adv-log-only hidden"></div>
     <div class="adv-filters">
-      <span class="adv-field adv-log-only hidden">Show: <button id="adv-levels" type="button" aria-haspopup="true" aria-expanded="false" title="Choose which log levels are listed">Choose levels &#9662;</button></span>
-      <label class="adv-field adv-log-only hidden" title="How the lines of this log are read: Auto picks the layout that fits the file best">Layout: <select id="adv-layout"></select></label>
-      <label class="adv-field">Find: <input id="adv-find" type="text" placeholder="term, term, ..." title="Comma-separated terms: a line is listed if it contains any of them (partial terms allowed). Tick Regex to use a regular expression instead. Same text as the Find box below." /></label>
-      <label class="adv-field">Hide: <input id="adv-hide" type="text" placeholder="term, term, ..." title="Comma-separated terms to exclude (partial terms are allowed, e.g. batt, disp)." /></label>
-      <label class="adv-field">From: <input id="adv-from" type="text" placeholder="line or time" title="Line number (120 or #120) or a time: 14:30, 2024-10-14 14:30:05, 20241014. Lines without a timestamp use the one before them." /></label>
-      <label class="adv-field">To: <input id="adv-to" type="text" placeholder="line or time" title="Inclusive, to the precision typed: 14:30 covers the whole minute, a date the whole day." /></label>
-      <button id="adv-clear-filters" title="Empty Find, Hide, From and To">Clear filters</button>
-      <span class="adv-sep"></span>
-      <label class="adv-check"><input id="adv-case" type="checkbox" /> Match case</label>
-      <label class="adv-check"><input id="adv-word" type="checkbox" /> Whole word</label>
-      <label class="adv-check"><input id="adv-regex" type="checkbox" /> Regex</label>
-      <label class="adv-check" title="* in a Find or Hide term stands for any characters within a line, e.g. error*timeout"><input id="adv-wild" type="checkbox" /> Wildcard</label>
-      <label class="adv-field">In: <select id="adv-scope" title="Search the current tab or every open tab"><option value="tab">This tab</option><option value="all">All open tabs</option></select></label>
-      <span class="adv-sep"></span>
-      <label class="adv-check" title="Always list bookmarked lines, even when they don't match the filters; untick to stop"><input id="adv-add-bm" type="checkbox" /> <span id="adv-add-bm-label">Add Bookmarks</span></label>
-      <span class="adv-bm-nav">Bookmarks: <button id="adv-prev-bm" title="Move to the previous bookmarked block">&#9664; Previous</button><button id="adv-next-bm" title="Move to the next bookmarked block">Next &#9654;</button></span>
-      <label class="adv-check adv-log-only hidden" title="Show every logged time the same way, as yyyy-MM-dd HH:mm:ss, whatever format the log uses."><input id="adv-readable" type="checkbox" /> Readable time</label>
+      <div class="adv-filter-row">
+        <span class="adv-field adv-log-only hidden">Show: <button id="adv-levels" type="button" aria-haspopup="true" aria-expanded="false" title="Choose which log levels are listed">Choose levels &#9662;</button></span>
+        <label class="adv-field">Find: <input id="adv-find" type="text" placeholder="term, term, ..." title="Comma-separated terms: a line is listed if it contains any of them (partial terms allowed). Tick Regex to use a regular expression instead. Same text as the Find box below." /></label>
+        <label class="adv-field">Hide: <input id="adv-hide" type="text" placeholder="term, term, ..." title="Comma-separated terms to exclude (partial terms are allowed, e.g. batt, disp)." /></label>
+        <label class="adv-field">From: <input id="adv-from" type="text" placeholder="line or time" title="Line number (120 or #120) or a time: 14:30, 2024-10-14 14:30:05, 20241014. Lines without a timestamp use the one before them." /></label>
+        <label class="adv-field">To: <input id="adv-to" type="text" placeholder="line or time" title="Inclusive, to the precision typed: 14:30 covers the whole minute, a date the whole day." /></label>
+        <label class="adv-field adv-log-only hidden" title="How the lines of this log are read: Auto picks the layout that fits the file best">Layout: <select id="adv-layout"></select></label>
+        <button id="adv-clear-filters" title="Empty Find, Hide, From and To">Clear filters</button>
+      </div>
+      <div class="adv-filter-row">
+        <label class="adv-check adv-log-only hidden" title="Show every logged time the same way, as yyyy-MM-dd HH:mm:ss, whatever format the log uses."><input id="adv-readable" type="checkbox" /> Readable time</label>
+        <label class="adv-check"><input id="adv-case" type="checkbox" /> Match case</label>
+        <label class="adv-check"><input id="adv-word" type="checkbox" /> Whole word</label>
+        <label class="adv-check"><input id="adv-regex" type="checkbox" /> Regex</label>
+        <label class="adv-check" title="* in a Find or Hide term stands for any characters within a line, e.g. error*timeout"><input id="adv-wild" type="checkbox" /> Wildcard</label>
+        <label class="adv-field">In: <select id="adv-scope" title="Search the current tab or every open tab"><option value="tab">This tab</option><option value="all">All open tabs</option></select></label>
+        <span class="adv-sep"></span>
+        <label class="adv-check" title="Always list bookmarked lines, even when they don't match the filters; untick to stop"><input id="adv-add-bm" type="checkbox" /> <span id="adv-add-bm-label">Add Bookmarks</span></label>
+        <span class="adv-bm-nav">Bookmarks: <button id="adv-prev-bm" title="Move to the previous bookmarked block" aria-label="Previous bookmarked block">&#9664;</button><button id="adv-next-bm" title="Move to the next bookmarked block" aria-label="Next bookmarked block">&#9654;</button></span>
+      </div>
     </div>
     <div id="adv-col-filters" class="adv-chips hidden" title="Column filters: right-click a cell of the list to add one"></div>
     <div id="adv-levels-pop" class="adv-levels-pop hidden" role="menu"></div>
@@ -352,7 +355,7 @@
       </div>
       <div class="about-body">
         <img src="app-icon.png" alt="" width="64" height="64" />
-        <div class="about-name">notepad.md <span id="about-version">v2.0.9</span></div>
+        <div class="about-name">notepad.md <span id="about-version">v2.1.0</span></div>
         <a href="https://github.com/mccabedd/notepad.md" id="about-link">https://github.com/mccabedd/notepad.md</a>
         <div>Created by David McCabe</div>
         <button id="about-update" class="primary">Check for Updates</button>

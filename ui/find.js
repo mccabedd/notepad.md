@@ -63,6 +63,8 @@ const findState = {
   maximised: false,
   navLine: null, // { docId, line } briefly highlighted in the editor after jumping to a row
   colWidths: { line: 70, time: 170, file: 160, level: 90, source: 190, review: 175 },
+  colManual: {}, // columns sized by dragging (the rest fit their text)
+  textWidth: 0, // the Text column's width: its longest line
   levels: new Set(['All']), // log view: the ticked entries of "Choose levels" (this tab)
   readableTime: false, // log view: show every logged time as 2026-10-29 10:01:58 (this tab)
   logLayout: 'auto', // log view: how the lines are read, 'auto' or a layout key (this tab)
@@ -1323,6 +1325,7 @@ function refreshAdvanced() {
   renderColumnFilters();
   updateAdvancedMinHeight();
   renderGrid();
+  autoFitColumns();
   renderHeader();
 }
 
@@ -1589,37 +1592,87 @@ function renderHeader() {
 }
 
 let measureCtx = null;
-/** Width a column needs for its header and its longest cell (every listed row, not just the visible ones). */
+const FIT_SAMPLE = 20000; // rows looked at for a column's width (evenly spread over the list)
+
+function fitFonts() {
+  if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d');
+  const sample = advRows.querySelector('.adv-row .c');
+  return {
+    cell: sample ? paneWin().getComputedStyle(sample).font : '12px Consolas, "Cascadia Code", monospace',
+    head: advHeader.querySelector('.c') ? paneWin().getComputedStyle(advHeader.querySelector('.c')).font : '600 12.5px "Segoe UI", sans-serif',
+  };
+}
+
+/** Width of the widest of some texts: the longest few by length are measured. */
+function widestText(texts, font) {
+  measureCtx.font = font;
+  const top = [];
+  for (const t of texts) {
+    if (!t) continue;
+    if (top.length < 24) top.push(t);
+    else {
+      let k = 0;
+      for (let j = 1; j < top.length; j++) if (top[j].length < top[k].length) k = j;
+      if (t.length > top[k].length) top[k] = t;
+    }
+  }
+  let max = 0;
+  for (const t of top) max = Math.max(max, measureCtx.measureText(t).width);
+  return max;
+}
+
+function* fitRows() {
+  const rows = findState.rows;
+  const step = rows.length > FIT_SAMPLE ? rows.length / FIT_SAMPLE : 1;
+  for (let x = 0; x < rows.length; x += step) yield rows[Math.floor(x)];
+}
+
+/** Width a column needs for its heading and its longest cell. */
+function columnFitWidth(col, fonts) {
+  const label = (gridColumns().find((c) => c.key === col) || {}).label || '';
+  measureCtx.font = fonts.head;
+  const head = measureCtx.measureText(label).width + 14; // + room for the sort arrow
+  const texts = (function* () { for (const r of fitRows()) yield cellTextFor(r, col, null); })();
+  const w = Math.max(head, widestText(texts, fonts.cell));
+  return Math.round(Math.max(40, Math.min(1000, w + 18))); // padding 8 + 8, border
+}
+
+/** Double-click a column edge: fit it to its text again (and keep fitting it). */
 function autoFitColumn(col) {
   if (!col || col === 'text') return;
-  if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d');
-  const sample = advRows.querySelector('.adv-row .c') || null;
-  const cellFont = sample ? paneWin().getComputedStyle(sample).font : '12px Consolas, monospace';
-  const headEl = advHeader.querySelector('[data-sort="' + col + '"]');
-  const headFont = headEl ? paneWin().getComputedStyle(headEl).font : '600 12.5px Segoe UI, sans-serif';
-  measureCtx.font = headFont;
-  let max = headEl ? measureCtx.measureText(headEl.textContent).width + 14 : 0; // + room for the sort arrow
-  measureCtx.font = cellFont;
-  const seen = new Set();
-  const rows = findState.rows.length > 100000 ? findState.rows.slice(0, 100000) : findState.rows;
-  for (const r of rows) {
-    const t = cellTextFor(r, col, null);
-    if (!t || seen.has(t)) continue;
-    seen.add(t);
-    const w = measureCtx.measureText(t).width;
-    if (w > max) max = w;
-  }
-  findState.colWidths[col] = Math.round(Math.max(40, Math.min(1000, max + 18))); // padding 8 + 8, border
+  delete findState.colManual[col];
+  findState.colWidths[col] = columnFitWidth(col, fitFonts());
   applyColumnWidths();
   scheduleSessionSave();
 }
 
+/**
+ * Every column the user has not sized by dragging is as wide as its longest text; the Text column is
+ * as wide as its longest line, so long lines scroll sideways rather than being cut.
+ */
+function autoFitColumns() {
+  const fonts = fitFonts();
+  const showFile = advScope.value === 'all';
+  for (const col of gridColumns()) {
+    if (col.key === 'text' || (col.key === 'file' && !showFile) || findState.colManual[col.key]) continue;
+    findState.colWidths[col.key] = columnFitWidth(col.key, fonts);
+  }
+  const msgOnly = logMode() && logColPrefs(logInfo(getActive()).layout).message;
+  const texts = (function* () {
+    for (const r of fitRows()) {
+      const t = msgOnly && logInfo(r.doc).kind[r.line] === 'entry' ? logInfo(r.doc).msgs[r.line] : lineTimes(r.doc).lines[r.line];
+      yield t && t.length > 2000 ? t.slice(0, 2000) : t;
+    }
+  })();
+  findState.textWidth = Math.ceil(Math.min(30000, widestText(texts, fonts.cell) + 24));
+}
+
 function applyColumnWidths() {
   for (const [k, w] of Object.entries(findState.colWidths)) advGrid.style.setProperty('--col-' + k, w + 'px');
-  // The list is as wide as its columns with room for the text (300px), and scrolls sideways when the
-  // pane is narrower; the headings move with it.
+  // The list is as wide as its columns and its longest text, and scrolls sideways when the pane is
+  // narrower; the headings move with it.
   const showFile = advScope.value === 'all';
-  let w = 4 + 2 + 300;
+  let w = 4 + 2 + Math.max(120, findState.textWidth || 0);
   for (const col of gridColumns()) {
     if (col.key === 'text' || (col.key === 'file' && !showFile)) continue;
     w += findState.colWidths[col.key] || 120;
@@ -2891,6 +2944,7 @@ function captureFindState() {
     sortKey: findState.sortKey,
     sortDir: findState.sortDir,
     colWidths: findState.colWidths,
+    colManual: findState.colManual,
     colPrefs: findState.colPrefs,
     findHistory: findState.history.find,
     replaceHistory: findState.history.replace,
@@ -2907,8 +2961,16 @@ function restoreFindState(s) {
   syncFindToActiveTab();
 }
 
-function restoreSharedFindState(s) {
-  advCase.checked = !!s.matchCase;
+const MAX_ICON = '<svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><rect x="0.5" y="0.5" width="9" height="9" fill="none" stroke="currentColor"/></svg>';
+const RESTORE_ICON = '<svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><rect x="0.5" y="2.5" width="7" height="7" fill="none" stroke="currentColor"/><path d="M2.5 2.5V0.5h7v7h-2" fill="none" stroke="currentColor"/></svg>';
+/** Maximize / Restore: the Windows title-bar icons (one square, two overlapping squares). */
+function setMaxButton() {
+  advMax.innerHTML = findState.maximised ? RESTORE_ICON : MAX_ICON;
+  advMax.title = findState.maximised ? 'Restore: give the editor its space back' : 'Maximize: make the list fill the window';
+  advMax.setAttribute('aria-label', findState.maximised ? 'Restore' : 'Maximize');
+}
+
+function restoreSharedFindState(s) {  advCase.checked = !!s.matchCase;
   advWord.checked = !!s.wholeWord;
   advRegex.checked = !!s.regex;
   advWild.checked = !s.regex && !!s.wildcard;
@@ -2916,10 +2978,11 @@ function restoreSharedFindState(s) {
   advFind.placeholder = advRegex.checked ? 'regular expression' : advWild.checked ? 'term*, *term, ...' : 'term, term, ...';
   if (s.paneHeight >= 100) findState.paneHeight = s.paneHeight;
   findState.maximised = !!s.maximised;
-  advMax.textContent = findState.maximised ? 'Restore' : 'Maximize';
+  setMaxButton();
   if (s.sortKey) findState.sortKey = s.sortKey;
   if (s.sortDir) findState.sortDir = s.sortDir;
   if (s.colWidths) findState.colWidths = { ...findState.colWidths, ...s.colWidths };
+  if (s.colManual && typeof s.colManual === 'object' && !Array.isArray(s.colManual)) findState.colManual = s.colManual;
   if (s.colPrefs && typeof s.colPrefs === 'object' && !Array.isArray(s.colPrefs)) findState.colPrefs = s.colPrefs;
   const strings = (a) => (Array.isArray(a) ? a.filter((v) => typeof v === 'string' && v).slice(0, FIND_HISTORY_MAX) : []);
   findState.history = { find: strings(s.findHistory), replace: strings(s.replaceHistory) };
@@ -3066,7 +3129,7 @@ function wireFind() {
   });
   advMax.addEventListener('click', () => {
     findState.maximised = !findState.maximised;
-    advMax.textContent = findState.maximised ? 'Restore' : 'Maximize';
+    setMaxButton();
     applyAdvancedVisibility();
     scheduleSessionSave();
   });
@@ -3222,6 +3285,7 @@ function wireFind() {
     const win = paneWin(); // the main window, or the pop-out
     const onMove = (ev) => {
       findState.colWidths[col] = Math.max(40, Math.min(1000, startW + ev.clientX - startX));
+      findState.colManual[col] = true;
       applyColumnWidths();
     };
     const onUp = () => {
