@@ -356,7 +356,7 @@ if (facade && facade.isCodeMirror) {
               }
               const trail = /[ \t]+$/.exec(t);
               if (trail) out.push(markFor('hc-trail').range(base + trail.index, line.to));
-              if (line.to < doc.length) out.push(Decoration.widget({ widget: eolWidget('hc-eol', want.hidden.eol === 'crlf' ? 'CRLF' : 'LF'), side: 1 }).range(line.to));
+              if (line.to < doc.length) out.push(Decoration.widget({ widget: eolWidget('hc-eol', hcEolTag(want.hidden.eol, want.hidden.eolMap, line.number - 1)), side: 1 }).range(line.to));
             }
             if (want.spell && t.length < 20000) {
               forEachWord(t, (w) => {

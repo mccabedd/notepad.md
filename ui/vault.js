@@ -2258,8 +2258,11 @@ async function saveDocToVault(doc) {
 
   let name = doc.path ? basename(doc.path) : /\.[A-Za-z0-9]{1,8}$/.test(tabTitle(doc)) ? tabTitle(doc) : tabTitle(doc) + '.' + langInfo(doc).exts[0];
   let note = '';
+  let encoding = doc.encoding;
+  let askName = true;
   for (;;) {
-    name = await vaultAskSaveName(name, note);
+    if (askName) name = await vaultAskSaveName(name, note);
+    askName = true;
     if (name === null || !docs.includes(doc)) return false;
     const target = vJoin(root, name);
     const other = docs.find((d) => d !== doc && d.path && samePath(d.path, target));
@@ -2268,14 +2271,27 @@ async function saveDocToVault(doc) {
       continue;
     }
     const snap = doc.content;
-    const out = doc.eol === 'crlf' ? snap.replace(/\n/g, '\r\n') : snap;
+    let out;
+    try {
+      out = textForDisk(doc, snap); // each line keeps its own ending
+    } catch (err) {
+      return tell(err.message || String(err));
+    }
+    const snapMap = doc.eolMap;
     let res;
     doc.saving = true;
     try {
-      res = await invoke('cmd_vault_save_new', { root, name, content: out, encoding: doc.encoding });
+      res = await invoke('cmd_vault_save_new', { root, name, content: out, encoding });
     } catch (err) {
       doc.saving = false;
       const m = String(err);
+      if (m === 'NEEDS_CONVERSION') {
+        // ANSI can't hold some characters now in the text: ask, never switch silently.
+        if (!docs.includes(doc) || !(await askSaveAsUtf8(doc))) return false;
+        encoding = 'utf8';
+        askName = false; // same name, now as UTF-8
+        continue;
+      }
       if (m.startsWith('EXISTS:')) {
         note = m.slice(7) + ' Choose another name.';
         continue;
@@ -2288,11 +2304,11 @@ async function saveDocToVault(doc) {
     }
     doc.saving = false;
     const [path, used] = res;
-    const switchedToUtf8 = used && used !== doc.encoding && doc.encoding === 'latin1';
-    if (used) doc.encoding = used;
+    doc.encoding = used || encoding;
     const langChanged = !doc.langOverride && langForPath(path) !== doc.lang;
     doc.path = path;
     doc.savedContent = snap;
+    doc.savedEolMap = snapMap;
     doc.dirty = doc.content !== snap;
     let st = null;
     try {
@@ -2310,7 +2326,6 @@ async function saveDocToVault(doc) {
     renderTabs();
     if (langChanged && doc.id === activeId) loadActiveDocIntoPanes();
     updateStatusBar();
-    if (switchedToUtf8 && doc.id === activeId) flashFindStatus('Saved as UTF-8: the text has characters that ANSI (Windows-1252) cannot store.');
     scheduleSessionSave();
     if (vault.state === 'ok') vaultRefresh();
     showToast('Saved to the Vault: ' + basename(path), 2500);

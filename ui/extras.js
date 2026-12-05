@@ -80,9 +80,13 @@ async function reloadFromDisk(doc, opts = {}) {
     if (!opts.quiet) await dialogApi.message('Could not reload "' + tabTitle(doc) + '":\n' + err, { title: 'Reload from Disk', kind: 'error' });
     return false;
   }
-  const { text, eol } = normalizeEol(data.content);
+  const { text, eol, eolMap } = normalizeEol(data.content);
   doc.encoding = data.encoding;
+  // The endings now describe the text from disk, which the tab takes on just below.
   doc.eol = eol;
+  doc.eolMap = eolMap;
+  doc.savedEolMap = eolMap;
+  doc.eolText = text;
   setDiskStat(doc, data);
   doc.conflict = null;
   doc.missing = false;
@@ -338,6 +342,7 @@ function rememberClosedTab(doc) {
     bookmarks: { ...(doc.bookmarks || {}) },
     encoding: doc.encoding,
     eol: doc.eol,
+    eolMap: onDisk ? null : (trackEolEdits(doc), doc.eolMap), // the kept text's own line endings
     customTitle: doc.customTitle,
     view: doc.view,
     follow: doc.follow,
@@ -384,11 +389,11 @@ async function reopenClosedTab() {
       }
       if (s.disk && !sameStat(s.disk, disk)) note = 'This file has changed since its tab was closed: showing it as it is now.';
     }
-    if (s.dirty || !fromDisk) doc = makeDoc(s.path, s.content, { ...opts, savedContent: fromDisk ? fromDisk.text : null });
-    else doc = makeDoc(s.path, fromDisk.text, { ...opts, encoding: disk.encoding, eol: fromDisk.eol });
+    if (s.dirty || !fromDisk) doc = makeDoc(s.path, s.content, { ...opts, savedContent: fromDisk ? fromDisk.text : null, eolMap: s.eolMap, savedEolMap: fromDisk ? fromDisk.eolMap : null });
+    else doc = makeDoc(s.path, fromDisk.text, { ...opts, encoding: disk.encoding, eol: fromDisk.eol, eolMap: fromDisk.eolMap });
     if (disk) setDiskStat(doc, disk);
   } else {
-    doc = makeDoc(null, s.content, opts);
+    doc = makeDoc(null, s.content, { ...opts, eolMap: s.eolMap });
   }
   doc.view = s.view;
   doc.follow = !!(s.follow && doc.path);
@@ -520,7 +525,8 @@ body.np-doc { max-width: 880px; margin: 32px auto; padding: 0 24px; }
 function renderDocHtml(doc, forFile) {
   const render = langInfo(doc).render;
   const box = document.createElement('div');
-  if (render === 'markdown') box.innerHTML = sanitizeHtml(marked_.parse(doc.content));
+  // Markdown: the part after any metadata block, as the preview shows it (frontmatter.js).
+  if (render === 'markdown') box.innerHTML = sanitizeHtml(marked_.parse(markdownBody(doc.content).body));
   else if (render === 'bbcode') box.innerHTML = sanitizeHtml(renderBBCode(doc.content));
   else if (render === 'plain') {
     // Plain Text: the text exactly as written (no Markdown).
@@ -662,44 +668,93 @@ async function exportHtml() {
 
 /* ---------- Outline (headings of a Markdown document) ---------- */
 
-function stripInlineMd(s) {
-  return s
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/(\*\*|__|\*|_|~~|`)/g, '')
-    .replace(/<[^>]+>/g, '')
-    .trim();
-}
-
-/** ATX (# Title) and Setext (Title / ===) headings, ignoring fenced code blocks. */
-function headingsOf(text) {
-  const out = [];
-  const lines = text.split('\n');
-  let fence = null;
-  for (let i = 0; i < lines.length && out.length < 2000; i++) {
-    const l = lines[i];
-    const f = /^\s{0,3}(`{3,}|~{3,})/.exec(l);
-    if (f) {
-      if (!fence) fence = f[1];
-      else if (f[1][0] === fence[0] && f[1].length >= fence.length) fence = null;
-      continue;
-    }
-    if (fence) continue;
-    const m = /^\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/.exec(l);
-    if (m) {
-      if (m[2]) out.push({ level: m[1].length, text: stripInlineMd(m[2]), line: i });
-      continue;
-    }
-    const prev = i > 0 ? lines[i - 1] : '';
-    if (/^\s{0,3}(=+|-+)\s*$/.test(l) && prev.trim() && !/^\s{0,3}(#|[-*+]\s|>|\d+[.)]\s|```|~~~|\|)/.test(prev)) {
-      // "Text" followed by === or --- (a --- after a blank line is a rule, not a heading)
-      out.push({ level: l.trim()[0] === '=' ? 1 : 2, text: stripInlineMd(prev), line: i - 1 });
-    }
-  }
-  return out;
-}
+// headingsOf(text) is in frontmatter.js (from marked's tokens, after any metadata block).
 
 let outlineTimer = 0;
 let outlineHeadings = [];
+let outlineFor = null; // { id, content } the list was built for
+
+/* The Properties section above the Outline: the document's metadata block, read narrowly
+ * (frontmatter.js), shown as text only. Nothing here opens, fetches or changes anything; "Edit in
+ * Source" only moves the editor caret to the metadata. */
+function renderProperties(doc) {
+  const box = document.getElementById('props');
+  if (!box) return;
+  const body = document.getElementById('props-body');
+  const fm = doc && langInfo(doc).render === 'markdown' ? frontmatterOf(doc.content) : FM_NONE;
+  if (fm.state === 'none') {
+    box.classList.add('hidden');
+    body.replaceChildren();
+    return;
+  }
+  box.classList.remove('hidden');
+  const kids = [];
+  const note = (text, pos) => {
+    const d = document.createElement('div');
+    d.className = 'props-note';
+    d.textContent = text + ' ';
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'props-edit';
+    b.textContent = 'Edit in Source';
+    b.addEventListener('click', () => editSourceAt(pos));
+    d.appendChild(b);
+    kids.push(d);
+  };
+  const lineStart = (line) => {
+    let p = fm.innerStart || 0;
+    for (let k = 0; k < line; k++) p = doc.content.indexOf('\n', p) + 1;
+    return p;
+  };
+  if (fm.state !== 'recognized') note(fm.diag.message, 0);
+  else {
+    const res = propertiesOf(fm);
+    if (!res.ok) note('These properties cannot be shown (line ' + (res.line + 2) + '): ' + res.message, lineStart(res.line));
+    else if (!res.rows.length) {
+      const d = document.createElement('div');
+      d.className = 'props-note';
+      d.textContent = 'No properties.';
+      kids.push(d);
+    } else {
+      const dl = document.createElement('dl');
+      dl.className = 'props-list';
+      for (const r of res.rows) {
+        const dt = document.createElement('dt');
+        const k = document.createElement('bdi');
+        k.textContent = r.key;
+        dt.appendChild(k);
+        dt.title = 'Line ' + (r.line + 2);
+        const dd = document.createElement('dd');
+        if (r.items) {
+          if (!r.items.length) dd.textContent = '(empty list)';
+          r.items.forEach((it) => {
+            const chip = document.createElement('bdi');
+            chip.className = 'props-chip';
+            chip.textContent = it;
+            dd.appendChild(chip);
+          });
+        } else {
+          const v = document.createElement('bdi');
+          v.textContent = r.value;
+          dd.appendChild(v);
+          if (r.value === '') dd.classList.add('props-empty');
+        }
+        dl.append(dt, dd);
+      }
+      kids.push(dl);
+      const d = document.createElement('div');
+      d.className = 'props-foot';
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'props-edit';
+      b.textContent = 'Edit in Source';
+      b.addEventListener('click', () => editSourceAt(fm.innerStart));
+      d.appendChild(b);
+      kids.push(d);
+    }
+  }
+  body.replaceChildren(...kids);
+}
 
 function scheduleOutline() {
   if (!settings.outline) return;
@@ -712,6 +767,8 @@ function renderOutline() {
   if (!list || !settings.outline) return;
   const doc = getActive();
   list.innerHTML = '';
+  outlineFor = doc ? { id: doc.id, content: doc.content } : null;
+  renderProperties(doc);
   if (!doc || langInfo(doc).render !== 'markdown') {
     outlineHeadings = [];
     list.innerHTML = '<div class="outline-empty">Headings are listed here for Markdown documents.</div>';
@@ -738,10 +795,14 @@ function renderOutline() {
 /** Jumps to a heading: the line in the editor, and the heading itself in the preview. */
 function gotoHeading(i) {
   const doc = getActive();
+  // A list built for another tab or an older text: rebuild it instead of jumping somewhere wrong.
+  if (doc && (!outlineFor || outlineFor.id !== doc.id || outlineFor.content !== doc.content)) {
+    renderOutline();
+    return;
+  }
   const h = outlineHeadings[i];
   if (!doc || !h) return;
-  const c = lineIndex(doc);
-  const s = c.starts[Math.min(h.line, c.starts.length - 1)];
+  const s = Math.min(h.offset, doc.content.length);
   if (layoutMode !== 'preview-only') {
     editor.focus();
     editor.setSelectionRange(s, s);

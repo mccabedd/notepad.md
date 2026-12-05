@@ -124,6 +124,8 @@
       <!-- View > Outline: the headings of a Markdown document. -->
       <div class="outline hidden" id="outline" role="tabpanel" aria-labelledby="nav-tab-outline">
         <div class="outline-head"><span>Outline</span><button id="outline-close" title="Close the outline (Ctrl+Shift+O)">&#10005;</button></div>
+        <!-- Properties: the metadata block at the top of a Markdown document, read-only (extras.js). -->
+        <details class="props hidden" id="props" open><summary class="props-head" id="props-head">Properties</summary><div class="props-body" id="props-body" role="region" aria-labelledby="props-head"></div></details>
         <div class="outline-list" id="outline-list"></div>
       </div>
       <div id="nav-splitter" class="nav-splitter" role="separator" aria-orientation="vertical" aria-label="Resize the side panel" title="Drag to resize"></div>
@@ -445,6 +447,7 @@
   <script src="vendor/purify.min.js"></script>
   <script src="editor-facade.js"></script>
   <script src="sanitize.js"></script>
+  <script src="frontmatter.js"></script>
   <script src="bbcode.js"></script>
   <script src="bbcode-edit.js"></script>
   <script src="preview-links.js"></script>

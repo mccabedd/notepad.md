@@ -21,21 +21,24 @@ function previewBlocks(doc) {
   if (blockMap && blockMap.content === doc.content && blockMap.root === preview.firstElementChild && blockMap.count === preview.childElementCount) return blockMap;
   // While typing, a slightly old map is fine for a moment (lexing on every key would cost).
   if (blockMap && blockMap.docId === doc.id && performance.now() - blockMapAt < 250 && blockMap.count === preview.childElementCount) return blockMap;
+  // The preview shows the part after any metadata block (frontmatter.js): its blocks start there.
+  const md = markdownBody(doc.content);
   let tokens;
   try {
-    tokens = marked_.lexer(doc.content);
+    tokens = marked_.lexer(md.body);
   } catch (e) {
     return null;
   }
   const starts = [];
-  let pos = 0;
+  let pos = md.offset;
   for (const t of tokens) {
     const raw = t.raw || '';
     // Blank lines and link definitions don't make an element.
     if (t.type !== 'space' && t.type !== 'def') starts.push(pos);
     pos += raw.length;
   }
-  const els = [...preview.children].filter((el) => !el.classList.contains('code-copy-btn'));
+  // Notes the app puts in the preview (cut, read-only) are not part of the document.
+  const els = [...preview.children].filter((el) => !el.classList.contains('code-copy-btn') && !el.classList.contains('preview-cut-note'));
   const n = Math.min(starts.length, els.length);
   blockMap = { content: doc.content, docId: doc.id, starts: starts.slice(0, n), els: els.slice(0, n), root: preview.firstElementChild, count: preview.childElementCount };
   blockMapAt = performance.now();

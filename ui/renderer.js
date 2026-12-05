@@ -248,6 +248,8 @@ function setupMarkdownEngine() {
   // list of links or log lines isn't run together into one paragraph. A <br> written back from
   // the preview becomes a plain new line again (br: '').
   marked_.setOptions({ gfm: true, breaks: true });
+  // [[wiki links]] are shown as inert labels (frontmatter.js).
+  marked_.use({ extensions: wikiLinkExtensions });
   turndownService = new TurndownService({
     headingStyle: 'atx',
     hr: '---',
@@ -341,10 +343,105 @@ function samePath(a, b) {
   return a.replace(/\//g, '\\').toLowerCase() === b.replace(/\//g, '\\').toLowerCase();
 }
 
+/* ---------- line endings ----------
+ * The editor always works on LF text. Most files use one kind of line ending throughout: doc.eol
+ * ('lf' or 'crlf') says which, and saving turns every LF back into it. A file that mixes CRLF, LF
+ * and lone CR (or uses only CR) keeps each line's own ending instead: doc.eolMap has one letter per
+ * line break ('n' LF, 'r' CRLF, 'c' CR), kept in step with every edit by trackEolEdits, and saving
+ * writes each line break back exactly as it was. A new line break takes the ending of the line it
+ * was typed in (or of the line before, at the end of the file). doc.eol is then the most common
+ * kind, used where a single choice is needed (copying lines, the status bar). */
 function normalizeEol(text) {
-  const eol = /\r\n/.test(text) ? 'crlf' : 'lf';
-  return { text: text.replace(/\r\n?/g, '\n'), eol };
+  if (text.indexOf('\r') === -1) return { text, eol: 'lf', eolMap: null };
+  const norm = text.replace(/\r\n?/g, '\n');
+  // All CRLF (the usual Windows file): no map needed.
+  if (!/\r(?!\n)|(?:^|[^\r])\n/.test(text)) return { text: norm, eol: 'crlf', eolMap: null };
+  const map = [];
+  let crlf = 0;
+  let lf = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 10) {
+      map.push('n');
+      lf++;
+    } else if (c === 13) {
+      if (text.charCodeAt(i + 1) === 10) {
+        map.push('r');
+        crlf++;
+        i++;
+      } else map.push('c');
+    }
+  }
+  return { text: norm, eol: crlf > lf ? 'crlf' : 'lf', eolMap: map.join('') };
 }
+
+const EOL_BYTES = { n: '\n', r: '\r\n', c: '\r' };
+
+/** Brings doc.eolMap in step with doc.content after any change (one changed range per call:
+ * line breaks before and after it keep their endings; within it, existing ones are reused in order). */
+function trackEolEdits(doc) {
+  if (!doc.eolMap || doc.eolText === doc.content) return;
+  const oldText = doc.eolText;
+  const newText = doc.content;
+  doc.eolText = newText;
+  // Back to the text on disk (undo, retyping): the endings on disk are exactly right again.
+  if (newText === doc.savedContent && typeof doc.savedEolMap === 'string') {
+    doc.eolMap = doc.savedEolMap;
+    return;
+  }
+  let p = 0;
+  const min = Math.min(oldText.length, newText.length);
+  while (p < min && oldText.charCodeAt(p) === newText.charCodeAt(p)) p++;
+  let so = oldText.length;
+  let sn = newText.length;
+  while (so > p && sn > p && oldText.charCodeAt(so - 1) === newText.charCodeAt(sn - 1)) {
+    so--;
+    sn--;
+  }
+  const count = (t, a, b) => {
+    let n = 0;
+    for (let i = t.indexOf('\n', a); i !== -1 && i < b; i = t.indexOf('\n', i + 1)) n++;
+    return n;
+  };
+  const oldNl = count(oldText, p, so);
+  const newNl = count(newText, p, sn);
+  if (!oldNl && !newNl) return;
+  const k = count(oldText, 0, p);
+  const map = doc.eolMap;
+  const kept = map.slice(k, k + Math.min(oldNl, newNl));
+  const fill = map[k + oldNl] || map[k - 1] || (doc.eol === 'crlf' ? 'r' : 'n');
+  doc.eolMap = map.slice(0, k) + kept + fill.repeat(Math.max(0, newNl - oldNl)) + map.slice(k + oldNl);
+}
+
+/** The text exactly as it goes to disk (before encoding), with each line's own ending. */
+function textForDisk(doc, text = doc.content) {
+  if (doc.eolMap) {
+    if (text === doc.content) trackEolEdits(doc);
+    const map = text === doc.content ? doc.eolMap : text === doc.savedContent ? doc.savedEolMap : null;
+    const lines = text.split('\n');
+    // Never guess: a map that doesn't fit the text would put endings on the wrong lines.
+    if (typeof map !== 'string' || map.length !== lines.length - 1) throw new Error('The line endings of this document could not be matched to its lines, so it was not saved. Use Save As to save a copy.');
+    let out = lines[0];
+    for (let i = 1; i < lines.length; i++) out += EOL_BYTES[map[i - 1]] + lines[i];
+    return out;
+  }
+  return doc.eol === 'crlf' ? text.replace(/\n/g, '\r\n') : text;
+}
+
+function eolLabel(doc) {
+  if (doc.eolMap) {
+    const kinds = ['r', 'n', 'c'].filter((k) => doc.eolMap.includes(k)).map((k) => ({ r: 'CRLF', n: 'LF', c: 'CR' })[k]);
+    return kinds.length === 1 ? kinds[0] + ' line endings' : 'Mixed line endings (' + kinds.join(' + ') + ', each kept)';
+  }
+  return (doc.eol === 'crlf' ? 'CRLF (Windows)' : 'LF (Unix)') + ' line endings';
+}
+
+/** True when the file starts with a byte order mark (only these encodings write one). */
+function encodingHasBom(enc) {
+  return enc === 'utf8bom' || enc === 'utf16le' || enc === 'utf16be';
+}
+
+const ENCODING_LABELS = { utf8: 'UTF-8', utf8bom: 'UTF-8 BOM', utf16le: 'UTF-16 LE', utf16be: 'UTF-16 BE', 'utf16le-nobom': 'UTF-16 LE (no BOM)', 'utf16be-nobom': 'UTF-16 BE (no BOM)', latin1: 'ANSI' };
 
 function tabTitle(doc) {
   if (doc.path) return basename(doc.path);
@@ -384,6 +481,11 @@ function makeDoc(path, content, opts = {}) {
     view: null, // remembered scroll/selection when switching tabs
     customTitle: opts.customTitle || null, // an untitled tab the user renamed
   };
+  // Per-line endings (see normalizeEol), kept only when they fit the text they describe.
+  const nl = (t) => (t ? t.split('\n').length - 1 : 0);
+  doc.eolMap = typeof opts.eolMap === 'string' && opts.eolMap.length === nl(doc.content) ? opts.eolMap : null;
+  doc.savedEolMap = typeof opts.savedEolMap === 'string' && typeof doc.savedContent === 'string' && opts.savedEolMap.length === nl(doc.savedContent) ? opts.savedEolMap : doc.savedContent === doc.content ? doc.eolMap : null;
+  doc.eolText = doc.content;
   doc.lastContent = doc.content;
   if (!doc.path) {
     // A new document takes the lowest number no open tab is using.
@@ -914,7 +1016,7 @@ function npTextMarks() {
   return {
     links: true,
     indent: true,
-    hidden: settings.showHidden ? { eol: d.eol, bom: /bom|utf16/.test(d.encoding || '') } : null,
+    hidden: settings.showHidden ? { eol: d.eol, eolMap: (trackEolEdits(d), d.eolMap), bom: encodingHasBom(d.encoding) } : null,
     // Only the lines in view are checked, so any size can be (the old editor stopped at 150 KB).
     spell: !!(spell.enabled && editorSpellChecks(d)),
   };
@@ -1126,6 +1228,10 @@ function patchOverlayLines(doc, text, lines, lists, urls, wantSpell, hasIndent) 
   // Hidden characters: the last line has no line ending to show, so it is redrawn when it stops being the last.
   const hidden = !!settings.showHidden;
   if (hidden && n) keys[n - 1] += '\u0002';
+  // A mixed file shows each line's own ending, so a line is redrawn when its ending changes.
+  if (hidden) trackEolEdits(doc);
+  const eolMap = hidden ? doc.eolMap : null;
+  if (eolMap) for (let i = 0; i < n - 1; i++) keys[i] += '\u0003' + eolMap[i];
 
   // Anything that changes every line's decoration starts the layer afresh.
   const gen = [doc.id, wantSpell, spell.lang, spell.userWords.size, spell.ignored.size, hasIndent && (settings.tabSize || 4), hidden && 'hidden:' + doc.eol + ':' + doc.encoding].join('|');
@@ -1154,7 +1260,7 @@ function patchOverlayLines(doc, text, lines, lists, urls, wantSpell, hasIndent) 
     }
     unchecked[i] = overlayUnknownWords !== hits;
     if (hasIndent) h = addIndentGuides(h);
-    if (hidden) h = markHiddenChars(h, i < n - 1 ? doc.eol : null, i === 0 && /bom|utf16/.test(doc.encoding || ''));
+    if (hidden) h = markHiddenChars(h, i < n - 1 ? hcEolTag(doc.eol, eolMap, i) : null, i === 0 && encodingHasBom(doc.encoding));
     html.push('<span class="ovl">' + h + '</span>');
   }
   const tpl = document.createElement('template');
@@ -1223,7 +1329,25 @@ const HC_NAMES = {
   '00A0': 'no-break space',
   '00AD': 'soft hyphen',
   '202F': 'narrow no-break space',
+  '0000': 'NUL (null character)',
+  '2028': 'line separator',
+  '2029': 'paragraph separator',
+  '202A': 'left-to-right embedding',
+  '202B': 'right-to-left embedding',
+  '202C': 'pop directional formatting',
+  '202D': 'left-to-right override',
+  '202E': 'right-to-left override',
+  '2066': 'left-to-right isolate',
+  '2067': 'right-to-left isolate',
+  '2068': 'first strong isolate',
+  '2069': 'pop directional isolate',
 };
+
+/** The ending shown after line i (0-based): per line for a mixed file, else the file's one kind. */
+function hcEolTag(eol, eolMap, i) {
+  if (eolMap) return { r: 'CRLF', n: 'LF', c: 'CR' }[eolMap[i]] || 'LF';
+  return eol === 'crlf' ? 'CRLF' : 'LF';
+}
 
 function hcCode(ch) {
   return ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0');
@@ -1240,7 +1364,7 @@ function markHiddenChars(html, eol, bom) {
   // Spaces and tabs at the end of the line (inside any colouring spans that close there).
   out = out.replace(/((?:<span class="hc-(?:sp|tab)">[^<]*<\/span>)+)((?:<\/span>)*)$/, '<span class="hc-trail">$1</span>$2');
   if (bom) out = '<span class="hc-bom"></span>' + out;
-  if (eol) out += '<span class="hc-eol" data-e="' + (eol === 'crlf' ? 'CRLF' : 'LF') + '"></span>';
+  if (eol) out += '<span class="hc-eol" data-e="' + eol + '"></span>';
   return out;
 }
 
@@ -1248,8 +1372,9 @@ function markHiddenChars(html, eol, bom) {
 function hiddenCharSummary(doc) {
   if (!doc) return 'Hidden characters on';
   const text = doc.content;
-  const parts = [(doc.eol === 'crlf' ? 'CRLF' : 'LF') + ' line endings'];
-  if (/bom|utf16/.test(doc.encoding || '')) parts.push('byte order mark (BOM) at the start');
+  trackEolEdits(doc);
+  const parts = [eolLabel(doc)];
+  if (encodingHasBom(doc.encoding)) parts.push('byte order mark (BOM) at the start');
   const lines = text.split('\n');
   let trailing = 0;
   let firstTrailing = -1;
@@ -2119,7 +2244,10 @@ function renderPreview(doc) {
   const kept = doc.previewStash;
   doc.previewStash = null;
   if (kept && kept.content === doc.content && kept.path === doc.path && kept.render === mode && kept.gen === stashRenderGen) {
-    preview.setAttribute('contenteditable', previewEditableFor(mode));
+    delete preview.dataset.cut;
+    if (kept.guard) preview.dataset.guard = kept.guard;
+    else delete preview.dataset.guard;
+    preview.setAttribute('contenteditable', kept.guard ? 'false' : previewEditableFor(mode));
     preview.replaceChildren(kept.frag);
     schedulePreviewSpell(0);
     if (typeof refreshPreviewFindHighlights === 'function') refreshPreviewFindHighlights(false);
@@ -2129,6 +2257,7 @@ function renderPreview(doc) {
   // can never write a shortened text back), with a note saying so. The editor has the whole file.
   const src = previewSource(doc);
   delete preview.dataset.cut;
+  delete preview.dataset.guard;
   if (src.cut) {
     preview.dataset.cut = '1';
     preview.setAttribute('contenteditable', 'false');
@@ -2159,8 +2288,12 @@ function renderPreview(doc) {
   if (mode === 'markdown') {
     preview.setAttribute('contenteditable', 'true');
     let html;
+    let guard = '';
     try {
-      html = marked_.parse(doc.content);
+      // The Markdown after any metadata block (frontmatter.js): the block itself is not shown.
+      wikiSeen = 0;
+      html = marked_.parse(src.text);
+      guard = previewGuardReason(doc, frontmatterOf(doc.content), wikiSeen);
     } catch (e) {
       // The Markdown converter gave up on this text: say so instead of leaving the old preview.
       preview.setAttribute('contenteditable', 'false');
@@ -2176,10 +2309,18 @@ function renderPreview(doc) {
     markBareLinks();
     markVisitedLinks();
     fixPreviewImages(doc);
-    enableCheckboxes();
     highlightPreviewCodeBlocks();
     addCodeCopyButtons();
-    ensureTrailingParagraph();
+    if (guard) {
+      // Metadata, control characters or wiki links: editing the rendered view could not keep the
+      // source exact, so the preview is read-only, with a way to the source.
+      preview.setAttribute('contenteditable', 'false');
+      preview.dataset.guard = guard;
+      preview.prepend(previewGuardNote(guard));
+    } else {
+      enableCheckboxes();
+      ensureTrailingParagraph();
+    }
   } else if (mode === 'bbcode') {
     preview.setAttribute('contenteditable', 'true'); // typing here writes BBCode back to the source
     setSanitizedHtml(preview, renderBBCode(doc.content), false); // safe by construction; cleaned anyway
@@ -2202,10 +2343,41 @@ function renderPreview(doc) {
  * window is frozen meanwhile. Up to 4 MB it takes about a second at most. */
 const PREVIEW_MAX_CHARS = 4 * 1024 * 1024;
 function previewSource(doc) {
-  const t = doc.content;
-  if (t.length <= PREVIEW_MAX_CHARS) return { text: t, cut: false };
+  // Markdown: the part after any metadata block (offset: where it starts in the whole text).
+  const md = langInfo(doc).render === 'markdown' ? markdownBody(doc.content) : { body: doc.content, offset: 0 };
+  const t = md.body;
+  if (t.length <= PREVIEW_MAX_CHARS) return { text: t, cut: false, offset: md.offset };
   const end = t.lastIndexOf('\n', PREVIEW_MAX_CHARS);
-  return { text: t.slice(0, end > 0 ? end : PREVIEW_MAX_CHARS), cut: true };
+  return { text: t.slice(0, end > 0 ? end : PREVIEW_MAX_CHARS), cut: true, offset: md.offset };
+}
+
+/** The note at the top of a read-only Markdown preview, with its Edit Source button. */
+function previewGuardNote(reason) {
+  const n = document.createElement('div');
+  n.className = 'preview-cut-note preview-guard-note';
+  n.setAttribute('contenteditable', 'false');
+  const text = document.createElement('span');
+  text.textContent = PREVIEW_GUARD_TEXT[reason] + ' ';
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'preview-edit-source';
+  b.textContent = 'Edit Source';
+  b.addEventListener('click', () => editSourceAt(null));
+  n.append(text, b);
+  return n;
+}
+
+/** Shows the editor (beside the preview if it was Preview Only) with the caret at pos, if given. */
+function editSourceAt(pos) {
+  const doc = getActive();
+  if (!doc) return;
+  if (layoutMode === 'preview-only') setLayoutMode('split-ep');
+  editor.focus();
+  if (pos !== null && pos !== undefined) {
+    const p = Math.max(0, Math.min(pos, doc.content.length));
+    editor.setSelectionRange(p, p);
+    revealInEditor(p);
+  }
 }
 function fmtMB(chars) {
   return (chars / 1048576).toFixed(1) + ' MB';
@@ -2251,7 +2423,7 @@ function stashPanes(doc) {
   if (!previewStale && previewVisible() && preview.firstChild) {
     const frag = document.createDocumentFragment();
     while (preview.firstChild) frag.appendChild(preview.firstChild);
-    doc.previewStash = { content: doc.content, path: doc.path, render: langInfo(doc).render, gen: stashRenderGen, frag };
+    doc.previewStash = { content: doc.content, path: doc.path, render: langInfo(doc).render, gen: stashRenderGen, guard: preview.dataset.guard || '', frag };
   }
   if (overlayState && editor.value === doc.content && editorHighlight.firstChild && editor.classList.contains('hl-active')) {
     const frag = document.createDocumentFragment();
@@ -2310,6 +2482,8 @@ function syncFromPreview() {
   if (!doc || !isEditablePreview(doc)) return;
   // A preview showing only part of the document never writes back (it would cut the document short).
   if (preview.dataset.cut) return;
+  // A read-only preview (metadata, control characters, wiki links) never writes back either.
+  if (preview.dataset.guard) return;
   const render = langInfo(doc).render;
   let text;
   try {
@@ -2470,6 +2644,7 @@ function restoreDocView(doc) {
 function markDirty(doc) {
   if (doc.lastContent !== doc.content) {
     adjustLineAnchors(doc, doc.lastContent, doc.content);
+    trackEolEdits(doc);
     doc.lastContent = doc.content;
     scheduleFindRefresh(false, 200);
   }
@@ -2489,10 +2664,10 @@ function updateStatusBar() {
   updateToolbarForLanguage(doc);
   updateDiagStatus();
   statusLayout.textContent = layoutLabels[layoutMode];
-  const enc = { utf8: 'UTF-8', utf8bom: 'UTF-8 BOM', utf16le: 'UTF-16 LE', utf16be: 'UTF-16 BE', latin1: 'ANSI' }[doc.encoding] || 'UTF-8';
+  const enc = ENCODING_LABELS[doc.encoding] || 'UTF-8';
   statusLang.textContent = langInfo(doc).label;
   statusLang.title =
-    enc + ' · ' + (doc.eol === 'crlf' ? 'CRLF (Windows)' : 'LF (Unix)') + ' line endings' +
+    enc + ' · ' + eolLabel(doc) +
     (doc.langOverride ? ' · chosen for this tab' : ' · from the file extension') + '\nClick to change the language / preview mode';
   updateCharCount();
   updateWindowTitle();
@@ -3062,6 +3237,8 @@ function buildSession() {
       find: tabFindForSession(d),
       // Saved files are re-read from disk on restore; only unsaved text needs storing.
       content: d.dirty || !d.path ? d.content : null,
+      // ...with its own line endings when they are mixed (see normalizeEol).
+      eolMap: (d.dirty || !d.path) && (trackEolEdits(d), d.eolMap) ? d.eolMap : undefined,
     })),
   });
 }
@@ -3152,9 +3329,9 @@ async function restoreDocs(s) {
       opts.eol = fromDisk ? fromDisk.eol : d.eol;
       if (d.dirty && typeof d.content === 'string') {
         // Unsaved edits win; if the file is gone the tab simply stays unsaved.
-        doc = makeDoc(d.path, d.content, { ...opts, savedContent: fromDisk ? fromDisk.text : null });
+        doc = makeDoc(d.path, d.content, { ...opts, savedContent: fromDisk ? fromDisk.text : null, eolMap: d.eolMap, savedEolMap: fromDisk ? fromDisk.eolMap : null });
       } else if (fromDisk) {
-        doc = makeDoc(d.path, fromDisk.text, opts);
+        doc = makeDoc(d.path, fromDisk.text, { ...opts, eolMap: fromDisk.eolMap });
       }
       if (doc && disk) setDiskStat(doc, disk);
       if (doc) doc.follow = !!d.follow;
@@ -3318,35 +3495,50 @@ async function saveDocGeneric(doc, forcePrompt) {
   // Changed by another program since it was opened? Ask before overwriting it.
   const check = await confirmOverwriteIfChanged(doc, path);
   if (!check) return false;
-  const out = doc.eol === 'crlf' ? doc.content.replace(/\n/g, '\r\n') : doc.content;
   let st = null;
+  let encoding = doc.encoding;
+  let expect = check.expect;
+  const content = doc.content;
+  let savedMap = null;
   doc.saving = true; // the disk watcher must not mistake our own write for someone else's
   try {
-    try {
-      st = await invoke('cmd_write_file', { path, content: out, encoding: doc.encoding, expect: check.expect });
-    } catch (err) {
-      // Another program changed the file in the moment between our check and the write.
-      if (String(err) !== 'CHANGED_ON_DISK') throw err;
-      if (!(await askOverwriteChanged(doc))) {
-        doc.saving = false;
-        return false;
+    const out = textForDisk(doc, content);
+    savedMap = doc.eolMap; // the endings just written (textForDisk brought them up to date)
+    for (;;) {
+      try {
+        st = await invoke('cmd_write_file', { path, content: out, encoding, expect });
+        break;
+      } catch (err) {
+        if (String(err) === 'CHANGED_ON_DISK') {
+          // Another program changed the file in the moment between our check and the write.
+          if (!(await askOverwriteChanged(doc))) {
+            doc.saving = false;
+            return false;
+          }
+          expect = null;
+        } else if (String(err) === 'NEEDS_CONVERSION') {
+          // The file's encoding (ANSI) can't hold some characters now in the text: never change it silently.
+          if (!(await askSaveAsUtf8(doc))) {
+            doc.saving = false;
+            return false;
+          }
+          encoding = 'utf8';
+        } else throw err;
       }
-      st = await invoke('cmd_write_file', { path, content: out, encoding: doc.encoding, expect: null });
     }
   } catch (err) {
     doc.saving = false;
-    await dialogApi.message('Could not save "' + basename(path) + '":\n' + err + '\n\nThe file on disk was not changed.', { title: 'Save', kind: 'error' });
+    await dialogApi.message('Could not save "' + basename(path) + '":\n' + (err && err.message ? err.message : err) + '\n\nThe file on disk was not changed.', { title: 'Save', kind: 'error' });
     return false;
   }
   doc.saving = false;
-  // ANSI can't hold some characters now in the text, so it was saved as UTF-8 instead.
-  const switchedToUtf8 = !!(st && st.encoding && st.encoding !== doc.encoding && doc.encoding === 'latin1');
-  if (st && st.encoding) doc.encoding = st.encoding;
+  doc.encoding = (st && st.encoding) || encoding;
+  doc.savedEolMap = savedMap;
   const langChanged = doc.path !== path && !doc.langOverride && langForPath(path) !== doc.lang;
   const newPath = !doc.path || !samePath(doc.path, path);
   doc.path = path;
-  doc.savedContent = doc.content;
-  doc.dirty = false;
+  doc.savedContent = content;
+  doc.dirty = doc.content !== content; // typing during the save stays unsaved
   setDiskStat(doc, st);
   doc.conflict = null;
   doc.missing = false;
@@ -3357,9 +3549,16 @@ async function saveDocGeneric(doc, forcePrompt) {
   renderTabs();
   if (langChanged && doc.id === activeId) loadActiveDocIntoPanes();
   updateStatusBar();
-  if (switchedToUtf8 && doc.id === activeId) flashFindStatus('Saved as UTF-8: the text has characters that ANSI (Windows-1252) cannot store.');
   scheduleSessionSave();
   return true;
+}
+
+/** Asked when the text no longer fits the file's ANSI encoding: save as UTF-8, or don't save. */
+function askSaveAsUtf8(doc) {
+  return dialogApi.ask(
+    '"' + tabTitle(doc) + '" is saved in ANSI (Windows-1252), which cannot store some characters now in the text.\n\nSave it as UTF-8 instead? (Cancel leaves the file on disk unchanged and keeps your edits unsaved.)',
+    { title: 'Save as UTF-8?', kind: 'warning', okLabel: 'Save as UTF-8', cancelLabel: 'Cancel' }
+  );
 }
 
 function saveActive() {
@@ -3385,10 +3584,10 @@ async function openPath(path, { quiet = false } = {}) {
     if (!quiet) await dialogApi.message('Could not open "' + basename(path) + '":\n' + err, { title: 'Open File', kind: 'error' });
     return null;
   }
-  const { text, eol } = normalizeEol(data.content);
+  const { text, eol, eolMap } = normalizeEol(data.content);
   // Big files (logs) open in Edit Only; colouring, spelling and indent guides switch off by themselves.
   const large = text.length > LARGE_FILE_CHARS;
-  const doc = makeDoc(data.path, text, { encoding: data.encoding, eol, layoutMode: large ? 'edit-only' : undefined });
+  const doc = makeDoc(data.path, text, { encoding: data.encoding, eol, eolMap, layoutMode: large ? 'edit-only' : undefined });
   setDiskStat(doc, data);
   addRecent(data.path);
   if (large)

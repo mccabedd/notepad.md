@@ -2307,6 +2307,93 @@ body.ctrl-down .cm-editor-host.over-url .cm-content {
   font-style: italic;
 }
 
+/* Properties (the metadata block of a Markdown document), above the Outline. */
+.props {
+  flex: 0 1 auto;
+  max-height: 40%;
+  overflow: auto;
+  border-bottom: 1px solid var(--border);
+}
+.props.hidden {
+  display: none;
+}
+.props-head {
+  padding: 6px 10px;
+  font-weight: 600;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.props-head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.props-body {
+  padding: 0 10px 8px;
+}
+.props-list {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  gap: 3px 8px;
+  margin: 0;
+}
+.props-list dt {
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 110px;
+}
+.props-list dd {
+  margin: 0;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.props-list dd.props-empty::before {
+  content: "(empty)";
+  color: var(--fg-muted);
+  font-style: italic;
+}
+.props-chip {
+  display: inline-block;
+  margin: 0 4px 2px 0;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--border);
+  white-space: pre-wrap;
+}
+.props-note {
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+.props-foot {
+  margin-top: 6px;
+}
+.props-edit,
+.preview-edit-source {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  padding: 1px 8px;
+  cursor: pointer;
+}
+.props-edit:hover,
+.preview-edit-source:hover {
+  border-color: var(--accent);
+}
+.props-edit:focus-visible,
+.preview-edit-source:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+/* [[wiki links]]: inert labels in this version. */
+.preview .wikilink,
+.np-doc .wikilink {
+  color: var(--accent);
+  border-bottom: 1px dotted currentColor;
+}
 .goto-panel {
   width: min(340px, calc(100vw - 32px));
 }
