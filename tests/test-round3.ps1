@@ -23,6 +23,7 @@ function P([string]$name) { ("$W\" + $name).Replace('\', '\\') }
 function Wait1 { Start-Sleep -Milliseconds 350 }
 
 $W = "$sp\work3"; Remove-Item $W -Recurse -Force -ErrorAction SilentlyContinue; Copy-Item "$PSScriptRoot\fixtures\samples" $W -Recurse
+if (-not (Test-Path "$W\app.log")) { "MISSING FIXTURE: tests\fixtures\samples\app.log (suite not run)"; return }
 
 Start-App $Exe $null
 Eval "spell.userWords.clear(); true" | Out-Null

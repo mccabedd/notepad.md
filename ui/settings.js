@@ -52,6 +52,7 @@ const DEFAULT_SETTINGS = {
   lastUpdateCheck: 0, // when the last check that reached GitHub finished
   updateLatest: '', // the newest version that check found ('' = none newer)
   updateDismissed: 0, // the lastUpdateCheck whose banner was closed with X (it returns after the next check)
+  updateFailedAt: 0, // the last automatic check that failed (0 = none since the last success); kept so a restart does not retry at once
   // The left panel (vault.js). `outline` above stays the switch for "the panel shows the Outline".
   navOpen: false, // the left panel is shown
   navView: 'vault', // 'vault' or 'outline'
@@ -63,7 +64,7 @@ const DEFAULT_SETTINGS = {
 };
 
 /** Settings > Reset leaves these alone: they are data and state, not preferences. */
-const SETTINGS_KEPT_ON_RESET = ['logLayouts', 'lastUpdateCheck', 'updateLatest', 'updateDismissed', 'navWidth', 'vaultRoot', 'vaultExpanded', 'vaultBookmarks'];
+const SETTINGS_KEPT_ON_RESET = ['logLayouts', 'lastUpdateCheck', 'updateLatest', 'updateDismissed', 'updateFailedAt', 'navWidth', 'vaultRoot', 'vaultExpanded', 'vaultBookmarks'];
 
 let settings = { ...DEFAULT_SETTINGS };
 let appliedOutline = null; // settings.outline when the left panel was last laid out (see applyOutlineVisibility)
@@ -446,7 +447,6 @@ const updateState = {
   inFlight: null, // the running check's promise: callers share it instead of asking GitHub twice
   info: null, // the last answer from cmd_check_update (this run of the app)
   infoAt: 0,
-  failedAt: 0, // last failed automatic check (this run only)
   timer: 0,
   closing: false,
   installing: false,
@@ -464,6 +464,7 @@ function checkForUpdateAvailability({ maxAgeMs = 0 } = {}) {
       updateState.infoAt = Date.now();
       settings.lastUpdateCheck = updateState.infoAt;
       settings.updateLatest = u.newer && u.asset_url ? String(u.latest || '') : '';
+      settings.updateFailedAt = 0; // any successful check (automatic or About) ends the backoff
       scheduleSessionSave();
       return u;
     })
@@ -596,17 +597,23 @@ async function runUpdatePoll({ force = false } = {}) {
     } else if (!latest || (appVersion && compareVersions(latest, appVersion) <= 0)) hideUpdateBanner();
     return 'not-due';
   }
-  if (!force && updateState.failedAt && now - updateState.failedAt < UPDATE_RETRY_MS) return 'backoff';
+  // Backoff after a failed automatic check, kept in the session so a restart does not retry at once.
+  // A failure time in the future (the clock was set back) or not a number is ignored, so a clock
+  // change can never block checks; the retry wait is at most UPDATE_RETRY_MS of real waiting.
+  const failedAt = Number(settings.updateFailedAt) || 0;
+  if (failedAt > now || failedAt < 0) settings.updateFailedAt = 0;
+  else if (!force && failedAt && now - failedAt < UPDATE_RETRY_MS) return 'backoff';
   try {
     const u = await checkForUpdateAvailability();
-    updateState.failedAt = 0;
+    settings.updateFailedAt = 0;
     if (updateState.closing) return 'skipped';
     if (u.newer && u.asset_url) showUpdateBanner(u);
     else hideUpdateBanner();
     return u.newer ? 'newer' : 'latest';
   } catch (e) {
     // Offline, DNS, timeout, rate limit, malformed answer: no alert, no tight retry loop.
-    updateState.failedAt = Date.now();
+    settings.updateFailedAt = Date.now();
+    scheduleSessionSave();
     console.warn('Automatic update check failed:', e);
     return 'failed';
   }

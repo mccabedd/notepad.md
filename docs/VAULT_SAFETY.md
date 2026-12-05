@@ -1,0 +1,135 @@
+# Vault safety: moves, links and search
+
+This page describes exactly what the Vault does when it moves or copies files, how it treats links,
+and how far a search goes. It applies from notepad.md v2.1.3.
+
+## Moving and copying
+
+### On the same drive
+A move is one Windows rename (`MoveFileEx` without "replace"). It is all-or-nothing: either the item
+is in the new place under the new name, or nothing happened. An existing item is never replaced.
+
+### To another drive
+Windows can't rename across drives, so the Vault copies, checks, and only then removes the original:
+
+1. **Scan and hold.** Every file and folder of what is being moved is opened and *held* until the end.
+   Files are held so that no other program can write to, rename or delete them; folders so that they
+   can't be renamed or deleted. If anything can't be opened this way, the move is refused before
+   anything is written, with "Nothing was moved." This includes a file another program has open
+   (for example a document open in Word).
+2. **Refuse what can't be carried over exactly.** The move is refused up front (nothing is written) if
+   the tree contains:
+   - a link (junction, symbolic link, mount point), anywhere inside;
+   - a file with more than one name (hard links), which a copy would split;
+   - a file with an alternate data stream (such as Windows' "downloaded from the internet" marker),
+     which the Vault can't check on the other drive;
+   - an encrypted (EFS) file;
+   - more than 50,000 items (use Explorer for something that big).
+3. **Copy into a staging folder** next to the destination (named `.<name>.notepadmd-move-…`, which the
+   Vault never shows). Everything is created exclusively, so nothing that already exists is touched.
+   Empty folders are copied too. Read-only, hidden and system attributes are copied last.
+4. **Verify** the staged copy against the held originals: the same names, the same kinds (file or
+   folder, empty folders included), no links, the same attributes, and the same bytes in every file
+   (compared in full, not by size or date).
+5. **Check the original is unchanged.** Because the files were held, nobody could change their bytes.
+   Something could still have been *added* to one of the folders; if the folder no longer lists exactly
+   what was scanned, the staged copy is deleted and the move is refused ("Something in it changed
+   while it was being moved. Nothing was moved").
+6. **Put it in place** with one rename of the staging folder to the final name (never replacing
+   anything). If the name was taken in the meantime, the staged copy is removed and you are asked
+   again, as for any taken name.
+7. **Remove the original,** deepest items first, each through the handle held since step 1.
+
+If anything fails in steps 1 to 6, the staged copy is removed and the original is exactly as it was.
+
+### Outcomes
+A cross-drive move ends in one of three outcomes, and the app reports each one differently:
+
+| Outcome | What is on disk | Open tabs, Recent files, bookmarks |
+|---|---|---|
+| **moved** | Only the new copy. | Follow to the new place. |
+| **copied** | A complete, verified copy in the new place; the original could not be removed at all and is unchanged. | Stay on the original (it is still the real file). |
+| **partial** | A complete, verified copy in the new place; part of the original could not be removed. | A tab follows only if its own file is gone from the old place; tabs whose files are still in the old place stay there. |
+
+After **copied** or **partial** a dialog says so and how many items of the original are left, so
+nothing is silently duplicated.
+
+### Unsaved changes
+Tabs with unsaved edits keep them in every outcome. A tab only switches to the new path when its old
+file is gone; otherwise it stays on the original file, which is unchanged, so the unsaved text can still
+be saved over the file it was opened from.
+
+## Links (junctions, symbolic links, mount points)
+
+The Vault never follows a link. The rule is enforced in the Rust back end, not just in the page:
+
+- **Listing:** a link is shown as a row with a link badge and is never expanded. Asking the back end to
+  list a link, or any folder reached through one, is refused.
+- **Opening, saving, renaming, moving, copying, deleting:** every path is opened and its real path
+  compared with the path it must have if no link were involved; any difference means a link is on the
+  way, and the operation is refused.
+- **Moving a link** on the same drive moves the link itself. Across drives it is refused.
+- **Copying a folder** that contains links leaves the links out and says how many.
+- **Deleting a link** removes the link itself, through a handle opened on the link: what it points to is
+  not touched.
+- **Search** does not go through links and says how many it did not follow.
+- **Bookmarks:** a link can't be bookmarked.
+
+## Search
+
+### Names and contents
+- **Names** searches as you type (after a short pause).
+- **Contents** searches only when you press `Enter` or click **Search**. Typing just shows "Press Enter
+  to search inside the files".
+
+### Limits (what keeps a search bounded)
+| Limit | Value |
+|---|---|
+| Files and folders looked at in one search | 300,000 |
+| Entries read from one folder | 20,000 |
+| Results shown (names) | 500 |
+| Files with matches shown (contents) | 300 |
+| Matching lines shown per file | 5 (the total is still counted) |
+| Largest file searched inside | 20 MB (bigger files still open normally) |
+| Searches reading the disk at once | 2 (a new search stops the older ones first) |
+
+A very long line is searched in 64 KB pieces with an overlap, so one huge line never needs much memory,
+and the columns reported are still exact.
+
+### Complete or incomplete
+When a search finishes, the status line says whether it was **complete**. If anything was left out it
+says **Incomplete** and why, for example:
+
+- stopped after looking at the most files and folders one search looks at;
+- stopped at the most results one search shows;
+- a folder had more entries than one listing reads;
+- files bigger than 20 MB, or files that turned out not to be text;
+- links not followed;
+- names that aren't valid Unicode, or items Windows would not let it read.
+
+"No matches" is only shown when the search was complete; otherwise it says "No matches in what was
+searched".
+
+### Results in tabs with unsaved edits
+Contents search reads the files on disk. If you open a result in a tab with unsaved edits that moved
+the text, the app says that the result describes the saved file.
+
+### Keyboard
+From the search box, `↓` moves into the results; `↑` / `↓`, `Home` / `End`, `Page Up` / `Page Down`
+move through them; `Enter` opens the selected file or line; `Esc` (or `↑` at the top) goes back to
+the search box. The results are a list box for screen readers.
+
+### Windows I/O limits
+- Search cancellation is checked between files and between pieces of a file. A single read that Windows
+  is slow to answer (a sleeping network drive, say) is not interrupted, but its result is thrown away
+  and the next search starts at once.
+- Folders on network drives are listed by Windows' own calls; how quickly they answer depends on the
+  network, not the app.
+
+## Tests
+- Rust unit tests (`cd src-tauri; cargo test`) cover staging, verification, abort paths, outcomes,
+  links and search limits.
+- `tests/test-vaultsafety.ps1` drives the real app against disposable folders (one on a second fixed
+  drive). Checks named **REAL** use failures Windows gives on demand (a file held open by another
+  program); checks named **SIMULATED** use test-only fault hooks that work only when the app is
+  started with `NOTEPADMD_TEST_HOOKS=1`, and are refused otherwise.

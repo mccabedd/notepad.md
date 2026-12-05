@@ -68,9 +68,22 @@ T 'After a failure, the next hour does not ask again (no retry loop)' $r ($r -eq
 $r = J "editor.value; return typeof docs === 'object' && docs.length > 0 && !window.__initError"
 T 'Editor keeps working after failed checks' $r ($r -eq $true)
 
-# ---------- 9, 10, 11: About while the banner shows; banner opens the full release dialog; Later ----------
+# ---------- hardening: the backoff survives a restart, ignores a clock set back, ends on a manual success ----------
+$r = J "await saveSessionNow(); return String(settings.updateFailedAt > 0)"
+T 'A failed automatic check is recorded in the session' $r ($r -eq 'true')
+Stop-App
+Start-App $Exe $null -KeepSession
+Start-Sleep -Milliseconds 6000
+$r = J "settings.lastUpdateCheck = Date.now() - 25*3600*1000; const p = await runUpdatePoll(); return p + '|' + (settings.updateFailedAt > 0)"
+T 'Restart after a failed check: still in backoff, no immediate retry' $r ($r -eq 'backoff|true')
+$r = J "settings.updateFailedAt = Date.now() + 5*3600*1000; settings.lastUpdateCheck = Date.now() - 25*3600*1000; const p = await runUpdatePoll(); return p"
+T 'A failure time in the future (clock set back) is ignored: the check runs' $r ($r -eq 'failed')
 Write-Release 'v99.0.0'
-J "updateState.failedAt = 0; await runUpdatePoll({force:true}); return 1" | Out-Null
+$r = J "settings.updateFailedAt = Date.now(); const p = checkForUpdates(); await new Promise(r=>setTimeout(r,800)); const shown = !document.getElementById('save-ask').classList.contains('hidden'); document.getElementById('save-ask-no').click(); await p; return JSON.stringify([shown, settings.updateFailedAt])"
+T 'About > Check for Updates works during the backoff, and its success clears it' $r ($r -eq '[true,0]')
+
+# ---------- 9, 10, 11: About while the banner shows; banner opens the full release dialog; Later ----------
+J "settings.updateFailedAt = 0; await runUpdatePoll({force:true}); return 1" | Out-Null
 $r = J "await showAbout(); const a = !document.getElementById('about').classList.contains('hidden'); const b = !$hidden; hideAbout(); return a + '|' + b"
 T 'About opens while the banner is showing' $r ($r -eq 'True|True' -or $r -eq 'true|true')
 J "document.getElementById('update-banner-open').click(); return 1" | Out-Null
@@ -113,3 +126,5 @@ Stop-App
 Remove-Item Env:NOTEPADMD_UPDATE_URL
 
 $results | Format-Table -AutoSize -Wrap | Out-String -Width 260
+$p = ($results | Where-Object Result -eq 'PASS').Count; $f = ($results | Where-Object Result -eq 'FAIL').Count
+"PASS: $p  FAIL: $f"

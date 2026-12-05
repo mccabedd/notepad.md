@@ -1,0 +1,693 @@
+use super::*;
+
+/// A fresh folder, removed when the test ends. `new` is under the system temp folder; `other_drive`
+/// is on the drive the source tree is on (F: here), for cross-drive moves.
+struct TempDir(PathBuf);
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        Self::under(&std::env::temp_dir(), tag)
+    }
+    fn under(base: &Path, tag: &str) -> Self {
+        let n = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+        let p = base.join(format!("notepadmd-vault-test-{}-{}-{}", tag, std::process::id(), n));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        TempDir(p)
+    }
+    /// A folder on another drive than the temp folder, or None (then cross-drive tests skip).
+    fn other_drive(tag: &str) -> Option<Self> {
+        let base = std::env::var_os("NOTEPADMD_XVOL_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("xvol-tests"));
+        fs::create_dir_all(&base).ok()?;
+        let drive = |p: &Path| p.to_string_lossy().chars().next().map(|c| c.to_ascii_uppercase());
+        if drive(&base) == drive(&std::env::temp_dir()) {
+            eprintln!("cross-drive test skipped: {} is on the same drive as the temp folder", base.display());
+            return None;
+        }
+        Some(Self::under(&base, tag))
+    }
+    fn file(&self, rel: &str, text: &str) -> PathBuf {
+        let p = self.0.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, text).unwrap();
+        p
+    }
+    fn vault(&self) -> Vault {
+        Vault::open(&self.0).unwrap()
+    }
+}
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        set_faults("");
+        // Junctions first (remove_dir_all does not follow them, but be explicit).
+        let _ = remove_stage_like(&self.0);
+    }
+}
+
+fn remove_stage_like(p: &Path) -> std::io::Result<()> {
+    remove_stage(p);
+    Ok(())
+}
+
+/// The search tests share the global worker slots and the search list, so they take turns.
+static SEARCH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn names(l: &Listing) -> Vec<String> {
+    l.entries.iter().map(|e| e.name.clone()).collect()
+}
+
+fn junction(link: &Path, target: &Path) {
+    let bs = |p: &Path| p.to_string_lossy().replace('/', "\\");
+    let out = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(bs(link)).arg(bs(target)).output().unwrap();
+    assert!(out.status.success(), "mklink failed: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+fn tree(p: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+    let mut v: Vec<_> = inventory(p)
+        .unwrap()
+        .into_iter()
+        .map(|(rel, (dir, _, _))| {
+            let content = if dir { None } else { Some(fs::read(at(p, &rel)).unwrap()) };
+            (rel.to_string_lossy().into_owned(), content)
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+fn no_staging_left(dir: &Path) -> bool {
+    fs::read_dir(dir).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().contains("notepadmd"))
+}
+
+fn run_search(v: &Vault, scope: &Path, q: &str, contents: bool) -> (Vec<SearchHit>, SearchDone) {
+    let token = AtomicBool::new(false);
+    let mut hits = vec![];
+    let d = search(v, scope, q, contents, &token, limits(), |h| hits.extend(h));
+    (hits, d)
+}
+
+#[test]
+fn names_are_checked_against_windows_rules() {
+    assert!(validate_name("Notes.md").is_ok());
+    assert!(validate_name("Ünïcødé 日本.md").is_ok());
+    for bad in ["", "  ", ".", "..", "a/b", "a\\b", "a:b", "what?", "x*", "trail.", "trail ", "CON", "con.md", "LPT1.txt", "COM9", "NUL", "tab\there"] {
+        assert!(validate_name(bad).is_err(), "{bad:?} should be refused");
+    }
+    assert!(validate_name("CONFIG.md").is_ok());
+    assert!(validate_name("COM10").is_ok());
+    assert!(validate_name(&"a".repeat(256)).is_err());
+}
+
+#[test]
+fn listing_puts_folders_first_in_natural_order() {
+    let t = TempDir::new("list");
+    for n in ["file10.md", "file2.md", "B.md", "a.md"] {
+        t.file(n, "x");
+    }
+    fs::create_dir(t.0.join("zeta")).unwrap();
+    fs::create_dir(t.0.join("Alpha")).unwrap();
+    t.file(".x.md.123-0.notepadmd-tmp", "temp");
+    let l = list_dir(&t.0).unwrap();
+    assert_eq!(names(&l), ["Alpha", "zeta", "a.md", "B.md", "file2.md", "file10.md"]);
+    assert!(l.entries[0].dir && !l.entries[2].dir);
+    assert!(!l.truncated && l.errors == 0);
+    assert!(list_dir(&t.0.join("missing")).is_err());
+}
+
+#[test]
+fn listing_reports_when_it_is_cut_off() {
+    let t = TempDir::new("listlimit");
+    for i in 0..5 {
+        t.file(&format!("n{i}.md"), "x");
+    }
+    set_faults("limit-list=3");
+    let l = list_in(&t.vault(), &t.0).unwrap();
+    assert_eq!(l.entries.len(), 3);
+    assert!(l.truncated);
+}
+
+#[test]
+fn create_never_overwrites() {
+    let t = TempDir::new("create");
+    let v = t.vault();
+    let p = create_note(&v, &t.0, "Note").unwrap();
+    assert_eq!(name_of(&p), "Note.md");
+    fs::write(&p, "keep me").unwrap();
+    assert!(create_note(&v, &t.0, "Note.md").is_err());
+    assert_eq!(fs::read_to_string(&p).unwrap(), "keep me");
+    assert_eq!(name_of(&create_note(&v, &t.0, "log.txt").unwrap()), "log.txt");
+    create_folder(&v, &t.0, "Sub").unwrap();
+    assert!(create_folder(&v, &t.0, "sub").is_err());
+    assert!(create_note(&v, &t.0, "bad|name").is_err());
+}
+
+#[test]
+fn rename_refuses_taken_names_but_allows_case_changes() {
+    let t = TempDir::new("rename");
+    let v = t.vault();
+    let a = t.file("a.md", "A");
+    t.file("b.md", "B");
+    assert!(rename(&v, &a, "b.md").is_err());
+    assert_eq!(fs::read_to_string(t.0.join("b.md")).unwrap(), "B");
+    let up = rename(&v, &a, "A.md").unwrap();
+    assert_eq!(names(&list_dir(&t.0).unwrap()), ["A.md", "b.md"]);
+    let moved = rename(&v, &up, "c.txt").unwrap();
+    assert_eq!(fs::read_to_string(moved).unwrap(), "A");
+    assert!(rename(&v, &t.0.join("c.txt"), "..\\escape.md").is_err());
+    assert!(rename(&v, &t.0, "x").is_err(), "the Vault folder itself is not renamed");
+}
+
+#[test]
+fn copies_get_free_names() {
+    let t = TempDir::new("copy");
+    let v = t.vault();
+    let p = t.file("Procedures.md", "text");
+    let c1 = copy(&v, &p, &t.0).unwrap();
+    let c2 = copy(&v, &p, &t.0).unwrap();
+    assert_eq!(name_of(Path::new(&c1.path)), "Procedures copy.md");
+    assert_eq!(name_of(Path::new(&c2.path)), "Procedures copy 2.md");
+    assert_eq!(c1.outcome, "copied");
+    let other = create_folder(&v, &t.0, "Other").unwrap();
+    assert_eq!(name_of(Path::new(&copy(&v, &p, &other).unwrap().path)), "Procedures.md");
+    assert_eq!(name_of(Path::new(&copy(&v, &p, &other).unwrap().path)), "Procedures copy.md");
+}
+
+#[test]
+fn folder_copy_is_recursive_exact_and_cannot_nest_in_itself() {
+    let t = TempDir::new("copydir");
+    let v = t.vault();
+    t.file("Work/a.md", "A");
+    t.file("Work/deep/b.md", "B");
+    fs::create_dir_all(t.0.join("Work/empty/inner")).unwrap();
+    let work = t.0.join("Work");
+    let r = copy(&v, &work, &t.0).unwrap();
+    assert_eq!(name_of(Path::new(&r.path)), "Work copy");
+    assert_eq!(tree(Path::new(&r.path)), tree(&work), "same names, kinds and bytes, empty folders included");
+    assert!(copy(&v, &work, &work.join("deep")).is_err());
+    assert!(copy(&v, &work, &work).is_err());
+    assert!(no_staging_left(&t.0));
+}
+
+#[test]
+fn a_copy_that_does_not_match_is_discarded() {
+    let t = TempDir::new("copybad");
+    let v = t.vault();
+    t.file("Work/a.md", "A");
+    set_faults("copy-corrupt");
+    let e = copy(&v, &t.0.join("Work"), &t.0).unwrap_err();
+    assert!(e.contains("did not match"), "{e}");
+    assert!(no_staging_left(&t.0));
+    assert!(!t.0.join("Work copy").exists());
+}
+
+#[test]
+fn a_copy_notices_a_same_size_change_to_the_source() {
+    let t = TempDir::new("copywrite");
+    let v = t.vault();
+    t.file("Work/a.md", "AAAA");
+    set_faults("source-write");
+    let e = copy(&v, &t.0.join("Work"), &t.0).unwrap_err();
+    assert!(e.contains("did not match"), "{e}");
+    assert!(no_staging_left(&t.0));
+}
+
+#[test]
+fn move_checks_targets() {
+    let t = TempDir::new("move");
+    let v = t.vault();
+    let a = t.file("a.md", "A");
+    let dest = create_folder(&v, &t.0, "Dest").unwrap();
+    t.file("Dest/a.md", "other");
+    assert_eq!(move_to(&v, &a, &dest, false).unwrap_err(), "EXISTS:a.md");
+    assert_eq!(fs::read_to_string(dest.join("a.md")).unwrap(), "other");
+    let r = move_to(&v, &a, &dest, true).unwrap();
+    assert_eq!((name_of(Path::new(&r.path)).as_str(), r.outcome), ("a copy.md", "moved"));
+    assert!(!a.exists());
+    assert!(move_to(&v, Path::new(&r.path), &dest, false).unwrap_err().contains("already in that folder"));
+    let sub = t.file("Dest/Sub/x.md", "x").parent().unwrap().to_path_buf();
+    assert!(move_to(&v, &dest, &sub, false).unwrap_err().contains("into itself"));
+    assert!(move_to(&v, &dest, &dest, false).is_err());
+    assert!(move_to(&v, &t.0, &sub, false).is_err(), "the Vault folder itself is not moved");
+    let r = move_to(&v, &sub, &t.0, false).unwrap();
+    assert_eq!(fs::read_to_string(Path::new(&r.path).join("x.md")).unwrap(), "x");
+}
+
+/// A source tree with nested folders, an empty folder, a read-only file and a hidden file.
+fn sample(t: &TempDir) -> PathBuf {
+    t.file("Proj/a.md", "alpha");
+    t.file("Proj/deep/b.md", &"b".repeat(200_000));
+    fs::create_dir_all(t.0.join("Proj/empty")).unwrap();
+    let ro = t.file("Proj/ro.md", "read only");
+    let mut perm = fs::metadata(&ro).unwrap().permissions();
+    perm.set_readonly(true);
+    fs::set_permissions(&ro, perm).unwrap();
+    let hid = t.file("Proj/hidden.md", "hidden");
+    unsafe { win::SetFileAttributesW(wide(hid.as_os_str()).as_ptr(), FILE_ATTRIBUTE_HIDDEN) };
+    t.0.join("Proj")
+}
+
+#[test]
+fn cross_drive_move_is_exact_then_removes_the_original() {
+    let t = TempDir::new("xmove");
+    let Some(d) = TempDir::other_drive("xmove-dest") else { return };
+    let v = t.vault();
+    let src = sample(&t);
+    let before = tree(&src);
+    let r = move_to(&v, &src, &d.0, false).unwrap();
+    assert_eq!(r.outcome, "moved", "{r:?}");
+    assert!(!src.exists());
+    assert_eq!(tree(Path::new(&r.path)), before);
+    let attrs = fs::metadata(Path::new(&r.path).join("ro.md")).unwrap().file_attributes();
+    assert!(attrs & FILE_ATTRIBUTE_READONLY != 0, "read-only kept");
+    let attrs = fs::metadata(Path::new(&r.path).join("hidden.md")).unwrap().file_attributes();
+    assert!(attrs & FILE_ATTRIBUTE_HIDDEN != 0, "hidden kept");
+    assert!(no_staging_left(&d.0));
+}
+
+#[test]
+fn cross_drive_move_of_a_single_file() {
+    let t = TempDir::new("xmovefile");
+    let Some(d) = TempDir::other_drive("xmovefile-dest") else { return };
+    let v = t.vault();
+    let f = t.file("one.md", "just one");
+    let r = move_to(&v, &f, &d.0, false).unwrap();
+    assert_eq!(r.outcome, "moved");
+    assert!(!f.exists());
+    assert_eq!(fs::read_to_string(&r.path).unwrap(), "just one");
+}
+
+#[test]
+fn cross_drive_move_refuses_a_file_in_use_and_changes_nothing() {
+    // The P1 bug: v2.1.2 copied, failed to remove the locked file, and still said "moved".
+    let t = TempDir::new("xmovelocked");
+    let Some(d) = TempDir::other_drive("xmovelocked-dest") else { return };
+    let v = t.vault();
+    let src = sample(&t);
+    let before = tree(&src);
+    let _held = fs::OpenOptions::new().read(true).share_mode(win::SHARE_READ | win::SHARE_WRITE).open(src.join("a.md")).unwrap();
+    let e = move_to(&v, &src, &d.0, false).unwrap_err();
+    assert!(e.contains("Nothing was moved"), "{e}");
+    assert_eq!(tree(&src), before);
+    assert!(fs::read_dir(&d.0).unwrap().next().is_none(), "nothing written at the destination");
+}
+
+#[test]
+fn cross_drive_move_failures_leave_everything_as_it_was() {
+    let t = TempDir::new("xmovefail");
+    let Some(d) = TempDir::other_drive("xmovefail-dest") else { return };
+    let v = t.vault();
+    let src = sample(&t);
+    let before = tree(&src);
+    for f in ["copy-corrupt", "source-add"] {
+        set_faults(f);
+        let e = move_to(&v, &src, &d.0, false).unwrap_err();
+        assert!(e.contains("Nothing was"), "{f}: {e}");
+        let _ = fs::remove_file(src.join("added during move.md"));
+        assert_eq!(tree(&src), before, "{f}");
+        assert!(fs::read_dir(&d.0).unwrap().next().is_none(), "{f}: nothing left at the destination");
+    }
+    // A name taken at the last moment: refused, nothing replaced.
+    set_faults("place-taken");
+    assert_eq!(move_to(&v, &src, &d.0, false).unwrap_err(), "EXISTS:Proj");
+    assert_eq!(fs::read_to_string(d.0.join("Proj")).unwrap(), "simulated");
+    assert_eq!(tree(&src), before);
+    assert!(no_staging_left(&d.0));
+}
+
+#[test]
+fn cross_drive_move_holds_the_source_against_same_size_writes() {
+    let t = TempDir::new("xmovewrite");
+    let Some(d) = TempDir::other_drive("xmovewrite-dest") else { return };
+    let v = t.vault();
+    let src = sample(&t);
+    let before = tree(&src);
+    set_faults("source-write");
+    let r = move_to(&v, &src, &d.0, false).unwrap();
+    assert_eq!(r.outcome, "moved");
+    assert_eq!(tree(Path::new(&r.path)), before, "the write was refused while the move held the file");
+}
+
+#[test]
+fn cross_drive_move_reports_copied_and_partial_honestly() {
+    let t = TempDir::new("xmovepartial");
+    let Some(d) = TempDir::other_drive("xmovepartial-dest") else { return };
+    let v = t.vault();
+    let src = sample(&t);
+    let before = tree(&src);
+    set_faults("remove-fail-after=0");
+    let r = move_to(&v, &src, &d.0, false).unwrap();
+    assert_eq!(r.outcome, "copied", "{r:?}");
+    assert!(r.warning.is_some());
+    assert_eq!(tree(&src), before, "original untouched");
+    assert_eq!(tree(Path::new(&r.path)), before, "complete copy");
+    remove_stage(Path::new(&r.path));
+
+    set_faults("remove-fail-after=2");
+    let r = move_to(&v, &src, &d.0, false).unwrap();
+    assert_eq!(r.outcome, "partial", "{r:?}");
+    assert!(r.left > 0 && r.warning.as_deref().unwrap().contains("could not be removed"));
+    assert!(src.exists());
+    assert_eq!(tree(Path::new(&r.path)), before, "complete copy");
+}
+
+#[test]
+fn cross_drive_move_refuses_what_it_cannot_carry_exactly() {
+    let t = TempDir::new("xmoveexact");
+    let Some(d) = TempDir::other_drive("xmoveexact-dest") else { return };
+    let v = t.vault();
+    // A link inside.
+    t.file("WithLink/a.md", "a");
+    let target = t.file("Elsewhere/x.md", "x").parent().unwrap().to_path_buf();
+    junction(&t.0.join("WithLink/jn"), &target);
+    let e = move_to(&v, &t.0.join("WithLink"), &d.0, false).unwrap_err();
+    assert!(e.contains("link"), "{e}");
+    assert!(t.0.join("WithLink/a.md").exists() && target.join("x.md").exists());
+    // An alternate data stream.
+    let f = t.file("Streams/a.md", "a");
+    fs::write(format!("{}:Zone.Identifier", f.display()), "[ZoneTransfer]\r\nZoneId=3").unwrap();
+    let e = move_to(&v, &t.0.join("Streams"), &d.0, false).unwrap_err();
+    assert!(e.contains("alternate data stream"), "{e}");
+    // A hard link.
+    let hl = t.file("Hard/a.md", "a");
+    fs::hard_link(&hl, t.0.join("Hard/b.md")).unwrap();
+    let e = move_to(&v, &t.0.join("Hard"), &d.0, false).unwrap_err();
+    assert!(e.contains("hard links"), "{e}");
+    assert!(fs::read_dir(&d.0).unwrap().next().is_none());
+    // A copy of the folder with a stream works, and says the stream was left out.
+    let r = copy(&v, &t.0.join("Streams"), &t.0).unwrap();
+    assert_eq!((r.outcome, r.streams), ("copied", 1));
+}
+
+#[test]
+fn links_are_shown_but_never_followed() {
+    let t = TempDir::new("links");
+    let outside = TempDir::new("links-outside");
+    outside.file("secret.md", "needle outside");
+    t.file("Notes/in.md", "needle inside");
+    junction(&t.0.join("Notes/Out"), &outside.0);
+    let v = t.vault();
+    // Listed as a link.
+    let l = list_in(&v, &t.0.join("Notes")).unwrap();
+    let e = l.entries.iter().find(|e| e.name == "Out").unwrap();
+    assert!(e.link && e.dir);
+    // Not listable, not a destination, not a search scope, not searched through.
+    assert_eq!(list_in(&v, &t.0.join("Notes/Out")).unwrap_err(), LINK_MSG);
+    assert!(create_note(&v, &t.0.join("Notes/Out"), "x").is_err());
+    assert!(copy(&v, &t.0.join("Notes/in.md"), &t.0.join("Notes/Out")).unwrap_err().contains("Links"));
+    assert!(move_to(&v, &t.0.join("Notes/in.md"), &t.0.join("Notes/Out"), false).unwrap_err().contains("Links"));
+    let (_, d) = run_search(&v, &t.0.join("Notes/Out"), "needle", true);
+    assert_eq!(d.error.as_deref(), Some(LINK_MSG));
+    let (hits, d) = run_search(&v, &t.0, "needle", true);
+    assert_eq!(hits.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["in.md"]);
+    assert_eq!(d.links, 1);
+    // Paths through the link are refused as well.
+    assert!(rename(&v, &t.0.join("Notes/Out/secret.md"), "y.md").is_err());
+    assert!(delete(&v, &t.0.join("Notes/Out/secret.md"), true, 0).is_err());
+    assert!(outside.0.join("secret.md").exists());
+    assert_eq!(kind_of(Some(&v), &t.0.join("Notes/Out/secret.md")), Some("link"));
+    assert_eq!(kind_of(Some(&v), &t.0.join("Notes/Out")), Some("link"));
+    assert_eq!(kind_of(Some(&v), &t.0.join("Notes/in.md")), Some("file"));
+    // A copy of the folder leaves the link out and says so.
+    let r = copy(&v, &t.0.join("Notes"), &t.0).unwrap();
+    assert_eq!(r.skipped, 1);
+    assert!(!Path::new(&r.path).join("Out").exists());
+    // Renaming the link renames only the link; deleting it removes only the link.
+    let renamed = rename(&v, &t.0.join("Notes/Out"), "Out2").unwrap();
+    assert_eq!(delete(&v, &renamed, false, 0).unwrap(), "unlinked");
+    assert!(!renamed.exists());
+    assert_eq!(fs::read_to_string(outside.0.join("secret.md")).unwrap(), "needle outside");
+}
+
+#[test]
+fn a_linked_vault_folder_is_refused() {
+    let real = TempDir::new("linkroot-real");
+    let holder = TempDir::new("linkroot");
+    let link = holder.0.join("Vault");
+    junction(&link, &real.0);
+    let e = Vault::open(&link).err().unwrap();
+    assert!(e.starts_with("LINKROOT:"), "{e}");
+    assert_eq!(kind_of(None, &link), Some("link"));
+}
+
+#[test]
+fn a_folder_swapped_for_a_link_is_caught() {
+    // Path replacement between check and use: the real path no longer matches.
+    let t = TempDir::new("swap");
+    let outside = TempDir::new("swap-outside");
+    outside.file("o.md", "o");
+    fs::create_dir(t.0.join("Sub")).unwrap();
+    let v = t.vault();
+    assert!(list_in(&v, &t.0.join("Sub")).is_ok());
+    fs::remove_dir(t.0.join("Sub")).unwrap();
+    junction(&t.0.join("Sub"), &outside.0);
+    assert_eq!(list_in(&v, &t.0.join("Sub")).unwrap_err(), LINK_MSG);
+    // And while a folder is held by a command, it can't be swapped.
+    fs::remove_dir(t.0.join("Sub")).unwrap();
+    fs::create_dir(t.0.join("Sub")).unwrap();
+    let pin = v.pin_dir(&t.0.join("Sub")).unwrap();
+    assert!(fs::rename(t.0.join("Sub"), t.0.join("Sub2")).is_err(), "held folder can't be renamed away");
+    drop(pin);
+}
+
+#[test]
+fn search_finds_names_and_lines() {
+    let _turn = SEARCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let t = TempDir::new("search");
+    t.file("Work/Meetings.md", "first line\nThe Quick brown fox\r\nnothing\nquick again");
+    t.file("Personal/quicklist.txt", "milk");
+    t.file("bin.md", "has\0binary quick");
+    let mut u16 = vec![0xFF, 0xFE];
+    for u in "line one\nQUICK in UTF-16".encode_utf16() {
+        u16.extend_from_slice(&u.to_le_bytes());
+    }
+    fs::write(t.0.join("utf16.txt"), u16).unwrap();
+    let v = t.vault();
+    let (h, d) = run_search(&v, &t.0, "QUICK", false);
+    assert_eq!(h.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["quicklist.txt"]);
+    assert!(!d.cancelled && !d.truncated);
+    let (mut hits, d) = run_search(&v, &t.0, "quick", true);
+    assert_eq!(d.not_text, 1);
+    hits.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(hits.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["Meetings.md", "utf16.txt"]);
+    let m = &hits[0];
+    assert_eq!(m.count, 2);
+    assert_eq!((m.lines[0].line, m.lines[0].col), (2, 4));
+    assert_eq!((m.lines[0].before.as_str(), m.lines[0].hit.as_str(), m.lines[0].after.as_str()), ("The ", "Quick", " brown fox"));
+    assert_eq!(hits[1].lines[0].line, 2);
+    let (scoped, _) = run_search(&v, &t.0.join("Personal"), "quick", true);
+    assert!(scoped.is_empty());
+}
+
+#[test]
+fn search_says_why_it_is_incomplete() {
+    let _turn = SEARCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let t = TempDir::new("searchlimits");
+    for i in 0..6 {
+        t.file(&format!("n{i}.md"), "needle");
+    }
+    t.file("big.md", &format!("{}needle", "x".repeat(5000)));
+    let v = t.vault();
+    set_faults("limit-list=4");
+    let (_, d) = run_search(&v, &t.0, "nothing-matches", true);
+    assert!(d.truncated && d.dir_limited == 1, "{d:?}");
+    set_faults("limit-visit=3");
+    let (_, d) = run_search(&v, &t.0, "nothing-matches", false);
+    assert!(d.truncated && d.visit_limited, "{d:?}");
+    set_faults("limit-files=2");
+    let (h, d) = run_search(&v, &t.0, "needle", true);
+    assert!(h.len() == 2 && d.result_limited && d.truncated, "{d:?}");
+    set_faults("limit-file-bytes=1000");
+    let (h, d) = run_search(&v, &t.0, "needle", true);
+    assert_eq!((h.len(), d.too_big), (6, 1), "{d:?}");
+    set_faults("");
+    let (h, d) = run_search(&v, &t.0, "needle", true);
+    assert_eq!(h.len(), 7);
+    assert!(!d.truncated && d.too_big == 0 && d.errors == 0);
+}
+
+#[test]
+fn a_cancelled_search_stops() {
+    let _turn = SEARCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let t = TempDir::new("cancel");
+    for i in 0..50 {
+        t.file(&format!("d{i}/n.md"), "needle");
+    }
+    let token = AtomicBool::new(true);
+    let mut got = 0;
+    let d = search(&t.vault(), &t.0, "needle", true, &token, limits(), |h| got += h.len());
+    assert!(d.cancelled);
+    assert_eq!(got, 0);
+}
+
+#[test]
+fn a_new_search_cancels_older_ones_only() {
+    let _turn = SEARCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let a = begin_search(101);
+    let b = begin_search(102);
+    assert!(a.load(Ordering::SeqCst) && !b.load(Ordering::SeqCst));
+    cmd_vault_search_cancel(101); // a late cancel for the old one
+    assert!(!b.load(Ordering::SeqCst), "the newest search keeps running");
+    cmd_vault_search_cancel(102);
+    assert!(b.load(Ordering::SeqCst));
+    end_search(&a);
+    end_search(&b);
+}
+
+#[test]
+fn search_workers_are_bounded() {
+    let _turn = SEARCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    cmd_vault_search_stats(true);
+    let go = Arc::new(AtomicBool::new(false));
+    let threads: Vec<_> = (0..5)
+        .map(|_| {
+            let go = go.clone();
+            std::thread::spawn(move || {
+                let never = AtomicBool::new(false);
+                with_worker(&never, || {
+                    while !go.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                })
+            })
+        })
+        .collect();
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(cmd_vault_search_stats(false).0, MAX_SEARCH_WORKERS);
+    go.store(true, Ordering::SeqCst);
+    for t in threads {
+        t.join().unwrap();
+    }
+    assert_eq!(cmd_vault_search_stats(false).1, MAX_SEARCH_WORKERS);
+    // A waiting search that is cancelled gives up without running.
+    let stop = AtomicBool::new(true);
+    let (m, _) = &WORKERS;
+    *m.lock().unwrap() += MAX_SEARCH_WORKERS;
+    assert!(with_worker(&stop, || ()).is_none());
+    *m.lock().unwrap() -= MAX_SEARCH_WORKERS;
+}
+
+#[test]
+fn long_lines_keep_exact_utf16_columns() {
+    let never = AtomicBool::new(false);
+    let q = lower_chars("needle");
+    let h = find_in_raw_line("😀 needle", &q, &never).ok().flatten().unwrap();
+    assert_eq!(h.col, 3);
+    // A match far into a very long line, across a chunk boundary, after surrogate pairs.
+    for pad in [LINE_CHUNK - 3, LINE_CHUNK * 3 + 17] {
+        let line = format!("{}{}NeEdLe tail", "😀".repeat(10), "x".repeat(pad));
+        let h = find_in_raw_line(&line, &q, &never).ok().flatten().unwrap();
+        assert_eq!(h.col, 20 + pad, "pad {pad}");
+        assert_eq!(h.hit, "NeEdLe");
+        assert!(h.before.starts_with('…') && h.after.starts_with(" tail"));
+    }
+    assert!(find_in_raw_line(&"x".repeat(LINE_CHUNK * 2), &q, &never).ok().flatten().is_none());
+    let stop = AtomicBool::new(true);
+    assert!(find_in_raw_line("needle", &q, &stop).is_err());
+}
+
+#[test]
+fn recycle_bin_only_on_fixed_drives() {
+    assert!(!has_recycle_bin(Path::new(r"\\server\share\notes")));
+    assert!(!has_recycle_bin(Path::new(r"\\?\UNC\server\share\notes")));
+    assert!(has_recycle_bin(&std::env::temp_dir()));
+}
+
+#[test]
+fn rel_parts_only_accepts_plain_names_below_the_root() {
+    let r = Path::new(r"C:\Vault");
+    assert_eq!(rel_parts(r, Path::new(r"c:\vault\A\b.md")), Some(vec!["a".into(), "b.md".into()]));
+    assert_eq!(rel_parts(r, Path::new(r"C:\Vault")), Some(vec![]));
+    assert_eq!(rel_parts(r, Path::new(r"C:\Vault\..\x")), None);
+    assert_eq!(rel_parts(r, Path::new(r"C:\Vaultx\y")), None);
+    assert_eq!(rel_parts(r, Path::new(r"D:\Vault\y")), None);
+    assert_eq!(key_of(r"\\?\UNC\srv\share\X\"), r"\\srv\share\x");
+    assert_eq!(key_of(r"\\?\C:\Vault"), r"c:\vault");
+}
+
+/// Benchmark (run on purpose: `cargo test --release bench_search -- --ignored --nocapture`).
+/// Builds ~8,500 entries and one large file under NOTEPADMD_BENCH_DIR (or target\bench) and times
+/// a name search, a contents search, the first result and cancelling. `NOTEPADMD_BENCH_DELAY_MS`
+/// adds a simulated per-file read delay, labelled in the output.
+#[test]
+#[ignore]
+fn bench_search() {
+    let _turn = SEARCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let base = std::env::var_os("NOTEPADMD_BENCH_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join("bench"));
+    let t = TempDir::under(&base, "bench");
+    let mut n = 0;
+    for a in 0..20 {
+        for b in 0..20 {
+            let d = t.0.join(format!("area {a}")).join(format!("topic {b}"));
+            fs::create_dir_all(&d).unwrap();
+            n += 1;
+            for c in 0..20 {
+                let body = if (a * 400 + b * 20 + c) % 97 == 0 { "some text\nthe NEEDLE is here\nmore" } else { "some ordinary text\nnothing to see\n" };
+                fs::write(d.join(format!("note {c}.md")), body).unwrap();
+                n += 1;
+            }
+        }
+    }
+    let big = format!("{}\nneedle at the end\n", "lorem ipsum dolor sit amet ".repeat(600_000)); // ~16 MB
+    fs::write(t.0.join("big.md"), &big).unwrap();
+    n += 1;
+    let delay = std::env::var("NOTEPADMD_BENCH_DELAY_MS").ok();
+    if let Some(ms) = &delay {
+        set_faults(&format!("search-delay={ms}"));
+    }
+    let label = delay.as_ref().map(|d| format!(" [SIMULATED {d} ms per file read]")).unwrap_or_default();
+    // n counts the 8,001 files and the 400 "topic" folders; the 20 "area" folders come on top.
+    println!("fixture: {} entries (8001 files, 420 folders), big.md {} MB, on {}", n + 20, big.len() / 1_000_000, base.display());
+    let v = t.vault();
+    for contents in [false, true] {
+        let token = AtomicBool::new(false);
+        let start = Instant::now();
+        let mut first = None;
+        let mut hits = 0;
+        let q = if contents { "needle" } else { "topic 7" };
+        let d = search(&v, &t.0, q, contents, &token, limits(), |h| {
+            first.get_or_insert(start.elapsed());
+            hits += h.len();
+        });
+        println!(
+            "{} \"{q}\"{label}: first result {:?}, total {:?}, {hits} hits, visited {}, searched {}, truncated {}",
+            if contents { "contents" } else { "names" },
+            first,
+            start.elapsed(),
+            d.visited,
+            d.searched,
+            d.truncated
+        );
+    }
+    // Cancellation latency: cancel a contents search 50 ms in.
+    let token = Arc::new(AtomicBool::new(false));
+    let t2 = token.clone();
+    let root = t.0.clone();
+    let worker = std::thread::spawn(move || {
+        let v = Vault::open(&root).unwrap();
+        let d = search(&v, &root, "zzz-not-there", true, &t2, limits(), |_| {});
+        (Instant::now(), d.cancelled)
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    let at = Instant::now();
+    token.store(true, Ordering::SeqCst);
+    let (end, cancelled) = worker.join().unwrap();
+    println!("cancel{label}: stopped {:?} after the request (cancelled={cancelled})", end.duration_since(at));
+    // Peak workers with 8 overlapping searches, each newer one cancelling the older ones.
+    cmd_vault_search_stats(true);
+    let hs: Vec<_> = (0..8u64)
+        .map(|i| {
+            let root = t.0.clone();
+            let tok = begin_search(1000 + i);
+            std::thread::spawn(move || {
+                let v = Vault::open(&root).unwrap();
+                with_worker(&tok, || search(&v, &root, "needle", true, &tok, limits(), |_| {}));
+                end_search(&tok);
+            })
+        })
+        .collect();
+    for h in hs {
+        h.join().unwrap();
+    }
+    println!("overlapping searches: peak workers {} (limit {MAX_SEARCH_WORKERS})", cmd_vault_search_stats(false).1);
+}

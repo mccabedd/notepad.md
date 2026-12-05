@@ -22,6 +22,7 @@ function StubClipboard { J "clipboard.writeText = async (t) => { window.__clip =
 function AltTap { Send-Key @() 'Alt' 'AltLeft' 0x12 }
 
 $W = "$sp\work4"; Remove-Item $W -Recurse -Force -ErrorAction SilentlyContinue; Copy-Item "$PSScriptRoot\fixtures\samples" $W -Recurse
+if (-not (Test-Path "$W\app.log")) { "MISSING FIXTURE: tests\fixtures\samples\app.log (suite not run)"; return }
 Set-Content "$W\table.md" -Encoding utf8 -NoNewline -Value "# Tables`n`n| Name | Qty |`n| --- | ---: |`n| Apple | 3 |`n| Pear | 5 |`n`nAfter."
 
 Start-App $Exe $null

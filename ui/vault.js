@@ -13,6 +13,7 @@
 const VAULT_ROW_H = 22; // every tree row is this tall: the tree only builds the rows in view
 const VAULT_MAX_EXPANDED = 300; // remembered open folders
 const VAULT_SEARCH_DELAY = 250;
+const VAULT_MAX_BOOKMARKS = 200;
 const NAV_MIN_WIDTH = 180;
 const NAV_MIN_EDITOR = 300; // the editor area keeps at least this much of the window
 
@@ -72,6 +73,12 @@ function relToRoot(p) {
   if (!root || !isUnder(p, root)) return vNorm(p);
   return vNorm(p).slice(vNorm(root).length).replace(/^\\/, '');
 }
+/** Calls a cmd_vault_* command with the Vault folder, so the Rust side can enforce the Vault rules
+ * (links are never followed, nothing outside the Vault is touched unless picked as a destination). */
+function vinvoke(cmd, args) {
+  return invoke(cmd, Object.assign({ root: vNorm(settings.vaultRoot || '') }, args));
+}
+
 /** Where p is after `from` became `to`, or null when p is not affected. */
 function retargetPath(p, from, to) {
   if (!p || !isUnder(p, from)) return null;
@@ -208,11 +215,18 @@ async function vaultLoadRoot() {
   renderVault();
   let kind = null;
   try {
-    [kind] = await invoke('cmd_vault_kinds', { paths: [root] });
+    [kind] = await invoke('cmd_vault_kinds', { root: null, paths: [root] });
   } catch (e) {
     kind = null;
   }
   if (gen !== vault.loadGen) return;
+  if (kind === 'link') {
+    // The Vault never follows links, its own folder included: choose the real folder instead.
+    vault.state = 'linkroot';
+    vault.root = null;
+    renderVault();
+    return;
+  }
   if (kind !== 'dir') {
     // Kept as it is: the drive may come back (a network share, a USB stick).
     vault.state = 'unavailable';
@@ -240,10 +254,10 @@ async function vaultLoadChildren(node) {
   node.loading = true;
   let res;
   try {
-    res = await invoke('cmd_vault_list', { path: node.path });
+    res = await vinvoke('cmd_vault_list', { path: node.path });
   } catch (e) {
     node.loading = false;
-    node.error = String(e);
+    node.error = String(e).replace(/^LINKROOT:/, '');
     if (node.children) for (const k of node.children) vaultForget(k);
     node.children = [];
     node.truncated = false;
@@ -272,6 +286,8 @@ async function vaultLoadChildren(node) {
     for (const k of old) if (!now.has(k)) vaultForget(k);
   }
   node.truncated = !!res.truncated;
+  node.listErrors = res.errors || 0;
+  node.firstError = res.first_error || '';
   return true;
 }
 
@@ -285,7 +301,7 @@ function vaultForget(key) {
 /** Opens again the folders that were open (they are read only when their parent is shown open). */
 async function vaultRestoreExpanded(node, gen) {
   if (!node.children) return;
-  const open = node.children.map((k) => vault.nodes.get(k)).filter((c) => c && c.dir && vault.expanded.has(c.key));
+  const open = node.children.map((k) => vault.nodes.get(k)).filter((c) => c && c.dir && !c.link && vault.expanded.has(c.key));
   await Promise.all(
     open.map(async (c) => {
       if (c.children === null) await vaultLoadChildren(c);
@@ -302,7 +318,7 @@ async function vaultRefresh() {
   const gen = vault.loadGen;
   let kind = null;
   try {
-    [kind] = await invoke('cmd_vault_kinds', { paths: [vault.root.path] });
+    [kind] = await invoke('cmd_vault_kinds', { root: null, paths: [vault.root.path] });
   } catch (e) {
     kind = null;
   }
@@ -313,7 +329,7 @@ async function vaultRefresh() {
     await Promise.all(
       n.children
         .map((k) => vault.nodes.get(k))
-        .filter((c) => c && c.dir && vault.expanded.has(c.key))
+        .filter((c) => c && c.dir && !c.link && vault.expanded.has(c.key))
         .map((c) => walk(c))
     );
   };
@@ -352,6 +368,10 @@ function vaultSaveExpanded() {
 
 async function vaultSetExpanded(node, open) {
   if (!node || !node.dir) return;
+  if (open && node.link) {
+    showToast('"' + node.name + '" is a link: the Vault doesn’t open links. Use Show in system explorer to see where it points.', 4000);
+    return;
+  }
   if (open) {
     vault.expanded.delete(node.key);
     vault.expanded.set(node.key, node.path);
@@ -380,9 +400,11 @@ function vaultFlatten() {
       const c = vault.nodes.get(k);
       if (!c) continue;
       rows.push({ kind: 'node', key: k, depth: c.depth });
-      if (c.dir && vault.expanded.has(k)) walk(c);
+      if (c.dir && !c.link && vault.expanded.has(k)) walk(c);
     }
     if (n.truncated) rows.push({ kind: 'note', depth: n.depth + 1, text: 'Only the first 20,000 items are listed.' });
+    if (n.listErrors)
+      rows.push({ kind: 'note', error: true, depth: n.depth + 1, text: n.listErrors + (n.listErrors === 1 ? ' item' : ' items') + ' could not be read' + (n.firstError ? ': ' + n.firstError : '.') });
     if (n === vault.root && !n.children.length && !n.error && !(vault.edit && vault.edit.parentKey === n.key))
       rows.push({ kind: 'note', depth: 0, text: 'This folder is empty.' });
   };
@@ -403,13 +425,13 @@ function vaultActiveKey() {
 /** One row of the tree (or of the Bookmarks list). */
 function vaultRowEl(node, depth, opts = {}) {
   const row = document.createElement('div');
-  row.className = 'vault-row' + (node.dir ? ' dir' : '');
+  row.className = 'vault-row' + (node.dir ? ' dir' : '') + (node.link ? ' link' : '');
   row.dataset.key = node.key;
   row.setAttribute('role', 'treeitem');
   row.style.paddingLeft = 4 + depth * 14 + 'px';
   const chev = document.createElement('span');
   chev.className = 'vault-chev';
-  if (node.dir && !opts.flat) {
+  if (node.dir && !opts.flat && !node.link) {
     const open = vault.expanded.has(node.key);
     chev.textContent = open ? '▾' : '▸';
     row.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -426,7 +448,15 @@ function vaultRowEl(node, depth, opts = {}) {
     name.textContent = node.name;
     row.append(name);
   }
-  row.title = node.path;
+  if (node.link) {
+    const lk = document.createElement('span');
+    lk.className = 'vault-link-badge';
+    lk.textContent = '↗';
+    lk.setAttribute('aria-label', 'link');
+    row.append(lk);
+    row.setAttribute('aria-description', 'link, not followed');
+  }
+  row.title = node.link ? node.path + '\n(a link: the Vault does not follow it)' : node.path;
   return row;
 }
 
@@ -544,6 +574,13 @@ function vaultRenderState(body) {
     btn('Retry', () => vaultLoadRoot(), true).id = 'vault-retry';
     btn('Change Folder...', () => vaultChooseRoot()).id = 'vault-change';
     btn('Disable Vault', () => vaultDisable()).id = 'vault-disable';
+  } else if (vault.state === 'linkroot') {
+    p('The Vault folder is a link', 'vault-empty-title');
+    p('This folder is a junction or symbolic link, and the Vault never follows links:');
+    p(settings.vaultRoot, 'vault-empty-path');
+    p('Choose the real folder it points to instead. Nothing in it has been read or changed.');
+    btn('Change Folder...', () => vaultChooseRoot(), true).id = 'vault-change';
+    btn('Disable Vault', () => vaultDisable()).id = 'vault-disable';
   } else {
     p('Vault', 'vault-empty-title');
     p('No folder selected.');
@@ -645,7 +682,7 @@ function vaultKeydown(e) {
     }
   } else if (e.key === 'Enter' && noMods && n) {
     if (n.dir) vaultSetExpanded(n, !vault.expanded.has(n.key));
-    else openPath(n.path);
+    else vaultOpenNode(n);
   } else if (e.key === 'F2' && noMods && n) {
     vaultStartRename(n);
   } else if (e.key === 'Delete' && noMods && !e.shiftKey && n) {
@@ -734,7 +771,7 @@ async function vaultCommitRename(n, value) {
   let newPath;
   try {
     newPath = await vaultMutate(async () => {
-      const p = await invoke('cmd_vault_rename', { path: n.path, name });
+      const p = await vinvoke('cmd_vault_rename', { path: n.path, name });
       await vaultRetarget(n.path, p);
       return p;
     });
@@ -771,7 +808,7 @@ async function vaultCommitNew(dirNode, kind, value) {
   edit.busy = true;
   let path;
   try {
-    path = await vaultMutate(() => invoke(kind === 'note' ? 'cmd_vault_create_note' : 'cmd_vault_create_folder', { dir: dirNode.path, name }));
+    path = await vaultMutate(() => vinvoke(kind === 'note' ? 'cmd_vault_create_note' : 'cmd_vault_create_folder', { dir: dirNode.path, name }));
   } catch (e) {
     await appMessage(String(e), { title: kind === 'note' ? 'New Note' : 'New Folder', kind: 'error' });
     edit.busy = false;
@@ -802,12 +839,14 @@ async function vaultMutate(fn) {
 
 /** After `from` was renamed or moved to `to`: tabs (with any unsaved edits), Recent Files, closed
  * tabs, bookmarks, open folders, the selection and the search scope all follow it. */
-async function vaultRetarget(from, to) {
+async function vaultRetarget(from, to, only) {
+  // `only(oldPath)`: after a partial move, just the items that really left the old place follow.
+  const rt = only ? (p, f, t) => (p && only(p) ? retargetPath(p, f, t) : null) : retargetPath;
   const touched = [];
   const active = getActive();
   let activeLangChanged = false;
   for (const d of docs) {
-    const np = retargetPath(d.path, from, to);
+    const np = rt(d.path, from, to);
     if (np === null) continue;
     d.path = np;
     d.missing = false;
@@ -822,18 +861,18 @@ async function vaultRetarget(from, to) {
   }
   let recentChanged = false;
   recentFiles = recentFiles.map((p) => {
-    const np = retargetPath(p, from, to);
+    const np = rt(p, from, to);
     if (np !== null) recentChanged = true;
     return np === null ? p : np;
   });
   if (recentChanged) pushRecentMenu();
   for (const t of closedTabs) {
-    const np = t && retargetPath(t.path, from, to);
+    const np = t && rt(t.path, from, to);
     if (np) t.path = np;
   }
   let bmChanged = false;
   for (const b of settings.vaultBookmarks) {
-    const np = retargetPath(b.path, from, to);
+    const np = rt(b.path, from, to);
     if (np !== null) {
       b.path = np;
       bmChanged = true;
@@ -841,24 +880,24 @@ async function vaultRetarget(from, to) {
   }
   const exp = new Map();
   for (const [k, p] of vault.expanded) {
-    const np = retargetPath(p, from, to);
+    const np = rt(p, from, to);
     if (np === null) exp.set(k, p);
     else exp.set(vkey(np), np);
   }
   vault.expanded = exp;
   vaultSaveExpanded();
   if (vault.selKey) {
-    const np = retargetPath(vault.selKey, from, to);
+    const np = rt(vault.selKey, from, to);
     if (np !== null) vault.selKey = vkey(np);
   }
   if (vault.scope) {
-    const np = retargetPath(vault.scope.path, from, to);
+    const np = rt(vault.scope.path, from, to);
     if (np !== null) {
       vault.scope = { path: np, name: basename(np) };
       vaultUpdateScope();
     }
   }
-  vaultForget(vkey(from));
+  if (!only) vaultForget(vkey(from));
   if (touched.length) {
     // Same file, new name: keep the stored size/time so it isn't taken for an outside change.
     try {
@@ -881,11 +920,40 @@ async function vaultRetarget(from, to) {
   scheduleSessionSave();
 }
 
+/** After a move: open tabs, Recent Files, closed tabs, bookmarks and the tree follow only what
+ * really left the old place. "moved": everything follows. "copied" (the original could not be
+ * removed): nothing follows, the tabs stay on the original. "partial": each path follows only if
+ * it is gone from the old place; the rest stays where it still is. */
+async function vaultFollowMove(src, r) {
+  if (r.outcome === 'moved' || !r.outcome) return vaultRetarget(src, r.path);
+  if (r.outcome !== 'partial') return;
+  const cands = new Set();
+  const add = (p) => {
+    if (p && isUnder(p, src)) cands.add(vNorm(p));
+  };
+  docs.forEach((d) => add(d.path));
+  recentFiles.forEach(add);
+  closedTabs.forEach((t) => t && add(t.path));
+  settings.vaultBookmarks.forEach((b) => add(b.path));
+  for (const p of vault.expanded.values()) add(p);
+  if (vault.scope) add(vault.scope.path);
+  const list = [...cands];
+  let kinds = [];
+  try {
+    kinds = list.length ? await invoke('cmd_vault_kinds', { root: null, paths: list }) : [];
+  } catch (e) {
+    return; // unsure what is where: nothing follows, nothing is lost
+  }
+  const gone = new Set(list.filter((p, i) => !kinds[i]).map(vkey));
+  await vaultRetarget(src, r.path, (p) => gone.has(vkey(p)));
+}
+
 async function vaultCopy(n) {
+  if (n.link) return showToast('Links are not copied: the Vault never follows links.', 3000);
   vaultStatus('Copying "' + n.name + '"...');
   let res;
   try {
-    res = await vaultMutate(() => invoke('cmd_vault_copy', { src: n.path, destDir: vParent(n.path) }));
+    res = await vaultMutate(() => vinvoke('cmd_vault_copy', { src: n.path, destDir: vParent(n.path) }));
   } catch (e) {
     vaultStatus('');
     await appMessage(String(e), { title: 'Make a Copy', kind: 'error' });
@@ -901,7 +969,10 @@ async function vaultCopy(n) {
 async function vaultReportOp(res, title) {
   const notes = [];
   if (res.skipped) notes.push(res.skipped + (res.skipped === 1 ? ' link was' : ' links were') + ' left out (links are not followed).');
+  if (res.streams) notes.push(res.streams + (res.streams === 1 ? ' alternate data stream was' : ' alternate data streams were') + ' left out (extra hidden data attached to a file, such as a "downloaded from the internet" mark).');
   if (res.warning) notes.push(res.warning);
+  if (res.outcome === 'copied' && title.startsWith('Move')) notes.push('Open tabs still show the original. Nothing was lost: you can delete one of the two copies yourself.');
+  if (res.outcome === 'partial') notes.push('Open tabs for files that were moved now show the new place; the others still show the old place. Unsaved changes are kept in every tab.');
   if (notes.length) await appMessage(notes.join('\n\n'), { title, kind: 'warning' });
 }
 
@@ -922,15 +993,19 @@ async function vaultMove(src, destDir, title = 'Move') {
   let keepBoth = false;
   for (;;) {
     try {
+      if (vault.search.running) vaultStopSearch();
       const res = await vaultMutate(async () => {
-        const r = await invoke('cmd_vault_move', { src, destDir, keepBoth });
-        await vaultRetarget(src, r.path);
+        const r = await vinvoke('cmd_vault_move', { src, destDir, keepBoth });
+        await vaultFollowMove(src, r);
         return r;
       });
       await vaultReloadDir(vParent(src));
       await vaultReloadDir(destDir);
-      if (vault.nodes.has(vkey(res.path))) vaultSelect(vkey(res.path));
-      showToast('Moved "' + name + '" to "' + (basename(vNorm(destDir).replace(/\\$/, '')) || destDir) + '"');
+      if (res.outcome === 'moved' && vault.nodes.has(vkey(res.path))) vaultSelect(vkey(res.path));
+      const where = '"' + (basename(vNorm(destDir).replace(/\\$/, '')) || destDir) + '"';
+      if (res.outcome === 'moved') showToast('Moved "' + name + '" to ' + where);
+      else if (res.outcome === 'copied') showToast('Copied "' + name + '" to ' + where + ': the original is still in its place', 4000);
+      else showToast('Moved "' + name + '" to ' + where + ' only in part: see the message', 4000);
       await vaultReportOp(res, title);
       return true;
     } catch (e) {
@@ -956,8 +1031,37 @@ async function vaultMove(src, destDir, title = 'Move') {
   }
 }
 
+/** Removes a link itself. What it points to is never touched (the Rust side checks it is still a link). */
+async function vaultRemoveLink(n) {
+  const ans = await showAppDialog({
+    title: 'Remove Link',
+    kind: 'warning',
+    text:
+      'Remove this link?\n\n' + n.path +
+      '\n\nOnly the link itself is removed. ' + (n.dir ? 'The folder it points to, and everything in it, are' : 'The file it points to is') + ' not touched. A link does not go to the Recycle Bin.',
+    buttons: [
+      { answer: 'remove', label: 'Remove link', key: 'r', primary: true },
+      { answer: 'cancel', label: 'Cancel' },
+    ],
+    escape: 'cancel',
+  });
+  if (ans !== 'remove') return;
+  let how;
+  try {
+    how = await vaultMutate(() => vinvoke('cmd_vault_delete', { path: n.path, permanent: false }));
+  } catch (e) {
+    if (String(e) !== 'CANCELLED') await appMessage(String(e), { title: 'Remove Link', kind: 'error' });
+    return;
+  }
+  if (vault.selKey === n.key) vault.selKey = null;
+  await vaultReloadDir(vParent(n.path));
+  vaultCheckBookmarks();
+  showToast(how === 'unlinked' ? 'Removed the link "' + n.name + '"' : 'Done');
+}
+
 async function vaultDelete(n) {
   if (!n || n === vault.root) return;
+  if (n.link) return vaultRemoveLink(n);
   const affected = docs.filter((d) => d.path && isUnder(d.path, n.path));
   const dirty = affected.filter((d) => d.dirty);
   let text = n.dir ? 'Delete this folder and everything in it?\n\n' + n.path : 'Delete this file?\n\n' + n.path;
@@ -980,7 +1084,7 @@ async function vaultDelete(n) {
   if (ans !== 'recycle') return;
   let how;
   try {
-    how = await vaultMutate(() => invoke('cmd_vault_delete', { path: n.path, permanent: false }));
+    how = await vaultMutate(() => vinvoke('cmd_vault_delete', { path: n.path, permanent: false }));
   } catch (e) {
     const msg = String(e);
     if (msg === 'CANCELLED') return;
@@ -1005,7 +1109,7 @@ async function vaultDelete(n) {
     });
     if (again !== 'permanent') return;
     try {
-      how = await vaultMutate(() => invoke('cmd_vault_delete', { path: n.path, permanent: true }));
+      how = await vaultMutate(() => vinvoke('cmd_vault_delete', { path: n.path, permanent: true }));
     } catch (e2) {
       if (String(e2) !== 'CANCELLED') await appMessage(String(e2), { title, kind: 'error' });
       return;
@@ -1029,7 +1133,7 @@ async function vaultDelete(n) {
   if (vault.scope && isUnder(vault.scope.path, n.path)) vaultSetScope(null);
   await vaultReloadDir(vParent(n.path));
   vaultCheckBookmarks();
-  showToast(how === 'deleted' ? 'Deleted "' + n.name + '"' : 'Moved "' + n.name + '" to the Recycle Bin');
+  showToast(how === 'deleted' ? 'Deleted "' + n.name + '"' : how === 'unlinked' ? 'Removed the link "' + n.name + '"' : 'Moved "' + n.name + '" to the Recycle Bin');
 }
 
 /** Appends one whole file to the end of another, in the editor; nothing is saved by itself. */
@@ -1114,8 +1218,38 @@ function vaultCopyPathMenu(path) {
 
 /* ---------- context menus ---------- */
 
+const VAULT_LINK_NOTE = 'The Vault never follows links (junctions and symbolic links).';
+
+/** Opens a file row; a link is not followed. */
+function vaultOpenNode(n) {
+  if (n.link) {
+    showToast('"' + n.name + '" is a link: the Vault doesn’t open links. ' + 'Use Show in system explorer to see where it points.', 4000);
+    return null;
+  }
+  return openPath(n.path);
+}
+
+/** A link row: only what acts on the link itself, never on what it points to. */
+function vaultShowLinkMenu(n, x, y) {
+  const off = { disabled: true, title: VAULT_LINK_NOTE };
+  showContextMenu(x, y, [
+    { label: n.dir ? 'Linked folder (not followed)' : 'Linked file (not followed)', disabled: true },
+    'sep',
+    { label: 'Move link to...', action: () => vaultMovePrompt(n) },
+    { label: 'Copy path', submenu: vaultCopyPathMenu(n.path) },
+    { label: 'Show in system explorer', action: () => vaultReveal(n.path) },
+    'sep',
+    Object.assign({ label: 'Search in folder', icon: '⌕' }, off),
+    Object.assign({ label: 'Bookmark...', icon: '☆' }, off),
+    'sep',
+    { label: 'Rename link', gesture: 'F2', action: () => vaultStartRename(n) },
+    { label: 'Remove link', icon: '✕', gesture: 'Del', action: () => vaultRemoveLink(n) },
+  ]);
+}
+
 function vaultShowMenu(n, x, y) {
   if (n === vault.root) return vaultShowRootMenu(x, y);
+  if (n.link) return vaultShowLinkMenu(n, x, y);
   const marked = vaultIsBookmarked(n.path);
   const bm = { label: marked ? 'Remove bookmark' : 'Bookmark...', icon: marked ? '★' : '☆', action: () => vaultToggleBookmark(n.path, n.dir) };
   const items = n.dir
@@ -1207,7 +1341,7 @@ function wireVaultTree() {
       else vaultRenderWindow();
     } else {
       vaultRenderWindow();
-      openPath(n.path);
+      vaultOpenNode(n);
     }
   });
   body.addEventListener('dblclick', (e) => {
@@ -1253,12 +1387,12 @@ function vaultDragTarget(x, y) {
   const inBody = el.closest('#vault-body');
   if (row || inBody) {
     let dest = row ? vault.nodes.get(row.dataset.key) : vault.root;
-    if (dest && !dest.dir) dest = vaultParentNode(dest);
+    if (dest && (!dest.dir || dest.link)) dest = vaultParentNode(dest); // links are never drop targets
     if (!dest) return { kind: 'none' };
     const valid = !isUnder(dest.path, src.path) && vkey(vParent(src.path)) !== dest.key;
     return { kind: 'folder', dest, valid };
   }
-  if (!src.dir && (el.closest('#workspace') || el.closest('#tabbar'))) return { kind: 'open', el: el.closest('#workspace') || el.closest('#tabbar') };
+  if (!src.dir && !src.link && (el.closest('#workspace') || el.closest('#tabbar'))) return { kind: 'open', el: el.closest('#workspace') || el.closest('#tabbar') };
   return { kind: 'none' };
 }
 
@@ -1345,7 +1479,7 @@ function vaultExternalTargetAt(pos) {
   if (vault.search.active) return vault.scope ? { path: vault.scope.path, key: vkey(vault.scope.path) } : vault.root;
   const rowEl = els.find((el) => el.closest && el.closest('#vault-body .vault-row[data-key]'));
   let dest = rowEl ? vault.nodes.get(rowEl.closest('.vault-row[data-key]').dataset.key) : vault.root;
-  if (dest && !dest.dir) dest = vaultParentNode(dest);
+  if (dest && (!dest.dir || dest.link)) dest = vaultParentNode(dest); // links are never drop targets
   return dest || vault.root;
 }
 
@@ -1381,7 +1515,7 @@ async function vaultExternalDrop(payload) {
   vaultStatus('Copying ' + paths.length + (paths.length === 1 ? ' item' : ' items') + '...');
   for (const p of paths) {
     try {
-      const res = await vaultMutate(() => invoke('cmd_vault_copy', { src: p, destDir: dest.path }));
+      const res = await vaultMutate(() => vinvoke('cmd_vault_copy', { src: p, destDir: dest.path }));
       done++;
       if (basename(res.path) !== basename(vNorm(p))) renamed.push(basename(vNorm(p)) + ' \u2192 ' + basename(res.path));
       if (res.skipped || res.warning) notes.push(basename(vNorm(p)) + ': ' + (res.warning || res.skipped + ' links left out'));
@@ -1409,6 +1543,7 @@ function vaultStatus(text, isError) {
   el.textContent = text || '';
   el.classList.toggle('hidden', !text);
   el.classList.toggle('error', !!isError);
+  el.classList.remove('incomplete');
 }
 
 function vaultUpdateModeButtons() {
@@ -1417,7 +1552,9 @@ function vaultUpdateModeButtons() {
     b.classList.toggle('active', on);
     b.setAttribute('aria-checked', on ? 'true' : 'false');
   }
-  document.getElementById('vault-query').placeholder = settings.vaultSearchMode === 'contents' ? 'Search inside notes...' : 'Search notes...';
+  const contents = settings.vaultSearchMode === 'contents';
+  document.getElementById('vault-query').placeholder = contents ? 'Search inside notes (Enter)...' : 'Search notes...';
+  document.getElementById('vault-search-go').classList.toggle('hidden', !contents);
 }
 
 function vaultUpdateScope() {
@@ -1432,7 +1569,9 @@ function vaultUpdateScope() {
 function vaultSetScope(scope) {
   vault.scope = scope;
   vaultUpdateScope();
-  if (document.getElementById('vault-query').value.trim()) vaultRunSearch();
+  if (!document.getElementById('vault-query').value.trim()) return;
+  if (settings.vaultSearchMode === 'contents') vaultContentsPending();
+  else vaultRunSearch();
 }
 
 function vaultSearchIn(n) {
@@ -1458,13 +1597,28 @@ function vaultClearSearch() {
 }
 
 function vaultStopSearch() {
-  const gen = ++vault.search.gen; // later batches of the old search are ignored
-  if (vault.search.running) invoke('cmd_vault_search_cancel', { gen }).catch(() => {});
+  const old = vault.search.gen;
+  vault.search.gen++; // later batches of the old search are ignored
+  if (vault.search.running) invoke('cmd_vault_search_cancel', { gen: old }).catch(() => {});
   vault.search.running = false;
+}
+
+/** Contents mode: typing only says to press Enter; nothing reads the disk until then. */
+function vaultContentsPending() {
+  const q = document.getElementById('vault-query').value.trim();
+  vaultStopSearch();
+  if (!q) {
+    if (vault.search.active) vaultClearSearch();
+    else vaultStatus('');
+    return;
+  }
+  if (vault.search.active && vault.search.done) vault.search.stale = true;
+  vaultStatus('Press Enter to search inside the files for “' + q + '”');
 }
 
 async function vaultRunSearch() {
   clearTimeout(vault.searchTimer);
+  vault.searchTimer = null;
   const query = document.getElementById('vault-query').value.trim();
   vaultStopSearch();
   if (!query || vault.state !== 'ok') {
@@ -1473,14 +1627,14 @@ async function vaultRunSearch() {
   }
   const gen = vault.search.gen;
   const mode = settings.vaultSearchMode === 'contents' ? 'contents' : 'names';
-  Object.assign(vault.search, { active: true, running: true, query, mode, hits: [], done: null, error: '' });
+  Object.assign(vault.search, { active: true, running: true, query, mode, hits: [], done: null, error: '', sel: null, stale: false });
   document.getElementById('vault-body').classList.add('hidden');
   document.getElementById('vault-results').classList.remove('hidden');
   vaultStatus('Searching...');
   vaultRenderResults();
   const scope = vault.scope ? vault.scope.path : vault.root.path;
   try {
-    const done = await invoke('cmd_vault_search', { scope, query, mode, gen });
+    const done = await vinvoke('cmd_vault_search', { scope, query, mode, gen });
     if (gen !== vault.search.gen) return;
     vault.search.done = done;
   } catch (e) {
@@ -1503,6 +1657,85 @@ function vaultOnSearchBatch(payload) {
   }
 }
 
+/** Why a finished search may be incomplete, in words (empty when it looked at everything). */
+function vaultSearchGaps(d, mode) {
+  const out = [];
+  const many = (n, one, more) => n + ' ' + (n === 1 ? one : more);
+  if (d.result_limited) out.push(mode === 'contents' ? 'stopped at the first ' + (d.hits_limit || 300) + ' files with matches: type more to narrow it down' : 'stopped at the first 500 matches: type more to narrow it down');
+  if (d.visit_limited) out.push('stopped after looking at ' + d.visited.toLocaleString() + ' files and folders (the most one search looks at)');
+  if (d.dir_limited) out.push(many(d.dir_limited, 'folder has', 'folders have') + ' more than ' + (d.limit_list || 20000).toLocaleString() + ' items: only the first ones were searched');
+  if (d.too_big) out.push(many(d.too_big, 'file is', 'files are') + ' bigger than ' + Math.round((d.limit_file_bytes || 20971520) / 1048576) + ' MB and ' + (d.too_big === 1 ? 'was' : 'were') + ' not searched inside');
+  if (d.not_text) out.push(many(d.not_text, 'file is', 'files are') + ' not text and ' + (d.not_text === 1 ? 'was' : 'were') + ' left out');
+  if (d.links) out.push(many(d.links, 'link was', 'links were') + ' not followed');
+  if (d.bad_names) out.push(many(d.bad_names, 'name', 'names') + ' could not be read and ' + (d.bad_names === 1 ? 'was' : 'were') + ' left out');
+  if (d.errors) out.push(many(d.errors, 'item', 'items') + ' could not be read' + (d.first_error ? ' (' + d.first_error + ')' : ''));
+  return out;
+}
+
+function vaultResultItems() {
+  return [...document.querySelectorAll('#vault-results .vault-hit, #vault-results .vault-line')];
+}
+
+function vaultResultKey(el) {
+  return el.dataset.j != null ? el.dataset.i + ':' + el.dataset.j : el.dataset.i;
+}
+
+/** Marks the chosen result (aria-activedescendant); the focus itself never moves when batches arrive. */
+function vaultSelectResult(key, scroll) {
+  const box = document.getElementById('vault-results');
+  vault.search.sel = key;
+  let chosen = null;
+  for (const el of vaultResultItems()) {
+    const on = vaultResultKey(el) === key;
+    el.classList.toggle('selected', on);
+    el.setAttribute('aria-selected', on ? 'true' : 'false');
+    if (on) chosen = el;
+  }
+  if (chosen) {
+    box.setAttribute('aria-activedescendant', chosen.id);
+    if (scroll) chosen.scrollIntoView({ block: 'nearest' });
+  } else box.removeAttribute('aria-activedescendant');
+}
+
+function vaultActivateResult(el) {
+  const h = vault.search.hits[+el.dataset.i];
+  if (!h) return;
+  if (el.classList.contains('vault-line')) {
+    const ln = h.lines[+el.dataset.j];
+    vaultOpenAt(h.path, ln.line, ln.col, ln.hit.length, ln.hit);
+  } else if (h.link) showToast('"' + h.name + '" is a link: the Vault doesn’t follow links.', 3000);
+  else if (h.dir) vaultRevealInTree(h.path);
+  else if (vault.search.mode === 'contents' && h.lines && h.lines[0]) vaultOpenAt(h.path, h.lines[0].line, h.lines[0].col, h.lines[0].hit.length, h.lines[0].hit);
+  else openPath(h.path);
+}
+
+function vaultResultsKeydown(e) {
+  const items = vaultResultItems();
+  const q = document.getElementById('vault-query');
+  const i = items.findIndex((el) => vaultResultKey(el) === vault.search.sel);
+  const go = (k) => {
+    const el = items[Math.max(0, Math.min(items.length - 1, k))];
+    if (el) vaultSelectResult(vaultResultKey(el), true);
+  };
+  let handled = true;
+  if (e.key === 'ArrowDown') go(i < 0 ? 0 : i + 1);
+  else if (e.key === 'ArrowUp') {
+    if (i <= 0) q.focus();
+    else go(i - 1);
+  } else if (e.key === 'Home') go(0);
+  else if (e.key === 'End') go(items.length - 1);
+  else if (e.key === 'PageDown') go((i < 0 ? 0 : i) + 10);
+  else if (e.key === 'PageUp') go((i < 0 ? 0 : i) - 10);
+  else if (e.key === 'Enter') {
+    if (i >= 0) vaultActivateResult(items[i]);
+  } else if (e.key === 'Escape') q.focus();
+  else handled = false;
+  if (handled) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}
+
 function vaultRenderResults() {
   const s = vault.search;
   const box = document.getElementById('vault-results');
@@ -1510,10 +1743,11 @@ function vaultRenderResults() {
   const frag = document.createDocumentFragment();
   s.hits.forEach((h, i) => {
     const head = document.createElement('div');
-    head.className = 'vault-hit' + (h.dir ? ' dir' : '');
+    head.className = 'vault-hit' + (h.dir ? ' dir' : '') + (h.link ? ' link' : '');
     head.dataset.i = i;
-    head.setAttribute('role', 'listitem');
-    head.title = h.path;
+    head.id = 'vault-r-' + i;
+    head.setAttribute('role', 'option');
+    head.title = h.link ? h.path + '\n(a link: not followed)' : h.path;
     const ico = document.createElement('span');
     ico.className = 'vault-ico';
     ico.innerHTML = h.dir ? VAULT_ICON_DIR : VAULT_ICON_FILE;
@@ -1537,6 +1771,8 @@ function vaultRenderResults() {
       row.className = 'vault-line';
       row.dataset.i = i;
       row.dataset.j = j;
+      row.id = 'vault-r-' + i + '-' + j;
+      row.setAttribute('role', 'option');
       const num = document.createElement('span');
       num.className = 'vault-ln';
       num.textContent = ln.line + ':';
@@ -1558,21 +1794,34 @@ function vaultRenderResults() {
     }
   });
   box.replaceChildren(frag);
+  // Re-drawing keeps the chosen result (and never moves the focus).
+  if (s.sel != null) vaultSelectResult(s.sel, false);
   // The line under the search box: progress, then what was found and what was left out.
-  if (s.error) return vaultStatus(s.error, true);
+  const st = document.getElementById('vault-status');
+  st.title = '';
+  if (s.error) return vaultStatus(s.error.replace(/^LINKROOT:/, ''), true);
   if (s.running) return vaultStatus('Searching... ' + (s.hits.length ? s.hits.length + (s.mode === 'contents' ? ' files' : ' found') : ''));
   const d = s.done || {};
   const n = s.hits.length;
-  let text = n ? (s.mode === 'contents' ? n + (n === 1 ? ' file' : ' files') + ' with matches' : n + (n === 1 ? ' match' : ' matches')) : 'No matches.';
-  if (d.truncated) text += ' (stopped at ' + n + ': type more to narrow it down)';
-  if (s.mode === 'contents' && d.searched != null) text += ' \u00b7 ' + d.searched + ' files searched';
-  if (d.errors) text += ' \u00b7 ' + d.errors + (d.errors === 1 ? ' item' : ' items') + ' could not be read';
+  const gaps = vaultSearchGaps(d, s.mode);
+  const incomplete = !!(d.truncated || d.result_limited || d.visit_limited || d.dir_limited || d.too_big || d.not_text || d.links || d.bad_names || d.errors || d.cancelled);
+  let text;
+  if (d.cancelled) text = 'Search stopped.';
+  else if (n) text = s.mode === 'contents' ? n + (n === 1 ? ' file' : ' files') + ' with matches' : n + (n === 1 ? ' match' : ' matches');
+  else text = incomplete ? 'No matches in what was searched.' : 'No matches.';
+  if (s.mode === 'contents' && d.searched != null) text += ' \u00b7 ' + d.searched.toLocaleString() + (d.searched === 1 ? ' file' : ' files') + ' searched';
+  if (gaps.length) text += ' \u00b7 Incomplete: ' + gaps.join('; ') + '.';
+  else if (!d.cancelled) text += n ? '' : s.mode === 'contents' ? ' Every text file in ' + (vault.scope ? 'the folder' : 'the Vault') + ' was searched.' : ' Every name in ' + (vault.scope ? 'the folder' : 'the Vault') + ' was checked.';
   vaultStatus(text, false);
-  if (d.errors && d.first_error) document.getElementById('vault-status').title = d.first_error;
+  st.classList.toggle('incomplete', gaps.length > 0);
+  st.title =
+    s.mode === 'contents'
+      ? 'Contents searches text files (.md, .txt, .log, .json, .csv, .xml, .html, code and similar) up to ' + Math.round((d.limit_file_bytes || 20971520) / 1048576) + ' MB each, as saved on disk. Links are not followed.'
+      : 'Names searches every file and folder name. Links are listed but not followed.';
 }
 
 /** Opens a file at a line and column from a content match (col counts UTF-16 units, like JS). */
-async function vaultOpenAt(path, line, col, len) {
+async function vaultOpenAt(path, line, col, len, hitText) {
   const doc = await openPath(path);
   if (!doc) return;
   const c = lineIndex(doc);
@@ -1580,6 +1829,18 @@ async function vaultOpenAt(path, line, col, len) {
   const lineLen = c.lines[li].length;
   const s = c.starts[li] + Math.min(col, lineLen);
   const e = Math.min(s + len, c.starts[li] + lineLen);
+  // The search read the file as saved. If the tab has unsaved changes, select only text that still
+  // matches; otherwise just go to the line and say the result describes the saved file.
+  const q = vault.search.query || '';
+  const found = doc.content.slice(s, s + len);
+  const same = hitText != null ? found === hitText : found.toLowerCase() === q.toLowerCase();
+  if (doc.dirty && (e - s !== len || !same)) {
+    findState.navLine = { docId: doc.id, line: li };
+    revealRange(doc, c.starts[li], c.starts[li], true);
+    if (typeof scheduleOverlay === 'function') scheduleOverlay();
+    showToast('This tab has unsaved changes: the search result describes the saved file, and that text is no longer at line ' + line + '.', 5000);
+    return;
+  }
   findState.navLine = { docId: doc.id, line: li };
   revealRange(doc, s, e, true);
   if (typeof scheduleOverlay === 'function') scheduleOverlay();
@@ -1595,7 +1856,7 @@ async function vaultRevealInTree(path) {
   for (const p of chain) {
     if (parent.children === null) await vaultLoadChildren(parent);
     const n = vault.nodes.get(vkey(p));
-    if (!n) return false;
+    if (!n || n.link) return false; // never opened through a link
     if (!vault.expanded.has(n.key)) {
       vault.expanded.set(n.key, n.path);
       if (n.children === null) await vaultLoadChildren(n);
@@ -1617,30 +1878,45 @@ function wireVaultSearch() {
   q.addEventListener('input', () => {
     clear.classList.toggle('hidden', !q.value);
     clearTimeout(vault.searchTimer);
-    vault.searchTimer = setTimeout(vaultRunSearch, VAULT_SEARCH_DELAY);
+    vault.searchTimer = null;
+    // Names: as you type (debounced). Contents: only on Enter or the Search button.
+    if (settings.vaultSearchMode === 'contents') vaultContentsPending();
+    else vault.searchTimer = setTimeout(vaultRunSearch, VAULT_SEARCH_DELAY);
   });
   q.addEventListener('keydown', (e) => {
+    const results = document.getElementById('vault-results');
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
-      if (q.value) vaultClearSearch();
+      if (vault.search.running) {
+        vaultStopSearch();
+        vault.search.done = { cancelled: true };
+        vaultRenderResults();
+      } else if (q.value) vaultClearSearch();
       else if (vault.scope) vaultSetScope(null);
       else document.getElementById('vault-body').focus({ preventScroll: true });
     } else if (e.key === 'Enter') {
       e.preventDefault();
       e.stopPropagation();
-      if (vault.searchTimer && vault.search.query !== q.value.trim()) return vaultRunSearch();
-      const first = document.querySelector('#vault-results .vault-line, #vault-results .vault-hit');
-      if (first) first.click();
-    } else if (e.key === 'ArrowDown') {
-      const first = document.querySelector('#vault-results .vault-line, #vault-results .vault-hit');
-      if (first && !vault.search.active) return;
+      const pending = vault.searchTimer || vault.search.stale || !vault.search.active || vault.search.query !== q.value.trim() || vault.search.mode !== settings.vaultSearchMode;
+      if (pending) return vaultRunSearch();
+      const items = vaultResultItems();
+      if (items[0]) vaultActivateResult(items[0]);
+    } else if (e.key === 'ArrowDown' && !e.altKey && !e.ctrlKey) {
       e.preventDefault();
-      if (!vault.search.active) document.getElementById('vault-body').focus();
+      if (!vault.search.active) return document.getElementById('vault-body').focus();
+      const items = vaultResultItems();
+      if (!items.length) return;
+      if (!items.some((el) => vaultResultKey(el) === vault.search.sel)) vaultSelectResult(vaultResultKey(items[0]), true);
+      results.focus({ preventScroll: true });
     }
   });
   clear.addEventListener('click', () => {
     vaultClearSearch();
+    q.focus();
+  });
+  document.getElementById('vault-search-go').addEventListener('click', () => {
+    vaultRunSearch();
     q.focus();
   });
   for (const b of document.querySelectorAll('#vault .vault-mode button')) {
@@ -1649,21 +1925,19 @@ function wireVaultSearch() {
       settings.vaultSearchMode = b.dataset.mode;
       scheduleSessionSave();
       vaultUpdateModeButtons();
-      if (q.value.trim()) vaultRunSearch();
+      if (!q.value.trim()) return;
+      if (b.dataset.mode === 'contents') vaultContentsPending();
+      else vaultRunSearch();
     });
   }
   document.getElementById('vault-scope-clear').addEventListener('click', () => vaultSetScope(null));
-  document.getElementById('vault-results').addEventListener('click', (e) => {
+  const resultsBox = document.getElementById('vault-results');
+  resultsBox.addEventListener('keydown', vaultResultsKeydown);
+  resultsBox.addEventListener('click', (e) => {
     const el = e.target.closest('.vault-line, .vault-hit');
     if (!el) return;
-    const h = vault.search.hits[+el.dataset.i];
-    if (!h) return;
-    if (el.classList.contains('vault-line')) {
-      const ln = h.lines[+el.dataset.j];
-      vaultOpenAt(h.path, ln.line, ln.col, ln.hit.length);
-    } else if (h.dir) vaultRevealInTree(h.path);
-    else if (vault.search.mode === 'contents' && h.lines && h.lines[0]) vaultOpenAt(h.path, h.lines[0].line, h.lines[0].col, h.lines[0].hit.length);
-    else openPath(h.path);
+    vaultSelectResult(vaultResultKey(el), false);
+    vaultActivateResult(el);
   });
   document.getElementById('vault-results').addEventListener('contextmenu', (e) => {
     const el = e.target.closest('.vault-line, .vault-hit');
@@ -1672,7 +1946,9 @@ function wireVaultSearch() {
     if (!el) return;
     const h = vault.search.hits[+el.dataset.i];
     if (!h) return;
-    const items = h.dir
+    const items = h.link
+      ? [{ label: 'Show in tree', action: () => vaultRevealInTree(h.path) }]
+      : h.dir
       ? [{ label: 'Show in tree', action: () => vaultRevealInTree(h.path) }, { label: 'Search in folder', action: () => vaultSearchIn({ path: vNorm(h.path), name: h.name }) }]
       : [{ label: 'Open in new tab', action: () => openPath(h.path) }, { label: 'Open to the right', action: () => vaultOpenRight(h.path) }, { label: 'Show in tree', action: () => vaultRevealInTree(h.path) }];
     items.push({ label: 'Copy path', submenu: vaultCopyPathMenu(h.path) }, 'sep', { label: 'Show in system explorer', action: () => vaultReveal(h.path) });
@@ -1693,7 +1969,20 @@ function vaultToggleBookmark(path, dir) {
     settings.vaultBookmarks = settings.vaultBookmarks.filter((b) => !samePath(b.path, p));
     showToast('Bookmark removed');
   } else {
-    settings.vaultBookmarks = [...settings.vaultBookmarks, { path: p, dir: !!dir }].slice(-200);
+    const node = vault.nodes.get(vkey(p));
+    if (node && node.link) {
+      showToast('Links can’t be bookmarked: the Vault never follows links.', 3000);
+      return;
+    }
+    if (settings.vaultBookmarks.length >= VAULT_MAX_BOOKMARKS) {
+      // Existing bookmarks are never dropped to make room.
+      appMessage(
+        'You have ' + settings.vaultBookmarks.length + ' bookmarks, the most there can be. To add this one, first remove one you no longer need: right-click it in the Bookmarks list under the tree and choose Remove bookmark.',
+        { title: 'Vault Bookmarks', kind: 'info' }
+      );
+      return;
+    }
+    settings.vaultBookmarks = [...settings.vaultBookmarks, { path: p, dir: !!dir }];
     showToast('Bookmarked "' + basename(p) + '"');
   }
   scheduleSessionSave();
@@ -1706,7 +1995,7 @@ async function vaultCheckBookmarks() {
   if (!list.length) return;
   let kinds;
   try {
-    kinds = await invoke('cmd_vault_kinds', { paths: list.map((b) => b.path) });
+    kinds = await vinvoke('cmd_vault_kinds', { root: settings.vaultRoot ? vNorm(settings.vaultRoot) : null, paths: list.map((b) => b.path) });
   } catch (e) {
     return;
   }
@@ -1752,7 +2041,14 @@ function vaultRenderBookmarks() {
 }
 
 async function vaultOpenBookmark(b) {
-  const kinds = await invoke('cmd_vault_kinds', { paths: [b.path] }).catch(() => [null]);
+  const kinds = await invoke('cmd_vault_kinds', { root: settings.vaultRoot ? vNorm(settings.vaultRoot) : null, paths: [b.path] }).catch(() => [null]);
+  if (kinds[0] === 'link') {
+    await appMessage('"' + b.path + '" is a link, or is reached through one. The Vault never follows links, so this bookmark can’t be opened from here. Remove it, or open the real file or folder it points to.', {
+      title: 'Vault Bookmarks',
+      kind: 'warning',
+    });
+    return;
+  }
   if (!kinds[0]) {
     vault.bmMissing.add(vkey(b.path));
     vaultRenderBookmarks();

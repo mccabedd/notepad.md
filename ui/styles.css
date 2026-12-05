@@ -3092,6 +3092,25 @@ body.nav-resizing * {
   font-size: 11.5px;
 }
 .vault-status.error { color: var(--danger); }
+.vault-status.incomplete { color: var(--warning, #b7791f); }
+.vault-search-go {
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.vault-search-go:hover { background: var(--hover); }
+.vault-search-go.hidden { display: none; }
+.vault-results:focus { outline: none; }
+.vault-results .selected { background: var(--border); }
+.vault-results:focus .selected { box-shadow: inset 0 0 0 1px var(--accent); }
+.vault-link-badge { flex: 0 0 auto; margin-left: 4px; color: var(--fg-muted); font-size: 10px; }
+.vault-row.link .vault-name,
+.vault-hit.link .vault-name { font-style: italic; color: var(--fg-muted); }
 .vault-status.hidden { display: none; }
 
 .vault-body,

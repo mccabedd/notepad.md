@@ -2,3 +2,4 @@
 !samples/logs/*.log
 /src-tauri/target/
 /src-tauri/gen/
+!tests/fixtures/samples/*.log

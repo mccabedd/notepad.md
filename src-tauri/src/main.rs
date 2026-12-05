@@ -513,6 +513,8 @@ fn main() {
             vault::cmd_vault_reveal,
             vault::cmd_vault_search,
             vault::cmd_vault_search_cancel,
+            vault::cmd_vault_search_stats,
+            vault::cmd_vault_test_faults,
         ])
         .setup(|app| {
             build_main_window(app)?;

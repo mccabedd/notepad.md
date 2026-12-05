@@ -108,13 +108,14 @@
         <div class="vault-searchbar">
           <div class="vault-mode" role="radiogroup" aria-label="Search">
             <button id="vault-mode-names" type="button" role="radio" data-mode="names" title="Search file and folder names">Names</button>
-            <button id="vault-mode-contents" type="button" role="radio" data-mode="contents" title="Search inside the files">Contents</button>
+            <button id="vault-mode-contents" type="button" role="radio" data-mode="contents" title="Search inside text files (.md, .txt, .log, .json, .csv, code ... up to 20 MB each). Press Enter to search.">Contents</button>
           </div>
+          <button id="vault-search-go" class="vault-search-go hidden" type="button" title="Search inside the files (Enter)">Search</button>
           <div id="vault-scope" class="vault-scope hidden" title=""><span class="vault-scope-label">In:</span> <span id="vault-scope-name" class="vault-scope-name"></span><button id="vault-scope-clear" type="button" title="Search the whole Vault" aria-label="Search the whole Vault">&#10005;</button></div>
         </div>
         <div id="vault-status" class="vault-status hidden" role="status" aria-live="polite"></div>
         <div id="vault-body" class="vault-body" role="tree" aria-label="Vault folders and files" tabindex="0"></div>
-        <div id="vault-results" class="vault-results hidden" role="list" aria-label="Search results"></div>
+        <div id="vault-results" class="vault-results hidden" role="listbox" aria-label="Search results" tabindex="0"></div>
         <div id="vault-bookmarks" class="vault-bookmarks hidden">
           <button id="vault-bm-head" class="vault-bm-head" type="button" aria-expanded="true">&#9734; Bookmarks</button>
           <div id="vault-bm-list" class="vault-bm-list" role="list"></div>
@@ -396,7 +397,7 @@
       </div>
       <div class="about-body">
         <img src="app-icon.png" alt="" width="64" height="64" />
-        <div class="about-name">notepad.md <span id="about-version">v2.1.2</span></div>
+        <div class="about-name">notepad.md <span id="about-version">v2.1.3</span></div>
         <a href="https://github.com/mccabedd/notepad.md" id="about-link">https://github.com/mccabedd/notepad.md</a>
         <div>Created by David McCabe</div>
         <button id="about-update" class="primary">Check for Updates</button>

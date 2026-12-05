@@ -1,0 +1,8 @@
+2024-10-14 14:29:58,120 INFO  Service started
+2024-10-14 14:30:01,250 WARN  Disk space low on volume C:
+    free space: 512 MB
+2024-10-14 14:30:05,431 ERROR Move Operation failed
+2024-10-14 14:30:59,999 INFO  Retrying move
+2024-10-14 14:31:00,000 ERROR Disk write error
+2024-10-14 14:32:10,500 INFO  Move completed
+2024-10-14 14:33:00,000 DEBUG heartbeat
