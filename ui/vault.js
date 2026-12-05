@@ -1,0 +1,1852 @@
+/* Pack #1: the Vault — a folder of notes in the left panel, beside the Outline.
+ *
+ * The left panel (#nav) holds two views that share one width: Vault (this file) and Outline
+ * (extras.js). settings.navOpen / navView say what is shown; settings.outline stays in step so the
+ * existing Outline shortcut, menu tick and Settings box keep working (see applyOutlineVisibility).
+ *
+ * The filesystem is the only record of what is in the Vault: the tree below is a cache of the
+ * folders that have been opened, read on demand through the cmd_vault_* commands (vault.rs).
+ * Open documents stay in `docs` (renderer.js); renames, moves and deletes made here update them.
+ *
+ * Loaded before renderer.js: renderer globals are only used inside functions. */
+
+const VAULT_ROW_H = 22; // every tree row is this tall: the tree only builds the rows in view
+const VAULT_MAX_EXPANDED = 300; // remembered open folders
+const VAULT_SEARCH_DELAY = 250;
+const NAV_MIN_WIDTH = 180;
+const NAV_MIN_EDITOR = 300; // the editor area keeps at least this much of the window
+
+const vault = {
+  inited: false,
+  state: 'none', // none | loading | ok | unavailable
+  rootKey: '',
+  root: null, // the root node
+  loadGen: 0,
+  nodes: new Map(), // vkey -> { key, path, name, dir, depth, children: [keys] | null, loading, error, truncated, link }
+  expanded: new Map(), // vkey -> path, oldest first
+  rows: [], // the tree, flattened to what is shown
+  selKey: null,
+  edit: null, // { kind: 'rename' | 'note' | 'folder', key | parentKey, input, busy }
+  rendering: false,
+  bmMissing: new Set(),
+  bmCollapsed: false,
+  scope: null, // { path, name } for "Search in folder"
+  search: { gen: 0, active: false, running: false, query: '', mode: 'names', hits: [], done: null, error: '' },
+  drag: null,
+  extTarget: null,
+};
+
+/* ---------- paths ---------- */
+
+/** Backslashes, no trailing separator (a drive root keeps its "C:\"). */
+function vNorm(p) {
+  let s = String(p || '').replace(/\//g, '\\');
+  while (s.length > 3 && s.endsWith('\\') && !/^\\\\[^\\]+\\[^\\]+\\$/.test(s)) s = s.slice(0, -1);
+  if (/^[A-Za-z]:$/.test(s)) s += '\\';
+  return s;
+}
+/** Comparison key: Windows paths ignore case. */
+function vkey(p) {
+  return vNorm(p).toLowerCase();
+}
+function vJoin(dir, name) {
+  const d = vNorm(dir);
+  return d.endsWith('\\') ? d + name : d + '\\' + name;
+}
+function vParent(p) {
+  const n = vNorm(p);
+  const i = n.lastIndexOf('\\');
+  if (i < 0) return '';
+  if (i === 2 && n[1] === ':') return i + 1 === n.length ? '' : n.slice(0, 3);
+  return n.slice(0, i);
+}
+/** p is dir itself or somewhere inside it. */
+function isUnder(p, dir) {
+  if (!p || !dir) return false;
+  const kp = vkey(p);
+  const kd = vkey(dir);
+  return kp === kd || kp.startsWith(kd.endsWith('\\') ? kd : kd + '\\');
+}
+function relToRoot(p) {
+  const root = settings.vaultRoot;
+  if (!root || !isUnder(p, root)) return vNorm(p);
+  return vNorm(p).slice(vNorm(root).length).replace(/^\\/, '');
+}
+/** Where p is after `from` became `to`, or null when p is not affected. */
+function retargetPath(p, from, to) {
+  if (!p || !isUnder(p, from)) return null;
+  return vNorm(to) + vNorm(p).slice(vNorm(from).length);
+}
+
+/* ---------- the panel: show / hide, Vault or Outline, width ---------- */
+
+function applyNavLayout() {
+  const nav = document.getElementById('nav');
+  if (!nav) return;
+  const open = !!settings.navOpen;
+  const view = settings.navView === 'outline' ? 'outline' : 'vault';
+  nav.classList.toggle('hidden', !open);
+  document.getElementById('vault').classList.toggle('hidden', view !== 'vault');
+  document.getElementById('outline').classList.toggle('hidden', !(open && view === 'outline'));
+  for (const b of nav.querySelectorAll('.nav-tab')) {
+    const on = b.dataset.view === view;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+  }
+  document.getElementById('vault-refresh').classList.toggle('hidden', view !== 'vault');
+  const t = document.getElementById('nav-toggle');
+  if (t) {
+    t.classList.toggle('open', open);
+    t.setAttribute('aria-expanded', open ? 'true' : 'false');
+    t.title = open ? 'Hide the side panel (Vault and Outline)' : 'Show the side panel (Vault and Outline)';
+  }
+  if (open) applyNavWidth();
+  if (open && view === 'vault' && vault.inited) vaultEnsureLoaded();
+  if (typeof updateTabScrollButtons === 'function') updateTabScrollButtons();
+}
+
+function navMaxWidth() {
+  const side = document.getElementById('sidebar');
+  const sideW = side && !side.classList.contains('hidden') ? side.offsetWidth : 0;
+  return window.innerWidth - NAV_MIN_EDITOR - sideW;
+}
+
+/** The width shown: the preferred one, narrowed only while the window is too small for it. */
+function navRenderedWidth(pref) {
+  return Math.round(Math.max(NAV_MIN_WIDTH, Math.min(pref, navMaxWidth())));
+}
+
+function applyNavWidth() {
+  const nav = document.getElementById('nav');
+  if (nav) nav.style.width = navRenderedWidth(settings.navWidth) + 'px';
+}
+
+/** Opens / closes the panel and picks its view, keeping settings.outline in step. */
+function setNav(open, view) {
+  if (view) settings.navView = view;
+  settings.navOpen = !!open;
+  settings.outline = settings.navOpen && settings.navView === 'outline';
+  applySettings();
+  scheduleSessionSave();
+  if (typeof settingsEl !== 'undefined' && !settingsEl.classList.contains('hidden')) syncSettingsForm();
+}
+
+function toggleNav() {
+  setNav(!settings.navOpen);
+  if (settings.navOpen && settings.navView === 'vault' && vault.state === 'ok') document.getElementById('vault-body').focus({ preventScroll: true });
+}
+
+function wireNavSplitter() {
+  const nav = document.getElementById('nav');
+  const bar = document.getElementById('nav-splitter');
+  bar.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = nav.getBoundingClientRect().width;
+    let w = startW;
+    bar.classList.add('dragging');
+    document.body.classList.add('nav-resizing');
+    const move = (ev) => {
+      w = Math.round(Math.max(NAV_MIN_WIDTH, Math.min(startW + ev.clientX - startX, navMaxWidth())));
+      nav.style.width = w + 'px'; // the tree is not rebuilt while dragging
+    };
+    const up = () => {
+      window.removeEventListener('mousemove', move, true);
+      window.removeEventListener('mouseup', up, true);
+      bar.classList.remove('dragging');
+      document.body.classList.remove('nav-resizing');
+      if (w !== Math.round(startW)) {
+        settings.navWidth = w; // saved once, when the drag ends
+        scheduleSessionSave();
+      }
+      vaultRenderWindow();
+    };
+    window.addEventListener('mousemove', move, true);
+    window.addEventListener('mouseup', up, true);
+  });
+  bar.addEventListener('dblclick', () => {
+    settings.navWidth = 240;
+    applyNavWidth();
+    scheduleSessionSave();
+  });
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    if (!settings.navOpen) return;
+    applyNavWidth(); // narrowed for now; the preferred width is not changed
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(vaultRenderWindow, 50);
+  });
+}
+
+/* ---------- the tree ---------- */
+
+function vNode(path, name, dir, depth) {
+  const p = vNorm(path);
+  return { key: vkey(p), path: p, name, dir: !!dir, depth, children: null, loading: false, error: '', truncated: false, link: false };
+}
+
+function vaultEnsureLoaded() {
+  if (!settings.vaultRoot) {
+    if (vault.state !== 'none') {
+      vault.state = 'none';
+      vault.root = null;
+      vault.rootKey = '';
+      vault.nodes = new Map();
+    }
+    renderVault();
+    return;
+  }
+  if (vault.rootKey !== vkey(settings.vaultRoot) || vault.state === 'none') vaultLoadRoot();
+}
+
+async function vaultLoadRoot() {
+  const root = vNorm(settings.vaultRoot);
+  const gen = ++vault.loadGen;
+  vault.rootKey = vkey(root);
+  vault.state = 'loading';
+  renderVault();
+  let kind = null;
+  try {
+    [kind] = await invoke('cmd_vault_kinds', { paths: [root] });
+  } catch (e) {
+    kind = null;
+  }
+  if (gen !== vault.loadGen) return;
+  if (kind !== 'dir') {
+    // Kept as it is: the drive may come back (a network share, a USB stick).
+    vault.state = 'unavailable';
+    vault.root = null;
+    renderVault();
+    return;
+  }
+  vault.nodes = new Map();
+  const rn = vNode(root, basename(root.replace(/\\$/, '')) || root, true, -1);
+  vault.nodes.set(rn.key, rn);
+  vault.root = rn;
+  vault.state = 'ok';
+  await vaultLoadChildren(rn);
+  if (gen !== vault.loadGen) return;
+  renderVault();
+  await vaultRestoreExpanded(rn, gen);
+  if (gen !== vault.loadGen) return;
+  if (vault.selKey && !vault.nodes.has(vault.selKey)) vault.selKey = null;
+  renderVault();
+  vaultCheckBookmarks();
+}
+
+/** Reads one folder. Nodes that have gone are forgotten; the ones still there keep their state. */
+async function vaultLoadChildren(node) {
+  node.loading = true;
+  let res;
+  try {
+    res = await invoke('cmd_vault_list', { path: node.path });
+  } catch (e) {
+    node.loading = false;
+    node.error = String(e);
+    if (node.children) for (const k of node.children) vaultForget(k);
+    node.children = [];
+    node.truncated = false;
+    return false;
+  }
+  node.loading = false;
+  node.error = '';
+  const old = node.children;
+  node.children = res.entries.map((en) => {
+    const k = vkey(en.path);
+    let n = vault.nodes.get(k);
+    if (!n || n.dir !== !!en.dir) {
+      if (n) vaultForget(k);
+      n = vNode(en.path, en.name, en.dir, node.depth + 1);
+      vault.nodes.set(k, n);
+    } else {
+      n.name = en.name;
+      n.path = vNorm(en.path);
+      n.depth = node.depth + 1;
+    }
+    n.link = !!en.link;
+    return k;
+  });
+  if (old) {
+    const now = new Set(node.children);
+    for (const k of old) if (!now.has(k)) vaultForget(k);
+  }
+  node.truncated = !!res.truncated;
+  return true;
+}
+
+function vaultForget(key) {
+  const n = vault.nodes.get(key);
+  if (!n) return;
+  vault.nodes.delete(key);
+  if (n.children) for (const k of n.children) vaultForget(k);
+}
+
+/** Opens again the folders that were open (they are read only when their parent is shown open). */
+async function vaultRestoreExpanded(node, gen) {
+  if (!node.children) return;
+  const open = node.children.map((k) => vault.nodes.get(k)).filter((c) => c && c.dir && vault.expanded.has(c.key));
+  await Promise.all(
+    open.map(async (c) => {
+      if (c.children === null) await vaultLoadChildren(c);
+      if (gen !== vault.loadGen) return;
+      await vaultRestoreExpanded(c, gen);
+    })
+  );
+}
+
+/** Reads the open folders again, keeping the open folders and the selection that still exist. */
+async function vaultRefresh() {
+  if (!settings.vaultRoot) return;
+  if (vault.state !== 'ok' || vault.rootKey !== vkey(settings.vaultRoot)) return vaultLoadRoot();
+  const gen = vault.loadGen;
+  let kind = null;
+  try {
+    [kind] = await invoke('cmd_vault_kinds', { paths: [vault.root.path] });
+  } catch (e) {
+    kind = null;
+  }
+  if (gen !== vault.loadGen) return;
+  if (kind !== 'dir') return vaultLoadRoot();
+  const walk = async (n) => {
+    if (!(await vaultLoadChildren(n)) || gen !== vault.loadGen) return;
+    await Promise.all(
+      n.children
+        .map((k) => vault.nodes.get(k))
+        .filter((c) => c && c.dir && vault.expanded.has(c.key))
+        .map((c) => walk(c))
+    );
+  };
+  await walk(vault.root);
+  if (gen !== vault.loadGen) return;
+  // A remembered open folder whose parent was read and no longer lists it has gone.
+  let pruned = false;
+  for (const k of [...vault.expanded.keys()]) {
+    const parent = vault.nodes.get(vkey(vParent(k)));
+    if (parent && parent.children && !parent.children.includes(k)) {
+      vault.expanded.delete(k);
+      pruned = true;
+    }
+  }
+  if (pruned) vaultSaveExpanded();
+  if (vault.selKey && !vault.nodes.has(vault.selKey)) vault.selKey = null;
+  renderVault();
+  vaultCheckBookmarks();
+}
+
+/** Reads one folder again (after a change made here), if it has been read before. */
+async function vaultReloadDir(dirPath) {
+  if (vault.state !== 'ok') return;
+  const n = vault.nodes.get(vkey(dirPath));
+  if (!n || n.children === null) return;
+  await vaultLoadChildren(n);
+  await vaultRestoreExpanded(n, vault.loadGen);
+  renderVault();
+}
+
+function vaultSaveExpanded() {
+  while (vault.expanded.size > VAULT_MAX_EXPANDED) vault.expanded.delete(vault.expanded.keys().next().value);
+  settings.vaultExpanded = [...vault.expanded.values()];
+  scheduleSessionSave();
+}
+
+async function vaultSetExpanded(node, open) {
+  if (!node || !node.dir) return;
+  if (open) {
+    vault.expanded.delete(node.key);
+    vault.expanded.set(node.key, node.path);
+    vaultSaveExpanded();
+    if (node.children === null) {
+      node.loading = true;
+      renderVault();
+      await vaultLoadChildren(node);
+      await vaultRestoreExpanded(node, vault.loadGen);
+    }
+  } else {
+    vault.expanded.delete(node.key);
+    vaultSaveExpanded();
+  }
+  renderVault();
+}
+
+function vaultFlatten() {
+  const rows = [];
+  const walk = (n) => {
+    if (vault.edit && vault.edit.kind !== 'rename' && vault.edit.parentKey === n.key) rows.push({ kind: 'new', depth: n.depth + 1 });
+    if (n.loading && !n.children) rows.push({ kind: 'note', depth: n.depth + 1, text: 'Loading...' });
+    if (n.error) rows.push({ kind: 'note', error: true, depth: n.depth + 1, text: n.error });
+    if (!n.children) return;
+    for (const k of n.children) {
+      const c = vault.nodes.get(k);
+      if (!c) continue;
+      rows.push({ kind: 'node', key: k, depth: c.depth });
+      if (c.dir && vault.expanded.has(k)) walk(c);
+    }
+    if (n.truncated) rows.push({ kind: 'note', depth: n.depth + 1, text: 'Only the first 20,000 items are listed.' });
+    if (n === vault.root && !n.children.length && !n.error && !(vault.edit && vault.edit.parentKey === n.key))
+      rows.push({ kind: 'note', depth: 0, text: 'This folder is empty.' });
+  };
+  if (vault.root) walk(vault.root);
+  vault.rows = rows;
+}
+
+const VAULT_ICON_DIR =
+  '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M1.5 4.2c0-.7.5-1.2 1.2-1.2h3.4l1.4 1.5h5.8c.7 0 1.2.5 1.2 1.2v6.6c0 .7-.5 1.2-1.2 1.2H2.7c-.7 0-1.2-.5-1.2-1.2z" fill="currentColor" opacity=".85"/></svg>';
+const VAULT_ICON_FILE =
+  '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 1.5h6l3 3v10h-9z" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/><path d="M9.5 1.5v3h3M5.5 8h5M5.5 10.5h5" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>';
+
+function vaultActiveKey() {
+  const d = typeof getActive === 'function' ? getActive() : null;
+  return d && d.path ? vkey(d.path) : '';
+}
+
+/** One row of the tree (or of the Bookmarks list). */
+function vaultRowEl(node, depth, opts = {}) {
+  const row = document.createElement('div');
+  row.className = 'vault-row' + (node.dir ? ' dir' : '');
+  row.dataset.key = node.key;
+  row.setAttribute('role', 'treeitem');
+  row.style.paddingLeft = 4 + depth * 14 + 'px';
+  const chev = document.createElement('span');
+  chev.className = 'vault-chev';
+  if (node.dir && !opts.flat) {
+    const open = vault.expanded.has(node.key);
+    chev.textContent = open ? '▾' : '▸';
+    row.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+  const ico = document.createElement('span');
+  ico.className = 'vault-ico';
+  ico.innerHTML = node.dir ? VAULT_ICON_DIR : VAULT_ICON_FILE;
+  row.append(chev, ico);
+  if (vault.edit && vault.edit.kind === 'rename' && vault.edit.key === node.key && !opts.flat) {
+    row.append(vault.edit.input);
+  } else {
+    const name = document.createElement('span');
+    name.className = 'vault-name';
+    name.textContent = node.name;
+    row.append(name);
+  }
+  row.title = node.path;
+  return row;
+}
+
+function renderVault() {
+  if (!vault.inited) return;
+  const body = document.getElementById('vault-body');
+  const q = document.getElementById('vault-query');
+  q.disabled = vault.state !== 'ok';
+  document.getElementById('nav-tab-vault').title = settings.vaultRoot ? 'Vault: ' + settings.vaultRoot : 'Vault: choose a folder of notes';
+  if (vault.state !== 'ok') {
+    vaultRenderState(body);
+    vaultRenderBookmarks();
+    return;
+  }
+  vaultFlatten();
+  if (!body._spacer) {
+    body.replaceChildren();
+    const spacer = document.createElement('div');
+    spacer.className = 'vault-spacer';
+    spacer.style.position = 'relative';
+    const inner = document.createElement('div');
+    inner.className = 'vault-rows';
+    spacer.append(inner);
+    body.append(spacer);
+    body._spacer = spacer;
+    body._inner = inner;
+  }
+  body._spacer.style.height = vault.rows.length * VAULT_ROW_H + 'px';
+  vaultRenderWindow();
+  vaultRenderBookmarks();
+}
+
+/** Builds only the rows in view (plus a margin), so a folder of thousands of files stays quick. */
+function vaultRenderWindow() {
+  const body = document.getElementById('vault-body');
+  if (!body || !body._inner || vault.state !== 'ok') return;
+  const h = body.clientHeight || 600;
+  const first = Math.max(0, Math.floor(body.scrollTop / VAULT_ROW_H) - 10);
+  const last = Math.min(vault.rows.length, Math.ceil((body.scrollTop + h) / VAULT_ROW_H) + 10);
+  const active = vaultActiveKey();
+  const frag = document.createDocumentFragment();
+  for (let i = first; i < last; i++) {
+    const r = vault.rows[i];
+    let el;
+    if (r.kind === 'node') {
+      const n = vault.nodes.get(r.key);
+      el = vaultRowEl(n, r.depth);
+      if (n.key === vault.selKey) {
+        el.classList.add('selected');
+        el.setAttribute('aria-selected', 'true');
+      }
+      if (!n.dir && n.key === active) el.classList.add('active-file');
+      if (vault.drag && vault.drag.active && vault.drag.key === n.key) el.classList.add('dragging');
+      if (vault.drag && vault.drag.targetKey === n.key) el.classList.add(vault.drag.valid ? 'drop-target' : 'drop-invalid');
+      if (vault.extTarget === n.key) el.classList.add('drop-target');
+    } else if (r.kind === 'new') {
+      el = document.createElement('div');
+      el.className = 'vault-row' + (vault.edit.kind === 'folder' ? ' dir' : '');
+      el.style.paddingLeft = 4 + r.depth * 14 + 'px';
+      const chev = document.createElement('span');
+      chev.className = 'vault-chev';
+      const ico = document.createElement('span');
+      ico.className = 'vault-ico';
+      ico.innerHTML = vault.edit.kind === 'folder' ? VAULT_ICON_DIR : VAULT_ICON_FILE;
+      el.append(chev, ico, vault.edit.input);
+    } else {
+      el = document.createElement('div');
+      el.className = 'vault-row vault-note' + (r.error ? ' error' : '');
+      el.style.paddingLeft = 24 + r.depth * 14 + 'px';
+      el.textContent = r.text;
+      el.title = r.text;
+    }
+    el.style.height = VAULT_ROW_H + 'px';
+    frag.append(el);
+  }
+  const editFocused = vault.edit && document.activeElement === vault.edit.input;
+  vault.rendering = true;
+  try {
+    body._inner.style.transform = 'translateY(' + first * VAULT_ROW_H + 'px)';
+    body._inner.replaceChildren(frag);
+  } finally {
+    vault.rendering = false;
+  }
+  if (editFocused && vault.edit && vault.edit.input.isConnected) vault.edit.input.focus({ preventScroll: true });
+}
+
+/** No folder chosen, the folder can't be reached, or it is being read. */
+function vaultRenderState(body) {
+  body._spacer = null;
+  body._inner = null;
+  const box = document.createElement('div');
+  box.className = 'vault-empty';
+  const p = (text, cls) => {
+    const el = document.createElement('p');
+    if (cls) el.className = cls;
+    el.textContent = text;
+    box.append(el);
+    return el;
+  };
+  const btn = (label, fn, primary) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    if (primary) b.className = 'primary';
+    b.addEventListener('click', fn);
+    box.append(b);
+    return b;
+  };
+  if (vault.state === 'loading') {
+    p('Reading the folder...');
+  } else if (vault.state === 'unavailable') {
+    p('Vault folder unavailable', 'vault-empty-title');
+    p('This folder can\u2019t be reached right now:');
+    p(settings.vaultRoot, 'vault-empty-path');
+    btn('Retry', () => vaultLoadRoot(), true).id = 'vault-retry';
+    btn('Change Folder...', () => vaultChooseRoot()).id = 'vault-change';
+    btn('Disable Vault', () => vaultDisable()).id = 'vault-disable';
+  } else {
+    p('Vault', 'vault-empty-title');
+    p('No folder selected.');
+    p('Pick a folder of notes to browse, search and organise it here. Nothing in it changes until you do something.');
+    btn('Choose Vault Folder', () => vaultChooseRoot(), true).id = 'vault-choose';
+  }
+  body.replaceChildren(box);
+  if (vault.search.active) vaultClearSearch();
+}
+
+async function vaultChooseRoot() {
+  let picked;
+  try {
+    picked = await dialogApi.open({ directory: true, multiple: false, title: 'Choose Vault Folder', defaultPath: settings.vaultRoot || undefined });
+  } catch (e) {
+    picked = null;
+  }
+  if (!picked) return;
+  vaultSetRoot(Array.isArray(picked) ? picked[0] : picked);
+}
+
+function vaultSetRoot(path) {
+  const p = vNorm(path);
+  if (vkey(p) !== vkey(settings.vaultRoot || '')) {
+    vault.expanded = new Map();
+    settings.vaultExpanded = [];
+    vault.selKey = null;
+    vault.scope = null;
+    vaultUpdateScope();
+  }
+  settings.vaultRoot = p;
+  scheduleSessionSave();
+  vault.state = 'none';
+  if (vault.search.active) vaultClearSearch();
+  vaultLoadRoot();
+}
+
+function vaultDisable() {
+  settings.vaultRoot = '';
+  vault.loadGen++;
+  vault.state = 'none';
+  vault.root = null;
+  vault.rootKey = '';
+  vault.nodes = new Map();
+  scheduleSessionSave();
+  renderVault();
+}
+
+/* ---------- selection and keyboard ---------- */
+
+function vaultSelect(key, { scroll = true } = {}) {
+  vault.selKey = key;
+  if (scroll) vaultScrollToKey(key);
+  vaultRenderWindow();
+}
+
+function vaultScrollToKey(key) {
+  const body = document.getElementById('vault-body');
+  const i = vault.rows.findIndex((r) => r.kind === 'node' && r.key === key);
+  if (i < 0 || !body) return;
+  const top = i * VAULT_ROW_H;
+  if (top < body.scrollTop) body.scrollTop = top;
+  else if (top + VAULT_ROW_H > body.scrollTop + body.clientHeight) body.scrollTop = top + VAULT_ROW_H - body.clientHeight;
+}
+
+function vaultSelectedNode() {
+  return vault.selKey ? vault.nodes.get(vault.selKey) : null;
+}
+
+function vaultParentNode(n) {
+  return vault.nodes.get(vkey(vParent(n.path))) || vault.root;
+}
+
+function vaultKeydown(e) {
+  if (vault.state !== 'ok' || e.target !== e.currentTarget) return;
+  const nodeRows = vault.rows.filter((r) => r.kind === 'node');
+  const idx = nodeRows.findIndex((r) => r.key === vault.selKey);
+  const n = vaultSelectedNode();
+  const noMods = !e.ctrlKey && !e.altKey && !e.metaKey;
+  let handled = true;
+  if (e.key === 'ArrowDown' && noMods) {
+    const next = nodeRows[Math.min(nodeRows.length - 1, idx + 1)];
+    if (next) vaultSelect(next.key);
+  } else if (e.key === 'ArrowUp' && noMods) {
+    const prev = nodeRows[Math.max(0, idx < 0 ? 0 : idx - 1)];
+    if (prev) vaultSelect(prev.key);
+  } else if (e.key === 'Home' && noMods) {
+    if (nodeRows[0]) vaultSelect(nodeRows[0].key);
+  } else if (e.key === 'End' && noMods) {
+    if (nodeRows.length) vaultSelect(nodeRows[nodeRows.length - 1].key);
+  } else if (e.key === 'ArrowRight' && noMods && n) {
+    if (n.dir && !vault.expanded.has(n.key)) vaultSetExpanded(n, true);
+    else if (n.dir && n.children && n.children.length) vaultSelect(n.children[0]);
+  } else if (e.key === 'ArrowLeft' && noMods && n) {
+    if (n.dir && vault.expanded.has(n.key)) vaultSetExpanded(n, false);
+    else {
+      const p = vaultParentNode(n);
+      if (p && p !== vault.root) vaultSelect(p.key);
+    }
+  } else if (e.key === 'Enter' && noMods && n) {
+    if (n.dir) vaultSetExpanded(n, !vault.expanded.has(n.key));
+    else openPath(n.path);
+  } else if (e.key === 'F2' && noMods && n) {
+    vaultStartRename(n);
+  } else if (e.key === 'Delete' && noMods && !e.shiftKey && n) {
+    vaultDelete(n);
+  } else if ((e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) && !e.ctrlKey && !e.altKey) {
+    const row = n && document.querySelector('#vault-body .vault-row[data-key="' + CSS.escape(n.key) + '"]');
+    const r = (row || e.currentTarget).getBoundingClientRect();
+    if (n) vaultShowMenu(n, r.left + 24, r.bottom);
+    else vaultShowRootMenu(r.left + 24, r.top + 24);
+  } else handled = false;
+  if (handled) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}
+
+/* ---------- inline names: rename, new note, new folder ---------- */
+
+function vaultMakeInput(value, onCommit) {
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'vault-rename';
+  input.spellcheck = false;
+  input.value = value;
+  const stop = (e) => e.stopPropagation();
+  input.addEventListener('mousedown', stop);
+  input.addEventListener('click', stop);
+  input.addEventListener('dblclick', stop);
+  input.addEventListener('contextmenu', stop);
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation(); // F2, Delete, arrows ... belong to the text box here
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      onCommit(input.value);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      vaultEndEdit(true);
+    }
+  });
+  input.addEventListener('blur', () => {
+    if (vault.rendering) return;
+    // Clicking elsewhere commits the name. Decided a moment later: re-drawing the tree moves the box
+    // (a blur that is not the user's), and an error dialog takes the focus while it is shown.
+    setTimeout(() => {
+      if (!vault.edit || vault.edit.input !== input || vault.edit.busy || !input.isConnected) return;
+      if (document.activeElement === input || document.getElementById('save-ask').contains(document.activeElement)) return;
+      onCommit(input.value);
+    }, 0);
+  });
+  return input;
+}
+
+function vaultEndEdit(refocus) {
+  vault.edit = null;
+  renderVault();
+  if (refocus) document.getElementById('vault-body').focus({ preventScroll: true });
+}
+
+function vaultFocusEdit(selectStem) {
+  const input = vault.edit && vault.edit.input;
+  if (!input) return;
+  vaultRenderWindow();
+  input.focus();
+  const dot = input.value.lastIndexOf('.');
+  if (selectStem && dot > 0) input.setSelectionRange(0, dot);
+  else input.select();
+}
+
+function vaultStartRename(n) {
+  if (!n || n === vault.root) return;
+  if (vault.search.active) vaultClearSearch();
+  const input = vaultMakeInput(n.name, (v) => vaultCommitRename(n, v));
+  vault.edit = { kind: 'rename', key: n.key, input, busy: false };
+  vault.selKey = n.key;
+  renderVault();
+  vaultScrollToKey(n.key);
+  vaultFocusEdit(!n.dir);
+}
+
+async function vaultCommitRename(n, value) {
+  const edit = vault.edit;
+  const name = value.trim();
+  if (!edit || edit.busy) return;
+  if (!name || name === n.name) return vaultEndEdit(true);
+  edit.busy = true;
+  let newPath;
+  try {
+    newPath = await vaultMutate(async () => {
+      const p = await invoke('cmd_vault_rename', { path: n.path, name });
+      await vaultRetarget(n.path, p);
+      return p;
+    });
+  } catch (e) {
+    await appMessage(String(e), { title: 'Rename', kind: 'error' });
+    edit.busy = false;
+    if (vault.edit === edit) vaultFocusEdit(!n.dir);
+    return;
+  }
+  vault.edit = null;
+  await vaultReloadDir(vParent(newPath));
+  vaultSelect(vkey(newPath));
+  document.getElementById('vault-body').focus({ preventScroll: true });
+}
+
+async function vaultNewItem(dirNode, kind) {
+  if (!dirNode || !dirNode.dir || vault.state !== 'ok') return;
+  if (vault.search.active) vaultClearSearch();
+  if (dirNode !== vault.root && !vault.expanded.has(dirNode.key)) await vaultSetExpanded(dirNode, true);
+  const input = vaultMakeInput(kind === 'note' ? 'Untitled.md' : 'New folder', (v) => vaultCommitNew(dirNode, kind, v));
+  vault.edit = { kind, parentKey: dirNode.key, input, busy: false };
+  renderVault();
+  const i = vault.rows.findIndex((r) => r.kind === 'new');
+  const body = document.getElementById('vault-body');
+  if (i >= 0 && (i * VAULT_ROW_H < body.scrollTop || (i + 1) * VAULT_ROW_H > body.scrollTop + body.clientHeight)) body.scrollTop = Math.max(0, i * VAULT_ROW_H - 40);
+  vaultFocusEdit(kind === 'note');
+}
+
+async function vaultCommitNew(dirNode, kind, value) {
+  const edit = vault.edit;
+  const name = value.trim();
+  if (!edit || edit.busy) return;
+  if (!name) return vaultEndEdit(true);
+  edit.busy = true;
+  let path;
+  try {
+    path = await vaultMutate(() => invoke(kind === 'note' ? 'cmd_vault_create_note' : 'cmd_vault_create_folder', { dir: dirNode.path, name }));
+  } catch (e) {
+    await appMessage(String(e), { title: kind === 'note' ? 'New Note' : 'New Folder', kind: 'error' });
+    edit.busy = false;
+    if (vault.edit === edit) vaultFocusEdit(kind === 'note');
+    return;
+  }
+  vault.edit = null;
+  await vaultReloadDir(dirNode.path);
+  vaultSelect(vkey(path));
+  if (kind === 'note') await openPath(path);
+  else document.getElementById('vault-body').focus({ preventScroll: true });
+}
+
+/* ---------- changes on disk, and the open documents they touch ---------- */
+
+/** Runs a filesystem change while the "changed by another program" check is held off, so the
+ * check never sees a file half-way through a rename or move. */
+async function vaultMutate(fn) {
+  for (let i = 0; i < 30 && diskCheckBusy; i++) await new Promise((r) => setTimeout(r, 100));
+  const took = !diskCheckBusy;
+  if (took) diskCheckBusy = true;
+  try {
+    return await fn();
+  } finally {
+    if (took) diskCheckBusy = false;
+  }
+}
+
+/** After `from` was renamed or moved to `to`: tabs (with any unsaved edits), Recent Files, closed
+ * tabs, bookmarks, open folders, the selection and the search scope all follow it. */
+async function vaultRetarget(from, to) {
+  const touched = [];
+  const active = getActive();
+  let activeLangChanged = false;
+  for (const d of docs) {
+    const np = retargetPath(d.path, from, to);
+    if (np === null) continue;
+    d.path = np;
+    d.missing = false;
+    if (!d.langOverride) {
+      const lang = langForPath(np);
+      if (lang !== d.lang) {
+        d.lang = lang;
+        if (d === active) activeLangChanged = true;
+      }
+    }
+    touched.push(d);
+  }
+  let recentChanged = false;
+  recentFiles = recentFiles.map((p) => {
+    const np = retargetPath(p, from, to);
+    if (np !== null) recentChanged = true;
+    return np === null ? p : np;
+  });
+  if (recentChanged) pushRecentMenu();
+  for (const t of closedTabs) {
+    const np = t && retargetPath(t.path, from, to);
+    if (np) t.path = np;
+  }
+  let bmChanged = false;
+  for (const b of settings.vaultBookmarks) {
+    const np = retargetPath(b.path, from, to);
+    if (np !== null) {
+      b.path = np;
+      bmChanged = true;
+    }
+  }
+  const exp = new Map();
+  for (const [k, p] of vault.expanded) {
+    const np = retargetPath(p, from, to);
+    if (np === null) exp.set(k, p);
+    else exp.set(vkey(np), np);
+  }
+  vault.expanded = exp;
+  vaultSaveExpanded();
+  if (vault.selKey) {
+    const np = retargetPath(vault.selKey, from, to);
+    if (np !== null) vault.selKey = vkey(np);
+  }
+  if (vault.scope) {
+    const np = retargetPath(vault.scope.path, from, to);
+    if (np !== null) {
+      vault.scope = { path: np, name: basename(np) };
+      vaultUpdateScope();
+    }
+  }
+  vaultForget(vkey(from));
+  if (touched.length) {
+    // Same file, new name: keep the stored size/time so it isn't taken for an outside change.
+    try {
+      const st = await invoke('cmd_file_stat', { paths: touched.map((d) => d.path) });
+      touched.forEach((d, i) => {
+        if (st[i] && d.disk && st[i].size === d.disk.size) setDiskStat(d, st[i]);
+      });
+    } catch (e) {
+      /* the next check compares again */
+    }
+    if (activeLangChanged) {
+      saveDocView(active);
+      loadActiveDocIntoPanes();
+    }
+    renderTabs();
+    updateStatusBar();
+    updateDiskNotice();
+  }
+  if (bmChanged) vaultRenderBookmarks();
+  scheduleSessionSave();
+}
+
+async function vaultCopy(n) {
+  vaultStatus('Copying "' + n.name + '"...');
+  let res;
+  try {
+    res = await vaultMutate(() => invoke('cmd_vault_copy', { src: n.path, destDir: vParent(n.path) }));
+  } catch (e) {
+    vaultStatus('');
+    await appMessage(String(e), { title: 'Make a Copy', kind: 'error' });
+    return;
+  }
+  vaultStatus('');
+  await vaultReloadDir(vParent(res.path));
+  vaultSelect(vkey(res.path));
+  showToast('Copied as "' + basename(res.path) + '"');
+  await vaultReportOp(res, 'Make a Copy');
+}
+
+async function vaultReportOp(res, title) {
+  const notes = [];
+  if (res.skipped) notes.push(res.skipped + (res.skipped === 1 ? ' link was' : ' links were') + ' left out (links are not followed).');
+  if (res.warning) notes.push(res.warning);
+  if (notes.length) await appMessage(notes.join('\n\n'), { title, kind: 'warning' });
+}
+
+async function vaultMovePrompt(n) {
+  let dest;
+  try {
+    dest = await dialogApi.open({ directory: true, multiple: false, title: 'Move "' + n.name + '" to', defaultPath: settings.vaultRoot || vParent(n.path) });
+  } catch (e) {
+    dest = null;
+  }
+  if (!dest) return;
+  await vaultMove(n.path, Array.isArray(dest) ? dest[0] : dest, n.dir ? 'Move Folder' : 'Move File');
+}
+
+/** Moves a file or folder into destDir. Asks before giving it a new name when the name is taken. */
+async function vaultMove(src, destDir, title = 'Move') {
+  const name = basename(src);
+  let keepBoth = false;
+  for (;;) {
+    try {
+      const res = await vaultMutate(async () => {
+        const r = await invoke('cmd_vault_move', { src, destDir, keepBoth });
+        await vaultRetarget(src, r.path);
+        return r;
+      });
+      await vaultReloadDir(vParent(src));
+      await vaultReloadDir(destDir);
+      if (vault.nodes.has(vkey(res.path))) vaultSelect(vkey(res.path));
+      showToast('Moved "' + name + '" to "' + (basename(vNorm(destDir).replace(/\\$/, '')) || destDir) + '"');
+      await vaultReportOp(res, title);
+      return true;
+    } catch (e) {
+      const msg = String(e);
+      if (msg.startsWith('EXISTS:') && !keepBoth) {
+        const ans = await showAppDialog({
+          title,
+          kind: 'question',
+          text: '"' + msg.slice(7) + '" already exists in\n' + vNorm(destDir) + '\n\nNothing will be overwritten. Keep both? The one you are moving gets a new name ending in "copy".',
+          buttons: [
+            { answer: 'both', label: 'Keep both', key: 'k', primary: true },
+            { answer: 'cancel', label: 'Cancel' },
+          ],
+          escape: 'cancel',
+        });
+        if (ans !== 'both') return false;
+        keepBoth = true;
+        continue;
+      }
+      await appMessage(msg, { title, kind: 'error' });
+      return false;
+    }
+  }
+}
+
+async function vaultDelete(n) {
+  if (!n || n === vault.root) return;
+  const affected = docs.filter((d) => d.path && isUnder(d.path, n.path));
+  const dirty = affected.filter((d) => d.dirty);
+  let text = n.dir ? 'Delete this folder and everything in it?\n\n' + n.path : 'Delete this file?\n\n' + n.path;
+  text += '\n\nIt goes to the Recycle Bin, where you can restore it.';
+  if (dirty.length)
+    text +=
+      '\n\nThese open tabs have unsaved changes. They stay open with your text, marked as deleted, so you can still save them:\n' +
+      dirty.map((d) => '  ' + tabTitle(d)).join('\n');
+  const title = n.dir ? 'Delete Folder' : 'Delete File';
+  const ans = await showAppDialog({
+    title,
+    kind: 'warning',
+    text,
+    buttons: [
+      { answer: 'recycle', label: 'Move to Recycle Bin', key: 'm', primary: true },
+      { answer: 'cancel', label: 'Cancel' },
+    ],
+    escape: 'cancel',
+  });
+  if (ans !== 'recycle') return;
+  let how;
+  try {
+    how = await vaultMutate(() => invoke('cmd_vault_delete', { path: n.path, permanent: false }));
+  } catch (e) {
+    const msg = String(e);
+    if (msg === 'CANCELLED') return;
+    if (msg !== 'NO_RECYCLE') {
+      await appMessage(msg, { title, kind: 'error' });
+      return;
+    }
+    const again = await showAppDialog({
+      title,
+      kind: 'warning',
+      text:
+        'This drive has no Recycle Bin (a network or removable drive), so it can only be deleted permanently. It cannot be recovered.' +
+        (n.dir ? ' Everything in the folder is deleted too.' : '') +
+        '\n\n' +
+        n.path +
+        '\n\nDelete it permanently?',
+      buttons: [
+        { answer: 'cancel', label: 'Cancel', primary: true },
+        { answer: 'permanent', label: 'Delete permanently', key: 'd' },
+      ],
+      escape: 'cancel',
+    });
+    if (again !== 'permanent') return;
+    try {
+      how = await vaultMutate(() => invoke('cmd_vault_delete', { path: n.path, permanent: true }));
+    } catch (e2) {
+      if (String(e2) !== 'CANCELLED') await appMessage(String(e2), { title, kind: 'error' });
+      return;
+    }
+  }
+  // Tabs without unsaved changes close; the others keep their text as unsaved.
+  for (const d of affected) {
+    if (!docs.includes(d)) continue;
+    if (d.dirty) {
+      d.missing = true;
+      d.conflict = null;
+      d.savedContent = null;
+      markDirty(d);
+    } else removeDoc(d.id);
+  }
+  renderTabs();
+  updateDiskNotice();
+  for (const k of [...vault.expanded.keys()]) if (isUnder(k, n.path)) vault.expanded.delete(k);
+  vaultSaveExpanded();
+  if (vault.selKey && isUnder(vault.selKey, n.path)) vault.selKey = null;
+  if (vault.scope && isUnder(vault.scope.path, n.path)) vaultSetScope(null);
+  await vaultReloadDir(vParent(n.path));
+  vaultCheckBookmarks();
+  showToast(how === 'deleted' ? 'Deleted "' + n.name + '"' : 'Moved "' + n.name + '" to the Recycle Bin');
+}
+
+/** Appends one whole file to the end of another, in the editor; nothing is saved by itself. */
+async function vaultMerge(n) {
+  let other;
+  try {
+    other = await dialogApi.open({ multiple: false, title: 'Merge "' + n.name + '" with', defaultPath: vParent(n.path) });
+  } catch (e) {
+    other = null;
+  }
+  if (!other) return;
+  const b = vNorm(Array.isArray(other) ? other[0] : other);
+  const a = n.path;
+  if (samePath(a, b)) {
+    await appMessage('Pick a different file to merge with.', { title: 'Merge Files', kind: 'info' });
+    return;
+  }
+  const ans = await showAppDialog({
+    title: 'Merge Files',
+    kind: 'question',
+    text:
+      'A: ' + a + '\nB: ' + b +
+      '\n\nWhich file receives the combined text? The other one is added to its end, starting on a new line.' +
+      '\n\nThe result opens in a tab and is not saved until you save it. The file added is not changed.',
+    buttons: [
+      { answer: 'a', label: 'Add B to the end of A', primary: true },
+      { answer: 'b', label: 'Add A to the end of B' },
+      { answer: 'cancel', label: 'Cancel' },
+    ],
+    escape: 'cancel',
+  });
+  if (ans !== 'a' && ans !== 'b') return;
+  const [target, source] = ans === 'a' ? [a, b] : [b, a];
+  // The source as shown in its tab if it is open (that is what you see), else as on disk.
+  let srcText;
+  const open = docs.find((d) => d.path && samePath(d.path, source));
+  if (open) srcText = open.content;
+  else {
+    try {
+      const data = await invoke('cmd_read_file', { path: source });
+      srcText = normalizeEol(data.content).text;
+    } catch (e) {
+      await appMessage('Could not read "' + basename(source) + '":\n' + e, { title: 'Merge Files', kind: 'error' });
+      return;
+    }
+  }
+  const doc = await openPath(target);
+  if (!doc) return;
+  const end = doc.content.length;
+  const sep = end && !doc.content.endsWith('\n') ? '\n' : '';
+  applyEdit(doc, end, end, sep + srcText);
+  revealRange(doc, end + sep.length, end + sep.length, true);
+  await appMessage('"' + basename(source) + '" was added to the end of "' + basename(target) + '". Review it, then save (Ctrl+S): nothing has been saved yet.', {
+    title: 'Merge Files',
+    kind: 'info',
+  });
+}
+
+async function vaultReveal(path) {
+  try {
+    await invoke('cmd_vault_reveal', { path });
+  } catch (e) {
+    await appMessage(String(e), { title: 'Show in System Explorer', kind: 'error' });
+  }
+}
+
+function vaultCopyText(text, what) {
+  clipboard.writeText(text).then(
+    () => showToast(what + ' copied'),
+    () => showToast('Could not copy')
+  );
+}
+
+function vaultCopyPathMenu(path) {
+  const inVault = !!settings.vaultRoot && isUnder(path, settings.vaultRoot);
+  return [
+    { label: 'Copy absolute path', action: () => vaultCopyText(vNorm(path), 'Path') },
+    { label: 'Copy path relative to Vault', disabled: !inVault, action: () => vaultCopyText(relToRoot(path), 'Relative path') },
+    { label: 'Copy filename', action: () => vaultCopyText(basename(vNorm(path).replace(/\\$/, '')), 'Name') },
+  ];
+}
+
+/* ---------- context menus ---------- */
+
+function vaultShowMenu(n, x, y) {
+  if (n === vault.root) return vaultShowRootMenu(x, y);
+  const marked = vaultIsBookmarked(n.path);
+  const bm = { label: marked ? 'Remove bookmark' : 'Bookmark...', icon: marked ? '★' : '☆', action: () => vaultToggleBookmark(n.path, n.dir) };
+  const items = n.dir
+    ? [
+        { label: 'New note', icon: '+', action: () => vaultNewItem(n, 'note') },
+        { label: 'New folder', action: () => vaultNewItem(n, 'folder') },
+        'sep',
+        { label: 'Make a copy', action: () => vaultCopy(n) },
+        { label: 'Move folder to...', action: () => vaultMovePrompt(n) },
+        { label: 'Search in folder', icon: '⌕', action: () => vaultSearchIn(n) },
+        bm,
+        { label: 'Copy path', submenu: vaultCopyPathMenu(n.path) },
+        'sep',
+        { label: 'Show in system explorer', action: () => vaultReveal(n.path) },
+        'sep',
+        { label: 'Rename...', gesture: 'F2', action: () => vaultStartRename(n) },
+        { label: 'Delete', icon: '✕', gesture: 'Del', action: () => vaultDelete(n) },
+      ]
+    : [
+        { label: 'Open in new tab', action: () => openPath(n.path) },
+        { label: 'Open to the right', action: () => vaultOpenRight(n.path) },
+        'sep',
+        { label: 'Make a copy', action: () => vaultCopy(n) },
+        { label: 'Move file to...', action: () => vaultMovePrompt(n) },
+        bm,
+        { label: 'Merge entire file with...', action: () => vaultMerge(n) },
+        { label: 'Copy path', submenu: vaultCopyPathMenu(n.path) },
+        'sep',
+        { label: 'Show in system explorer', action: () => vaultReveal(n.path) },
+        'sep',
+        { label: 'Rename', gesture: 'F2', action: () => vaultStartRename(n) },
+        { label: 'Delete', icon: '✕', gesture: 'Del', action: () => vaultDelete(n) },
+      ];
+  showContextMenu(x, y, items);
+}
+
+/** The menu for the empty part of the tree: the Vault folder itself. */
+function vaultShowRootMenu(x, y) {
+  const r = vault.root;
+  const items = [];
+  if (r) {
+    items.push(
+      { label: 'New note', icon: '+', action: () => vaultNewItem(r, 'note') },
+      { label: 'New folder', action: () => vaultNewItem(r, 'folder') },
+      'sep',
+      { label: 'Show in system explorer', action: () => vaultReveal(r.path) },
+      { label: 'Copy path', submenu: vaultCopyPathMenu(r.path) },
+      { label: 'Refresh', icon: '⟳', action: () => vaultRefresh() },
+      'sep'
+    );
+  }
+  items.push({ label: settings.vaultRoot ? 'Change Vault Folder...' : 'Choose Vault Folder...', action: () => vaultChooseRoot() });
+  if (settings.vaultRoot) items.push({ label: 'Close Vault', action: () => vaultDisable() });
+  showContextMenu(x, y, items);
+}
+
+/** Opens a file and puts its tab just after the active one (pinned tabs stay first). */
+async function vaultOpenRight(path) {
+  const before = getActive();
+  const doc = await openPath(path);
+  if (!doc || !before || doc === before || !docs.includes(before)) return;
+  const rest = docs.filter((d) => d !== doc);
+  const pinned = rest.filter((d) => d.pinned).length;
+  let at = rest.indexOf(before) + 1;
+  at = doc.pinned ? Math.min(at, pinned) : Math.max(at, pinned);
+  rest.splice(at, 0, doc);
+  docs.splice(0, docs.length, ...rest);
+  renderTabs();
+  scheduleSessionSave();
+}
+
+/* ---------- mouse in the tree ---------- */
+
+function vaultRowFromEvent(e) {
+  const row = e.target.closest && e.target.closest('#vault-body .vault-row[data-key]');
+  return row ? vault.nodes.get(row.dataset.key) : null;
+}
+
+function wireVaultTree() {
+  const body = document.getElementById('vault-body');
+  body.addEventListener('scroll', () => vaultRenderWindow(), { passive: true });
+  body.addEventListener('keydown', vaultKeydown);
+  body.addEventListener('click', (e) => {
+    const n = vaultRowFromEvent(e);
+    if (!n) return;
+    vault.selKey = n.key;
+    if (n.dir) {
+      if (e.target.closest('.vault-chev')) vaultSetExpanded(n, !vault.expanded.has(n.key));
+      else vaultRenderWindow();
+    } else {
+      vaultRenderWindow();
+      openPath(n.path);
+    }
+  });
+  body.addEventListener('dblclick', (e) => {
+    const n = vaultRowFromEvent(e);
+    if (n && n.dir && !e.target.closest('.vault-chev')) vaultSetExpanded(n, !vault.expanded.has(n.key));
+  });
+  body.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (vault.state !== 'ok') return;
+    const n = vaultRowFromEvent(e);
+    if (n) {
+      vault.selKey = n.key;
+      vaultRenderWindow();
+      vaultShowMenu(n, e.clientX, e.clientY);
+    } else vaultShowRootMenu(e.clientX, e.clientY);
+  });
+  body.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || e.target.closest('input')) return;
+    const n = vaultRowFromEvent(e);
+    if (n) vault.drag = { key: n.key, x: e.clientX, y: e.clientY, active: false, targetKey: null, valid: false, open: false };
+  });
+  window.addEventListener('mousemove', vaultDragMove, true);
+  window.addEventListener('mouseup', vaultDragEnd, true);
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && vault.drag && vault.drag.active) {
+      e.preventDefault();
+      e.stopPropagation();
+      vaultDragCleanup();
+    }
+  }, true);
+}
+
+/* ---------- dragging inside the window (a small pointer controller, not HTML5 drag) ---------- */
+
+/** What is under the pointer: a folder to move into, the editor / tab strip to open in, or nothing. */
+function vaultDragTarget(x, y) {
+  const d = vault.drag;
+  const src = vault.nodes.get(d.key);
+  const el = document.elementFromPoint(x, y);
+  if (!el || !src) return { kind: 'none' };
+  const row = el.closest('#vault-body .vault-row[data-key]');
+  const inBody = el.closest('#vault-body');
+  if (row || inBody) {
+    let dest = row ? vault.nodes.get(row.dataset.key) : vault.root;
+    if (dest && !dest.dir) dest = vaultParentNode(dest);
+    if (!dest) return { kind: 'none' };
+    const valid = !isUnder(dest.path, src.path) && vkey(vParent(src.path)) !== dest.key;
+    return { kind: 'folder', dest, valid };
+  }
+  if (!src.dir && (el.closest('#workspace') || el.closest('#tabbar'))) return { kind: 'open', el: el.closest('#workspace') || el.closest('#tabbar') };
+  return { kind: 'none' };
+}
+
+function vaultDragMove(e) {
+  const d = vault.drag;
+  if (!d) return;
+  if (!d.active) {
+    if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) < 6) return;
+    const src = vault.nodes.get(d.key);
+    if (!src) {
+      vault.drag = null;
+      return;
+    }
+    d.active = true;
+    hideContextMenu();
+    document.body.classList.add('vault-dragging');
+    const ghost = document.createElement('div');
+    ghost.className = 'vault-drag-ghost';
+    ghost.textContent = (src.dir ? '\u{1F4C1} ' : '') + src.name;
+    document.body.append(ghost);
+    d.ghost = ghost;
+  }
+  e.preventDefault();
+  d.ghost.style.left = e.clientX + 12 + 'px';
+  d.ghost.style.top = e.clientY + 8 + 'px';
+  const t = vaultDragTarget(e.clientX, e.clientY);
+  d.target = t;
+  const tk = t.kind === 'folder' && t.dest !== vault.root ? t.dest.key : null;
+  if (tk !== d.targetKey || d.valid !== !!t.valid) {
+    d.targetKey = tk;
+    d.valid = !!t.valid;
+    vaultRenderWindow();
+  }
+  document.body.classList.toggle('vault-drop-no', t.kind === 'none' || (t.kind === 'folder' && !t.valid));
+  document.getElementById('workspace').classList.toggle('vault-drop-open', t.kind === 'open' && t.el.id === 'workspace');
+  document.getElementById('tabbar').classList.toggle('vault-drop-open', t.kind === 'open' && t.el.id === 'tabbar');
+  const body = document.getElementById('vault-body');
+  const r = body.getBoundingClientRect();
+  if (t.kind === 'folder') {
+    if (e.clientY < r.top + 20) body.scrollTop -= 10;
+    else if (e.clientY > r.bottom - 20) body.scrollTop += 10;
+  }
+}
+
+function vaultDragCleanup() {
+  const d = vault.drag;
+  vault.drag = null;
+  if (!d || !d.active) return d;
+  if (d.ghost) d.ghost.remove();
+  document.body.classList.remove('vault-dragging', 'vault-drop-no');
+  document.getElementById('workspace').classList.remove('vault-drop-open');
+  document.getElementById('tabbar').classList.remove('vault-drop-open');
+  vaultRenderWindow();
+  return d;
+}
+
+function vaultDragEnd() {
+  const d = vaultDragCleanup();
+  if (!d || !d.active) return;
+  // The click that ends the drag must not count as a click on a row.
+  const eat = (ev) => ev.stopPropagation();
+  window.addEventListener('click', eat, true);
+  setTimeout(() => window.removeEventListener('click', eat, true), 0);
+  const src = vault.nodes.get(d.key);
+  const t = d.target;
+  if (!src || !t) return;
+  if (t.kind === 'open') openPath(src.path);
+  else if (t.kind === 'folder') {
+    if (t.valid) vaultMove(src.path, t.dest.path, src.dir ? 'Move Folder' : 'Move File');
+    else if (vkey(vParent(src.path)) === t.dest.key) showToast('"' + src.name + '" is already in that folder');
+    else showToast('A folder can\u2019t be moved into itself');
+  }
+}
+
+/* ---------- files dropped from Windows Explorer ---------- */
+
+/** The Vault folder under a native drop position (physical pixels), or null when not over the Vault. */
+function vaultExternalTargetAt(pos) {
+  if (!pos || !settings.navOpen || settings.navView !== 'vault' || vault.state !== 'ok') return null;
+  const dpr = window.devicePixelRatio || 1;
+  const els = document.elementsFromPoint(pos.x / dpr, pos.y / dpr);
+  const vEl = document.getElementById('vault');
+  if (!els.some((el) => vEl.contains(el))) return null;
+  if (vault.search.active) return vault.scope ? { path: vault.scope.path, key: vkey(vault.scope.path) } : vault.root;
+  const rowEl = els.find((el) => el.closest && el.closest('#vault-body .vault-row[data-key]'));
+  let dest = rowEl ? vault.nodes.get(rowEl.closest('.vault-row[data-key]').dataset.key) : vault.root;
+  if (dest && !dest.dir) dest = vaultParentNode(dest);
+  return dest || vault.root;
+}
+
+/** drag-enter / drag-over: true when the drop would land in the Vault (the "open" overlay is then hidden). */
+function vaultExternalDragOver(payload) {
+  const dest = vaultExternalTargetAt(payload && payload.position);
+  const key = dest && dest !== vault.root ? dest.key : null;
+  if (key !== vault.extTarget) {
+    vault.extTarget = key;
+    vaultRenderWindow();
+  }
+  return !!dest;
+}
+
+function vaultExternalDragEnd() {
+  if (vault.extTarget !== null) {
+    vault.extTarget = null;
+    vaultRenderWindow();
+  }
+}
+
+/** drop: copies the files into the Vault folder under the pointer. False when not over the Vault. */
+async function vaultExternalDrop(payload) {
+  const dest = vaultExternalTargetAt(payload && payload.position);
+  vaultExternalDragEnd();
+  if (!dest) return false;
+  const paths = (payload && payload.paths) || [];
+  if (!paths.length) return true;
+  const failed = [];
+  const renamed = [];
+  const notes = [];
+  let done = 0;
+  vaultStatus('Copying ' + paths.length + (paths.length === 1 ? ' item' : ' items') + '...');
+  for (const p of paths) {
+    try {
+      const res = await vaultMutate(() => invoke('cmd_vault_copy', { src: p, destDir: dest.path }));
+      done++;
+      if (basename(res.path) !== basename(vNorm(p))) renamed.push(basename(vNorm(p)) + ' \u2192 ' + basename(res.path));
+      if (res.skipped || res.warning) notes.push(basename(vNorm(p)) + ': ' + (res.warning || res.skipped + ' links left out'));
+    } catch (e) {
+      failed.push(basename(vNorm(p)) + ': ' + e);
+    }
+  }
+  vaultStatus('');
+  const node = vault.nodes.get(vkey(dest.path));
+  if (node && node !== vault.root && !vault.expanded.has(node.key)) await vaultSetExpanded(node, true);
+  await vaultReloadDir(dest.path);
+  if (done) showToast('Copied ' + done + (done === 1 ? ' item' : ' items') + ' into "' + (basename(dest.path.replace(/\\$/, '')) || dest.path) + '"', 3000);
+  const parts = [];
+  if (renamed.length) parts.push('A file of the same name was already there, so these got a new name:\n' + renamed.join('\n'));
+  if (notes.length) parts.push(notes.join('\n'));
+  if (failed.length) parts.push('Not copied:\n' + failed.join('\n'));
+  if (parts.length) await appMessage(parts.join('\n\n'), { title: 'Copy into Vault', kind: failed.length ? 'error' : 'info' });
+  return true;
+}
+
+/* ---------- search ---------- */
+
+function vaultStatus(text, isError) {
+  const el = document.getElementById('vault-status');
+  el.textContent = text || '';
+  el.classList.toggle('hidden', !text);
+  el.classList.toggle('error', !!isError);
+}
+
+function vaultUpdateModeButtons() {
+  for (const b of document.querySelectorAll('#vault .vault-mode button')) {
+    const on = b.dataset.mode === settings.vaultSearchMode;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-checked', on ? 'true' : 'false');
+  }
+  document.getElementById('vault-query').placeholder = settings.vaultSearchMode === 'contents' ? 'Search inside notes...' : 'Search notes...';
+}
+
+function vaultUpdateScope() {
+  const chip = document.getElementById('vault-scope');
+  chip.classList.toggle('hidden', !vault.scope);
+  if (vault.scope) {
+    document.getElementById('vault-scope-name').textContent = vault.scope.name;
+    chip.title = 'Searching in ' + vault.scope.path;
+  }
+}
+
+function vaultSetScope(scope) {
+  vault.scope = scope;
+  vaultUpdateScope();
+  if (document.getElementById('vault-query').value.trim()) vaultRunSearch();
+}
+
+function vaultSearchIn(n) {
+  vaultSetScope({ path: n.path, name: n.name });
+  const q = document.getElementById('vault-query');
+  q.focus();
+  q.select();
+}
+
+function vaultClearSearch() {
+  const q = document.getElementById('vault-query');
+  q.value = '';
+  document.getElementById('vault-query-clear').classList.add('hidden');
+  clearTimeout(vault.searchTimer);
+  vaultStopSearch();
+  vault.search.active = false;
+  vault.search.hits = [];
+  document.getElementById('vault-results').classList.add('hidden');
+  document.getElementById('vault-results').replaceChildren();
+  document.getElementById('vault-body').classList.remove('hidden');
+  vaultStatus('');
+  vaultRenderWindow();
+}
+
+function vaultStopSearch() {
+  const gen = ++vault.search.gen; // later batches of the old search are ignored
+  if (vault.search.running) invoke('cmd_vault_search_cancel', { gen }).catch(() => {});
+  vault.search.running = false;
+}
+
+async function vaultRunSearch() {
+  clearTimeout(vault.searchTimer);
+  const query = document.getElementById('vault-query').value.trim();
+  vaultStopSearch();
+  if (!query || vault.state !== 'ok') {
+    if (vault.search.active) vaultClearSearch();
+    return;
+  }
+  const gen = vault.search.gen;
+  const mode = settings.vaultSearchMode === 'contents' ? 'contents' : 'names';
+  Object.assign(vault.search, { active: true, running: true, query, mode, hits: [], done: null, error: '' });
+  document.getElementById('vault-body').classList.add('hidden');
+  document.getElementById('vault-results').classList.remove('hidden');
+  vaultStatus('Searching...');
+  vaultRenderResults();
+  const scope = vault.scope ? vault.scope.path : vault.root.path;
+  try {
+    const done = await invoke('cmd_vault_search', { scope, query, mode, gen });
+    if (gen !== vault.search.gen) return;
+    vault.search.done = done;
+  } catch (e) {
+    if (gen !== vault.search.gen) return;
+    vault.search.error = String(e);
+  }
+  vault.search.running = false;
+  vaultRenderResults();
+}
+
+function vaultOnSearchBatch(payload) {
+  if (!payload || payload.gen !== vault.search.gen || !vault.search.active) return;
+  vault.search.hits.push(...(payload.hits || []));
+  if (!vault.resultsQueued) {
+    vault.resultsQueued = true;
+    requestAnimationFrame(() => {
+      vault.resultsQueued = false;
+      vaultRenderResults();
+    });
+  }
+}
+
+function vaultRenderResults() {
+  const s = vault.search;
+  const box = document.getElementById('vault-results');
+  if (!s.active) return;
+  const frag = document.createDocumentFragment();
+  s.hits.forEach((h, i) => {
+    const head = document.createElement('div');
+    head.className = 'vault-hit' + (h.dir ? ' dir' : '');
+    head.dataset.i = i;
+    head.setAttribute('role', 'listitem');
+    head.title = h.path;
+    const ico = document.createElement('span');
+    ico.className = 'vault-ico';
+    ico.innerHTML = h.dir ? VAULT_ICON_DIR : VAULT_ICON_FILE;
+    const name = document.createElement('span');
+    name.className = 'vault-name';
+    name.textContent = h.name;
+    const sub = document.createElement('span');
+    sub.className = 'vault-sub';
+    sub.textContent = relToRoot(vParent(h.path)) || '';
+    head.append(ico, name, sub);
+    if (s.mode === 'contents' && h.count) {
+      const c = document.createElement('span');
+      c.className = 'vault-hit-count';
+      c.textContent = String(h.count);
+      head.append(c);
+    }
+    frag.append(head);
+    if (s.mode !== 'contents') return;
+    (h.lines || []).forEach((ln, j) => {
+      const row = document.createElement('div');
+      row.className = 'vault-line';
+      row.dataset.i = i;
+      row.dataset.j = j;
+      const num = document.createElement('span');
+      num.className = 'vault-ln';
+      num.textContent = ln.line + ':';
+      const snip = document.createElement('span');
+      snip.className = 'vault-snip';
+      const mark = document.createElement('mark');
+      mark.textContent = ln.hit;
+      snip.append(document.createTextNode(ln.before), mark, document.createTextNode(ln.after));
+      row.append(num, snip);
+      row.title = 'Line ' + ln.line;
+      frag.append(row);
+    });
+    const more = (h.count || 0) - (h.lines || []).length;
+    if (more > 0) {
+      const m = document.createElement('div');
+      m.className = 'vault-more';
+      m.textContent = '+' + more + ' more in this file';
+      frag.append(m);
+    }
+  });
+  box.replaceChildren(frag);
+  // The line under the search box: progress, then what was found and what was left out.
+  if (s.error) return vaultStatus(s.error, true);
+  if (s.running) return vaultStatus('Searching... ' + (s.hits.length ? s.hits.length + (s.mode === 'contents' ? ' files' : ' found') : ''));
+  const d = s.done || {};
+  const n = s.hits.length;
+  let text = n ? (s.mode === 'contents' ? n + (n === 1 ? ' file' : ' files') + ' with matches' : n + (n === 1 ? ' match' : ' matches')) : 'No matches.';
+  if (d.truncated) text += ' (stopped at ' + n + ': type more to narrow it down)';
+  if (s.mode === 'contents' && d.searched != null) text += ' \u00b7 ' + d.searched + ' files searched';
+  if (d.errors) text += ' \u00b7 ' + d.errors + (d.errors === 1 ? ' item' : ' items') + ' could not be read';
+  vaultStatus(text, false);
+  if (d.errors && d.first_error) document.getElementById('vault-status').title = d.first_error;
+}
+
+/** Opens a file at a line and column from a content match (col counts UTF-16 units, like JS). */
+async function vaultOpenAt(path, line, col, len) {
+  const doc = await openPath(path);
+  if (!doc) return;
+  const c = lineIndex(doc);
+  const li = Math.min(Math.max(line - 1, 0), c.starts.length - 1);
+  const lineLen = c.lines[li].length;
+  const s = c.starts[li] + Math.min(col, lineLen);
+  const e = Math.min(s + len, c.starts[li] + lineLen);
+  findState.navLine = { docId: doc.id, line: li };
+  revealRange(doc, s, e, true);
+  if (typeof scheduleOverlay === 'function') scheduleOverlay();
+}
+
+/** Shows a path in the tree: opens its parent folders, selects it and scrolls to it. */
+async function vaultRevealInTree(path) {
+  if (vault.state !== 'ok' || !isUnder(path, vault.root.path)) return false;
+  if (vault.search.active) vaultClearSearch();
+  const chain = [];
+  for (let p = vParent(path); p && isUnder(p, vault.root.path) && vkey(p) !== vault.root.key; p = vParent(p)) chain.unshift(p);
+  let parent = vault.root;
+  for (const p of chain) {
+    if (parent.children === null) await vaultLoadChildren(parent);
+    const n = vault.nodes.get(vkey(p));
+    if (!n) return false;
+    if (!vault.expanded.has(n.key)) {
+      vault.expanded.set(n.key, n.path);
+      if (n.children === null) await vaultLoadChildren(n);
+    }
+    parent = n;
+  }
+  if (parent.children === null) await vaultLoadChildren(parent);
+  vaultSaveExpanded();
+  renderVault();
+  if (!vault.nodes.has(vkey(path))) return false;
+  vaultSelect(vkey(path));
+  document.getElementById('vault-body').focus({ preventScroll: true });
+  return true;
+}
+
+function wireVaultSearch() {
+  const q = document.getElementById('vault-query');
+  const clear = document.getElementById('vault-query-clear');
+  q.addEventListener('input', () => {
+    clear.classList.toggle('hidden', !q.value);
+    clearTimeout(vault.searchTimer);
+    vault.searchTimer = setTimeout(vaultRunSearch, VAULT_SEARCH_DELAY);
+  });
+  q.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (q.value) vaultClearSearch();
+      else if (vault.scope) vaultSetScope(null);
+      else document.getElementById('vault-body').focus({ preventScroll: true });
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (vault.searchTimer && vault.search.query !== q.value.trim()) return vaultRunSearch();
+      const first = document.querySelector('#vault-results .vault-line, #vault-results .vault-hit');
+      if (first) first.click();
+    } else if (e.key === 'ArrowDown') {
+      const first = document.querySelector('#vault-results .vault-line, #vault-results .vault-hit');
+      if (first && !vault.search.active) return;
+      e.preventDefault();
+      if (!vault.search.active) document.getElementById('vault-body').focus();
+    }
+  });
+  clear.addEventListener('click', () => {
+    vaultClearSearch();
+    q.focus();
+  });
+  for (const b of document.querySelectorAll('#vault .vault-mode button')) {
+    b.addEventListener('click', () => {
+      if (settings.vaultSearchMode === b.dataset.mode) return;
+      settings.vaultSearchMode = b.dataset.mode;
+      scheduleSessionSave();
+      vaultUpdateModeButtons();
+      if (q.value.trim()) vaultRunSearch();
+    });
+  }
+  document.getElementById('vault-scope-clear').addEventListener('click', () => vaultSetScope(null));
+  document.getElementById('vault-results').addEventListener('click', (e) => {
+    const el = e.target.closest('.vault-line, .vault-hit');
+    if (!el) return;
+    const h = vault.search.hits[+el.dataset.i];
+    if (!h) return;
+    if (el.classList.contains('vault-line')) {
+      const ln = h.lines[+el.dataset.j];
+      vaultOpenAt(h.path, ln.line, ln.col, ln.hit.length);
+    } else if (h.dir) vaultRevealInTree(h.path);
+    else if (vault.search.mode === 'contents' && h.lines && h.lines[0]) vaultOpenAt(h.path, h.lines[0].line, h.lines[0].col, h.lines[0].hit.length);
+    else openPath(h.path);
+  });
+  document.getElementById('vault-results').addEventListener('contextmenu', (e) => {
+    const el = e.target.closest('.vault-line, .vault-hit');
+    e.preventDefault();
+    e.stopPropagation();
+    if (!el) return;
+    const h = vault.search.hits[+el.dataset.i];
+    if (!h) return;
+    const items = h.dir
+      ? [{ label: 'Show in tree', action: () => vaultRevealInTree(h.path) }, { label: 'Search in folder', action: () => vaultSearchIn({ path: vNorm(h.path), name: h.name }) }]
+      : [{ label: 'Open in new tab', action: () => openPath(h.path) }, { label: 'Open to the right', action: () => vaultOpenRight(h.path) }, { label: 'Show in tree', action: () => vaultRevealInTree(h.path) }];
+    items.push({ label: 'Copy path', submenu: vaultCopyPathMenu(h.path) }, 'sep', { label: 'Show in system explorer', action: () => vaultReveal(h.path) });
+    showContextMenu(e.clientX, e.clientY, items);
+  });
+  listen('vault-search', (event) => vaultOnSearchBatch(event.payload));
+}
+
+/* ---------- Vault bookmarks (files and folders, not line bookmarks) ---------- */
+
+function vaultIsBookmarked(path) {
+  return settings.vaultBookmarks.some((b) => samePath(b.path, path));
+}
+
+function vaultToggleBookmark(path, dir) {
+  const p = vNorm(path);
+  if (vaultIsBookmarked(p)) {
+    settings.vaultBookmarks = settings.vaultBookmarks.filter((b) => !samePath(b.path, p));
+    showToast('Bookmark removed');
+  } else {
+    settings.vaultBookmarks = [...settings.vaultBookmarks, { path: p, dir: !!dir }].slice(-200);
+    showToast('Bookmarked "' + basename(p) + '"');
+  }
+  scheduleSessionSave();
+  vaultRenderBookmarks();
+}
+
+/** Marks bookmarks whose file or folder has gone (they are kept, not forgotten). */
+async function vaultCheckBookmarks() {
+  const list = settings.vaultBookmarks;
+  if (!list.length) return;
+  let kinds;
+  try {
+    kinds = await invoke('cmd_vault_kinds', { paths: list.map((b) => b.path) });
+  } catch (e) {
+    return;
+  }
+  const missing = new Set();
+  list.forEach((b, i) => {
+    if (!kinds[i]) missing.add(vkey(b.path));
+  });
+  vault.bmMissing = missing;
+  vaultRenderBookmarks();
+}
+
+function vaultRenderBookmarks() {
+  if (!vault.inited) return;
+  const box = document.getElementById('vault-bookmarks');
+  const list = document.getElementById('vault-bm-list');
+  const marks = settings.vaultBookmarks;
+  box.classList.toggle('hidden', !marks.length);
+  if (!marks.length) return;
+  const head = document.getElementById('vault-bm-head');
+  head.textContent = (vault.bmCollapsed ? '\u25B8' : '\u25BE') + ' \u2606 Bookmarks (' + marks.length + ')';
+  head.setAttribute('aria-expanded', vault.bmCollapsed ? 'false' : 'true');
+  list.classList.toggle('hidden', vault.bmCollapsed);
+  const active = vaultActiveKey();
+  const frag = document.createDocumentFragment();
+  marks.forEach((b, i) => {
+    const node = { key: vkey(b.path), path: vNorm(b.path), name: basename(vNorm(b.path).replace(/\\$/, '')) || b.path, dir: b.dir };
+    const row = vaultRowEl(node, 0, { flat: true });
+    row.removeAttribute('data-key');
+    row.dataset.bm = i;
+    row.setAttribute('role', 'listitem');
+    if (vault.bmMissing.has(node.key)) {
+      row.classList.add('missing');
+      row.title = node.path + '\n(not found)';
+    }
+    if (!b.dir && node.key === active) row.classList.add('active-file');
+    const sub = document.createElement('span');
+    sub.className = 'vault-sub';
+    sub.textContent = relToRoot(vParent(node.path));
+    row.append(sub);
+    frag.append(row);
+  });
+  list.replaceChildren(frag);
+}
+
+async function vaultOpenBookmark(b) {
+  const kinds = await invoke('cmd_vault_kinds', { paths: [b.path] }).catch(() => [null]);
+  if (!kinds[0]) {
+    vault.bmMissing.add(vkey(b.path));
+    vaultRenderBookmarks();
+    const ans = await showAppDialog({
+      title: 'Vault Bookmarks',
+      kind: 'warning',
+      text: '"' + b.path + '" can\u2019t be found. It may have been moved, renamed or deleted outside notepad.md, or its drive is not connected.',
+      buttons: [
+        { answer: 'keep', label: 'Keep bookmark', primary: true },
+        { answer: 'remove', label: 'Remove bookmark' },
+      ],
+      escape: 'keep',
+    });
+    if (ans === 'remove') vaultToggleBookmark(b.path, b.dir);
+    return;
+  }
+  vault.bmMissing.delete(vkey(b.path));
+  if (kinds[0] === 'dir') {
+    if (!(await vaultRevealInTree(b.path))) await vaultReveal(b.path);
+  } else await openPath(b.path);
+}
+
+function wireVaultBookmarks() {
+  const list = document.getElementById('vault-bm-list');
+  document.getElementById('vault-bm-head').addEventListener('click', () => {
+    vault.bmCollapsed = !vault.bmCollapsed;
+    vaultRenderBookmarks();
+  });
+  list.addEventListener('click', (e) => {
+    const row = e.target.closest('.vault-row[data-bm]');
+    const b = row && settings.vaultBookmarks[+row.dataset.bm];
+    if (b) vaultOpenBookmark(b);
+  });
+  list.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const row = e.target.closest('.vault-row[data-bm]');
+    const b = row && settings.vaultBookmarks[+row.dataset.bm];
+    if (!b) return;
+    const inVault = vault.state === 'ok' && isUnder(b.path, vault.root.path);
+    showContextMenu(e.clientX, e.clientY, [
+      { label: b.dir ? 'Show in tree' : 'Open', action: () => vaultOpenBookmark(b) },
+      !b.dir ? { label: 'Show in tree', disabled: !inVault, action: () => vaultRevealInTree(b.path) } : null,
+      { label: 'Remove bookmark', icon: '☆', action: () => vaultToggleBookmark(b.path, b.dir) },
+      { label: 'Copy path', submenu: vaultCopyPathMenu(b.path) },
+      'sep',
+      { label: 'Show in system explorer', action: () => vaultReveal(b.path) },
+    ].filter(Boolean));
+  });
+}
+
+/* ---------- hooks for the rest of the app ---------- */
+
+/** renderTabs() calls this: the open file's row is highlighted. Cheap: only rows in view. */
+function vaultOnTabsChanged() {
+  if (!vault.inited || !settings.navOpen || settings.navView !== 'vault') return;
+  if (vault.tabsQueued) return;
+  vault.tabsQueued = true;
+  requestAnimationFrame(() => {
+    vault.tabsQueued = false;
+    const k = vaultActiveKey();
+    for (const row of document.querySelectorAll('#vault-body .vault-row[data-key]')) row.classList.toggle('active-file', !row.classList.contains('dir') && row.dataset.key === k);
+    for (const row of document.querySelectorAll('#vault-bm-list .vault-row[data-bm]')) {
+      const b = settings.vaultBookmarks[+row.dataset.bm];
+      row.classList.toggle('active-file', !!b && !b.dir && vkey(b.path) === k);
+    }
+  });
+}
+
+function initVault() {
+  if (vault.inited) return;
+  vault.inited = true;
+  vault.expanded = new Map();
+  for (const p of settings.vaultExpanded || []) vault.expanded.set(vkey(p), vNorm(p));
+  document.getElementById('nav-toggle').addEventListener('click', () => toggleNav());
+  document.getElementById('nav-close').addEventListener('click', () => setNav(false));
+  for (const b of document.querySelectorAll('#nav .nav-tab'))
+    b.addEventListener('click', () => {
+      if (settings.navView !== b.dataset.view || !settings.navOpen) setNav(true, b.dataset.view);
+    });
+  document.getElementById('vault-refresh').addEventListener('click', () => vaultRefresh());
+  wireNavSplitter();
+  wireVaultTree();
+  wireVaultSearch();
+  wireVaultBookmarks();
+  vaultUpdateModeButtons();
+  // Back in the window: what changed meanwhile shows up (no folder watching in the background).
+  let lastFocusRefresh = 0;
+  window.addEventListener('focus', () => {
+    if (!settings.navOpen || settings.navView !== 'vault' || vault.state === 'loading' || vault.edit || vault.drag) return;
+    if (Date.now() - lastFocusRefresh < 2000) return;
+    lastFocusRefresh = Date.now();
+    if (vault.state === 'ok') vaultRefresh();
+  });
+  applyNavLayout();
+  renderVault();
+}

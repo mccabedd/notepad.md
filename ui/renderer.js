@@ -2517,6 +2517,7 @@ function sortPinnedFirst() {
 }
 
 function renderTabs() {
+  vaultOnTabsChanged(); // the Vault highlights the active file's row
   tabbarEl.innerHTML = '';
   docs.forEach((doc) => {
     const tab = document.createElement('div');
@@ -3268,6 +3269,7 @@ async function handleCloseRequested() {
       }
     }
   }
+  stopUpdatePolling(); // no update checks while the window is closing
   await saveSessionNow();
   await invoke('cmd_force_close');
 }
@@ -3434,10 +3436,18 @@ async function deleteActiveFile() {
 /* ---------- drag & drop ---------- */
 
 function wireDragDrop() {
-  listen('tauri://drag-enter', () => dropOverlay.classList.remove('hidden'));
-  listen('tauri://drag-leave', () => dropOverlay.classList.add('hidden'));
+  // Over the Vault panel a drop copies the files into the folder under the pointer (vault.js);
+  // anywhere else it opens them, as before.
+  const over = (event) => dropOverlay.classList.toggle('hidden', vaultExternalDragOver(event.payload));
+  listen('tauri://drag-enter', over);
+  listen('tauri://drag-over', over);
+  listen('tauri://drag-leave', () => {
+    dropOverlay.classList.add('hidden');
+    vaultExternalDragEnd();
+  });
   listen('tauri://drag-drop', async (event) => {
     dropOverlay.classList.add('hidden');
+    if (await vaultExternalDrop(event.payload)) return;
     const paths = (event.payload && event.payload.paths) || [];
     for (const p of paths) await openPath(p);
   });
@@ -4425,7 +4435,9 @@ async function init() {
   restoreFindState(session && session.ui && session.ui.find);
 
   sessionReady = true;
+  initVault();
   scheduleSessionSave();
+  startUpdatePolling(); // async: the first check runs a few seconds from now and never blocks start-up
 }
 
 init().catch((e) => {

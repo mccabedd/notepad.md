@@ -254,14 +254,14 @@ const LOG_SYSLOG_WORDS = [
 // fields: the extra columns shown at first (the others can be ticked on a right-click of the
 // column headings); null: the fields that most lines have.
 const LOG_LAYOUTS = {
-  recording: { label: 'Recording log (LOG.TXT)', fields: [] },
-  java: { label: 'Application log (time [thread] LEVEL logger)', multiline: true, fields: ['thread'] },
+  recording: { label: 'Recording Log', fields: [] },
+  java: { label: 'Application Log', multiline: true, fields: ['thread'] },
   syslog: { label: 'Syslog', fields: ['host', 'pid'] },
-  web: { label: 'Web server access log', fields: ['method', 'url', 'status', 'bytes'] },
-  json: { label: 'JSON lines', fields: null },
-  w3c: { label: 'IIS / W3C extended log', fields: ['cs-method', 'cs-uri-stem', 'sc-status', 'time-taken'] },
-  csv: { label: 'CSV with a Level column', fields: null },
-  generic: { label: 'Other: time stamp and level word', fields: [] },
+  web: { label: 'Web Server Access Log', fields: ['method', 'url', 'status', 'bytes'] },
+  json: { label: 'JSON Lines', fields: null },
+  w3c: { label: 'IIS / W3C Extended Log', fields: ['cs-method', 'cs-uri-stem', 'sc-status', 'time-taken'] },
+  csv: { label: 'CSV', fields: null },
+  generic: { label: 'Other', fields: [] },
 };
 const FIELD_LABELS = {
   host: 'Host', pid: 'PID', program: 'Program', thread: 'Thread', client: 'Client', user: 'User', method: 'Method', url: 'URL',
@@ -951,7 +951,7 @@ function escapeAttr(s) {
   return escapeHtml(String(s)).replace(/"/g, '&quot;');
 }
 
-/** The Layout list: Auto (with what it found), every built-in layout, your layouts, then New / Edit / Import / Export. */
+/** The Layout list: Auto (the summary line names what it found), every built-in layout, your layouts, then New / Edit / Import / Export. */
 function syncLayoutSelect(info) {
   const want = findState.logLayout || 'auto';
   const opt = ([k, l]) => '<option value="' + escapeAttr(k) + '">' + escapeHtml(l) + '</option>';
@@ -962,7 +962,7 @@ function syncLayoutSelect(info) {
   actions.push(['__import', 'Import layouts…']);
   if (mine.length) actions.push(['__export', 'Export your layouts…']);
   const html =
-    opt(['auto', 'Auto: ' + (layoutDef(info.detected) || LOG_LAYOUTS.generic).label]) +
+    opt(['auto', 'Auto']) +
     Object.entries(LOG_LAYOUTS).map(([k, v]) => opt([k, v.label])).join('') +
     (mine.length ? '<optgroup label="Your layouts">' + mine.map((d) => opt([d.id, d.name])).join('') + '</optgroup>' : '') +
     '<optgroup label="────────">' + actions.map(opt).join('') + '</optgroup>';

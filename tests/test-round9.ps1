@@ -27,7 +27,10 @@ J "window.__ctxPrevented=null; editor.addEventListener('contextmenu', (e) => set
 Click $p.x $p.y 'right'; Start-Sleep -Milliseconds 300
 $r = J "return 'hidden=' + ctxMenu.classList.contains('hidden') + '|prevented=' + window.__ctxPrevented"
 T 'Right-click on a link leaves the menu to WebView2 (link items added there)' $r ($r -eq 'hidden=true|prevented=false')
-Click 0 0; Start-Sleep -Milliseconds 300   # close that menu
+# Close that menu by clicking an empty part of the editor (since Pack #1 the top-left corner holds
+# the Vault panel button, so a click at 0,0 would open the panel and move the text).
+$blank = (J "const r=editor.getBoundingClientRect(); return JSON.stringify({x:r.right-40,y:r.bottom-40})") | ConvertFrom-Json
+Click $blank.x $blank.y; Start-Sleep -Milliseconds 300
 
 J "window.__opened=null; return 1" | Out-Null
 Click $p.x $p.y; Start-Sleep -Milliseconds 400

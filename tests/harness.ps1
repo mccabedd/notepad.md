@@ -128,9 +128,14 @@ function Start-App([string]$exe, [string]$file, [int]$port = 9333, [switch]$Keep
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port"
     # separate profile so we don't clash with a copy of the app the user has open
     $env:WEBVIEW2_USER_DATA_FOLDER = "$script:TestDir\wv2data"
+    # The automatic update check must never reach GitHub from a test: unless a test points it at its
+    # own release file, it gets one that does not exist (the check then fails quietly).
+    $noUpdateUrl = -not $env:NOTEPADMD_UPDATE_URL
+    if ($noUpdateUrl) { $env:NOTEPADMD_UPDATE_URL = 'file:///' + ("$script:TestDir\no-update-server\release.json").Replace('\', '/') }
     if ($file) { $script:proc = Start-Process $exe -ArgumentList "`"$file`"" -PassThru } else { $script:proc = Start-Process $exe -PassThru }
     Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
     Remove-Item Env:WEBVIEW2_USER_DATA_FOLDER
+    if ($noUpdateUrl) { Remove-Item Env:NOTEPADMD_UPDATE_URL }
     $wsUrl = $null
     for ($i = 0; $i -lt 40 -and -not $wsUrl; $i++) {
         Start-Sleep -Milliseconds 500

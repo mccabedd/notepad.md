@@ -7,6 +7,7 @@ mod printpdf;
 mod savedialog;
 mod system;
 mod translate;
+mod vault;
 
 use std::fs;
 use std::path::PathBuf;
@@ -501,6 +502,17 @@ fn main() {
             savedialog::cmd_save_dialog,
             system::cmd_check_update,
             system::cmd_install_update,
+            vault::cmd_vault_list,
+            vault::cmd_vault_kinds,
+            vault::cmd_vault_create_note,
+            vault::cmd_vault_create_folder,
+            vault::cmd_vault_rename,
+            vault::cmd_vault_copy,
+            vault::cmd_vault_move,
+            vault::cmd_vault_delete,
+            vault::cmd_vault_reveal,
+            vault::cmd_vault_search,
+            vault::cmd_vault_search_cancel,
         ])
         .setup(|app| {
             build_main_window(app)?;

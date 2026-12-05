@@ -818,10 +818,22 @@ function updateOutlineActive() {
   setOutlineActive(idx);
 }
 
+/* The Outline lives in the left panel beside the Vault (vault.js). settings.outline still means "the
+ * panel is showing the Outline", so View > Outline, Ctrl+Shift+O and the Settings checkbox work as
+ * before: switching it on opens the panel on the Outline, switching it off closes the panel. */
 function applyOutlineVisibility() {
   const el = document.getElementById('outline');
   if (!el) return;
+  if (appliedOutline !== null && settings.outline !== appliedOutline) {
+    if (settings.outline) {
+      settings.navOpen = true;
+      settings.navView = 'outline';
+    } else if (settings.navView === 'outline') settings.navOpen = false;
+  }
+  settings.outline = !!settings.navOpen && settings.navView === 'outline';
+  appliedOutline = settings.outline;
   el.classList.toggle('hidden', !settings.outline);
+  if (typeof applyNavLayout === 'function') applyNavLayout();
   if (settings.outline) renderOutline();
 }
 
