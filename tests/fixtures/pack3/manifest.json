@@ -1,0 +1,217 @@
+{
+  "provenance": "synthetic Pack #3 fixtures",
+  "files": [
+    {
+      "file": "synthetic-33-nul.md",
+      "size": 169,
+      "sha256": "02d449936917dbb656348f04f5b9f50852af0cef38f47791a8be657d780115c9",
+      "purpose": "IO02 baseline. Synthetic only.",
+      "nulOffsets": [
+        82,
+        83,
+        84,
+        85,
+        86,
+        87,
+        88,
+        89,
+        90,
+        91,
+        92,
+        93,
+        94,
+        95,
+        96,
+        97,
+        98,
+        99,
+        100,
+        101,
+        102,
+        103,
+        104,
+        105,
+        106,
+        107,
+        108,
+        109,
+        110,
+        111,
+        112,
+        113,
+        114
+      ]
+    },
+    {
+      "file": "expected-synthetic-33-nul-insert.md",
+      "size": 170,
+      "sha256": "dbc16e7e89a82e5f0a52b1804f214fc6521bd5a6ee3211aef20e88711ccd0e5b",
+      "purpose": "IO02 oracle: insert one ASCII ! immediately after after.",
+      "nulOffsets": [
+        82,
+        83,
+        84,
+        85,
+        86,
+        87,
+        88,
+        89,
+        90,
+        91,
+        92,
+        93,
+        94,
+        95,
+        96,
+        97,
+        98,
+        99,
+        100,
+        101,
+        102,
+        103,
+        104,
+        105,
+        106,
+        107,
+        108,
+        109,
+        110,
+        111,
+        112,
+        113,
+        114
+      ]
+    },
+    {
+      "file": "isolated-nul.md",
+      "size": 31,
+      "sha256": "c285e712996f6f773fe1d128327dedf92994b4e961e589b1487e8bbdfeee521d",
+      "purpose": "IO02 separated NULs in readable text.",
+      "nulOffsets": [
+        12,
+        26
+      ]
+    },
+    {
+      "file": "mixed-eol.md",
+      "size": 35,
+      "sha256": "b144b6420fdb59f75b8f80b18523a9a0f5bbd19fe8d361b99d9a265e5bba9425",
+      "purpose": "IO08 repeated lines with distinct byte identities."
+    },
+    {
+      "file": "expected-mixed-eol-insert.md",
+      "size": 36,
+      "sha256": "801cba2ccf66af5d67dd279240cbbdc7253eb8ea645b43a73bce59cdd0a72aab",
+      "purpose": "IO08 oracle: insert one ASCII ! only at the end of the second logical line."
+    },
+    {
+      "file": "unicode-controls.txt",
+      "size": 131,
+      "sha256": "8035229d76e2f8f7192b75646e46e061df6971d4f0839e9f9ed254e2f76f0b82",
+      "purpose": "IO03/04 and HC01/02 Unicode controls and scalars."
+    },
+    {
+      "file": "ascii-controls.log",
+      "size": 80,
+      "sha256": "596c2ea96e0fee1f690b4f937df30ad96a1b2d5f5da902ee9c364784a776dbb9",
+      "purpose": "IO03 all C0, DEL, CSI and OSC."
+    },
+    {
+      "file": "broken-utf8-bom.md",
+      "size": 133,
+      "sha256": "c8c6bbc90f2f781442605fb369cabc34d02e0c8bd02df7a650513dd240d90dc7",
+      "purpose": "IO05 authoritative BOM and malformed UTF-8."
+    },
+    {
+      "file": "broken-utf8-no-bom.md",
+      "size": 130,
+      "sha256": "b2c2d027ae600691af20bc9811e02c65a0a7e66ee625d2057df8312ae0419bee",
+      "purpose": "IO05 possible UTF-8 / Latin text ambiguity."
+    },
+    {
+      "file": "utf16-le.md",
+      "size": 96,
+      "sha256": "05df7fd5b133d1088f91b229037803e596aad8645b151912662b15a3f679db7b",
+      "purpose": "IO06 valid UTF-16 with BOM."
+    },
+    {
+      "file": "no-bom-utf16-le.txt",
+      "size": 1056,
+      "sha256": "4a68ba670d61471da226d56cf020d2162cf26b678fad7d59eb150bfd82ffee8b",
+      "purpose": "IO06 strong parity without BOM."
+    },
+    {
+      "file": "broken-utf16-le.txt",
+      "size": 13,
+      "sha256": "193f82a365cd20175b2cbd620defd7f188b355f52fc48feb8239fff548df7d3e",
+      "purpose": "IO06 lone surrogate units and odd trailing byte."
+    },
+    {
+      "file": "utf16-be.md",
+      "size": 96,
+      "sha256": "cf294583b2097b4f4423bfcf546d546adafd765655699e29b80745398c9bf00d",
+      "purpose": "IO06 valid UTF-16 with BOM."
+    },
+    {
+      "file": "no-bom-utf16-be.txt",
+      "size": 1056,
+      "sha256": "ec7a83af7e1e03ac5c64bff4631c3d3ddc9bc3fce5d7f15253266feb8609c1a5",
+      "purpose": "IO06 strong parity without BOM."
+    },
+    {
+      "file": "broken-utf16-be.txt",
+      "size": 13,
+      "sha256": "6a316699ae6ff69e7d3bf4542d8ed0a7747b82ae841356a5104fc58f4aeecda3",
+      "purpose": "IO06 lone surrogate units and odd trailing byte."
+    },
+    {
+      "file": "cp1252.txt",
+      "size": 46,
+      "sha256": "329429e57f0dd4feb569ba4e409dc4f0c7e2ab53ee2ef93155279f754a270042",
+      "purpose": "IO07 Windows-1252 and preserved historical undefined bytes."
+    },
+    {
+      "file": "zero-filled.bin",
+      "size": 4096,
+      "sha256": "ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7",
+      "purpose": "IO09 all-zero negative."
+    },
+    {
+      "file": "unsupported-utf32.txt",
+      "size": 40,
+      "sha256": "8d83d818681a3aec774ee31cd38d3bd2a1672e5d1bea25882fa426cb035d9ae1",
+      "purpose": "IO09 UTF-32 style prefix."
+    },
+    {
+      "file": "binary-without-nul.bin",
+      "size": 4096,
+      "sha256": "f47a8ec3e9aff2318d896942282ad4fe37d6391c82914f54a5da8a37de1300c6",
+      "purpose": "IO09 no-NUL classification negative."
+    },
+    {
+      "file": "frontmatter-outline.md",
+      "size": 190,
+      "sha256": "f57eb22fab8d9d1a6a03157fe5f5b144622a1a6f234cd52d6838b98c690c5bf3",
+      "purpose": "FM01/02, PR01, OL01/02 baseline."
+    },
+    {
+      "file": "plain-markdown-sandwich.md",
+      "size": 56,
+      "sha256": "99dd0d3776cfce89d0a20786a660d2da2a4e01e53e1b22b1e627b5cb4cd95bb4",
+      "purpose": "FM03 Markdown ambiguity negative."
+    },
+    {
+      "file": "invalid-properties.md",
+      "size": 69,
+      "sha256": "32340e908fc2000390c93613d72805de79f91c63322eae6c675bd82c815ebc76",
+      "purpose": "FM02/PR02 diagnostics."
+    },
+    {
+      "file": "wiki.md",
+      "size": 166,
+      "sha256": "d9eeb3c460fc6cafa970a724d7478c424c75630b345ca8bc94ea78df6ad875ac",
+      "purpose": "WL01/02 and OL02 token coverage."
+    }
+  ]
+}

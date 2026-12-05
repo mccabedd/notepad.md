@@ -92,9 +92,14 @@ $r = J "const d = getActive(); d.content = d.content.replace('10', '12'); editor
 $bytes = [IO.File]::ReadAllBytes("$work\ansi.txt")
 $expect = $ansi.Clone(); $expect[9] = 0x32
 T 'ANSI file saved back as ANSI, byte for byte' (($bytes | ForEach-Object { $_.ToString('X2') }) -join ' ') ($r -eq 'true' -and [Convert]::ToBase64String($bytes) -eq [Convert]::ToBase64String($expect))
-$r = J "const d = getActive(); d.content = d.content + 'Japanese: \u65E5\u672C'; editor.value = d.content; editor.dispatchEvent(new Event('input')); await saveDocGeneric(d); return JSON.stringify([d.encoding, statusDirty.textContent])"
+# v2.1.5: text ANSI cannot hold is never converted silently. The user is asked; Cancel leaves the file exactly as it was.
+$before = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$work\ansi.txt"))
+$r = J "window.__asks = []; const orig = dialogApi.ask; dialogApi.ask = async (m) => { window.__asks.push(m); return false; }; const d = getActive(); d.content = d.content + 'Japanese: \u65E5\u672C'; editor.value = d.content; editor.dispatchEvent(new Event('input')); const ok = await saveDocGeneric(d); dialogApi.ask = orig; return JSON.stringify([ok, d.encoding, d.dirty, window.__asks.length, /UTF-8/.test(window.__asks[0] || '')])"
+$after = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$work\ansi.txt"))
+T 'Text ANSI cannot hold: user is asked; Cancel leaves the file byte-for-byte and the tab unsaved' $r ($r -eq '[false,"latin1",true,1,true]' -and $before -eq $after)
+$r = J "const orig = dialogApi.ask; dialogApi.ask = async () => true; const d = getActive(); const ok = await saveDocGeneric(d); dialogApi.ask = orig; return JSON.stringify([ok, d.encoding, d.dirty])"
 $txt = [IO.File]::ReadAllText("$work\ansi.txt", $utf8)
-T 'Text ANSI cannot hold is saved as UTF-8, and the user is told' "$r | $txt" ($r -match '^\["utf8","Saved as UTF-8' -and $txt.Contains([string][char]0x65E5) -and $txt.Contains([string][char]0x201C))
+T 'Text ANSI cannot hold: Save as UTF-8 when the user agrees' "$r | $txt" ($r -eq '[true,"utf8",false]' -and $txt.Contains([string][char]0x65E5) -and $txt.Contains([string][char]0x201C))
 
 # ---------- Saving: failures leave the original intact ----------
 [IO.File]::WriteAllText("$work\ro.txt", 'original', $utf8)
