@@ -3160,6 +3160,27 @@ body.nav-resizing * {
   color: var(--fg-muted);
 }
 .vault-row.dir .vault-ico { color: #d9a43c; }
+/* Folder icons: the packaged ui/icons/folder-closed.svg and folder-open.svg, unchanged, used as an
+   alpha mask. Only their shape is taken from the file; the colour is the theme's folder colour, so
+   they read on light and dark backgrounds alike (the files themselves are drawn in near-black). */
+:root[data-theme="light"] { --vault-folder: #8f6410; }
+:root[data-theme="dark"] { --vault-folder: #e2b350; }
+.vault-ico.vault-folder::before {
+  content: '';
+  display: block;
+  width: 15px;
+  height: 15px;
+  background-color: var(--vault-folder, currentColor);
+  -webkit-mask: url('icons/folder-closed.svg') center / contain no-repeat;
+  mask: url('icons/folder-closed.svg') center / contain no-repeat;
+}
+.vault-ico.vault-folder.open::before {
+  -webkit-mask-image: url('icons/folder-open.svg');
+  mask-image: url('icons/folder-open.svg');
+}
+@media (forced-colors: active) {
+  .vault-ico.vault-folder::before { background-color: CanvasText; forced-color-adjust: none; }
+}
 .vault-name {
   flex: 1 1 auto;
   min-width: 0;

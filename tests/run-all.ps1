@@ -7,7 +7,7 @@ $sp = . "$PSScriptRoot\testdir.ps1"
 New-Item -ItemType Directory -Force "$sp\bin", "$sp\results" | Out-Null
 Copy-Item $Exe "$sp\bin\notepad.md.exe" -Force   # some suites need this exact file name
 $exeCopy = "$sp\bin\notepad.md.exe"
-$suites = 'test-hardening','test-security','test-polish','test-v109','test-v110','test-bookmarks','test-validation','test-validation2','test-rebrand','test-sync','test-v141','test-v142','test-spelllogs','test-memory','test-v202','test-findtabs','test-popout','test-v208','test-v210','test-v211','test-loglayouts','test-logcolumns','test-updatebanner','test-vault','test-vaultsafety','test-navresize','test-round15','test-round14','test-round13','test-all','test-features','test-round3','test-round4','test-round5','test-round6','test-round7','test-round9','test-round11'
+$suites = 'test-hardening','test-security','test-polish','test-v109','test-v110','test-bookmarks','test-validation','test-validation2','test-rebrand','test-sync','test-v141','test-v142','test-spelllogs','test-memory','test-v202','test-findtabs','test-popout','test-v208','test-v210','test-v211','test-loglayouts','test-logcolumns','test-updatebanner','test-vault','test-vaultsafety','test-vaultui','test-layoutsecurity','test-multiwindow','test-navresize','test-round15','test-round14','test-round13','test-all','test-features','test-round3','test-round4','test-round5','test-round6','test-round7','test-round9','test-round11'
 # These press real keys or move the real mouse: only run them when nobody is using the PC (and the screen isn't locked).
 if ($Interactive) { $suites += 'test-round8', 'test-round10', 'test-round12', 'test-layout' }
 if ($Only) { $suites = @($suites) + @('test-round8', 'test-round10', 'test-round12', 'test-layout') | Where-Object { $Only -contains $_ } | Select-Object -Unique }
@@ -23,7 +23,7 @@ foreach ($t in $suites) {
         "TIMED OUT after $TimeoutMinutes minutes" | Add-Content $log
     }
     # Never leave a test copy of the app (or its dialogs) behind for the next suite.
-    Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($sp) -and $_.ProcessName -match '^(notepad-md|notepad.md|np[0-9]+)$' } | Stop-Process -Force
+    Get-Process -ErrorAction SilentlyContinue | Where-Object { $pp = $_.Path; $pp -and $pp.StartsWith($sp) -and $_.ProcessName -match '^(notepad-md|notepad.md|np[0-9]+)$' } | Stop-Process -Force -ErrorAction SilentlyContinue
     $out = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
     $sum = ($out -split "`n" | Where-Object { $_ -match 'PASS: \d+|TIMED OUT' } | Select-Object -Last 1)
     # A suite only counts as passed when it printed its "PASS: n  FAIL: 0" line. A crash, an empty

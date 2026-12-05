@@ -89,30 +89,60 @@ function suggestLayoutPattern(line) {
   return (out + lit(sep) + '{message}').replace(/^\s+/, '');
 }
 
-/** A sample line read with the layout being written: what the preview shows. */
-function previewLayoutLines(def, lines) {
-  const k = compileLayout(def);
+/** Sample lines read with the layout being written (vals: each line's fields from layout-worker.js): what the preview shows. */
+function previewLayoutLines(def, lines, vals) {
   const rows = [];
   let entry = false;
-  for (const line of lines) {
-    const e = k.re ? parseCustomLine(def, line) : null;
+  lines.forEach((line, i) => {
+    const e = vals ? parseCustomLine(def, line, vals.at(i)) : null;
     if (e) {
       entry = true;
       rows.push({ ok: true, e, line });
     } else rows.push({ ok: false, cont: entry && def.unmatched !== 'own' && !findStamp(line, { lines: [line] }), line });
-  }
-  return { k, rows };
+  });
+  return rows;
 }
 
+/** The preview: the pattern runs over the sample lines in layout-worker.js (it may be one that never ends). */
 function renderLayoutPreview() {
   if (!layoutDlg) return;
   const q = (s) => layoutDlg.root.querySelector(s);
   const def = layoutFromDialog();
   const lines = q('#ld-sample').value.split(/\r?\n/).filter((l) => l.trim()).slice(0, 30);
-  const { k, rows } = previewLayoutLines(def, lines);
+  const k = compileLayout(def);
+  if (layoutDlg.job && layoutDlg.job.cancel) layoutDlg.job.cancel();
+  layoutDlg.job = null;
+  if (!k.re || !lines.length) {
+    drawLayoutPreview(def, lines, k, null, '');
+    return;
+  }
+  const dlg = layoutDlg;
+  const fit = q('#ld-fit');
+  const wait = setTimeout(() => {
+    if (layoutDlg === dlg && dlg.job === job) fit.textContent = 'Reading the sample lines…';
+  }, 300);
+  const job = runLayoutJob(k, lines, 'groups', (j) => {
+    clearTimeout(wait);
+    if (layoutDlg !== dlg || dlg.job !== j || j.status === 'cancelled') return;
+    dlg.job = null;
+    if (j.status === 'done') {
+      dlg.stopped = null;
+      drawLayoutPreview(def, lines, k, j.out, '');
+    } else {
+      dlg.stopped = { key: k.key, reason: j.reason };
+      drawLayoutPreview(def, lines, k, null, 'The pattern was stopped: ' + j.reason + ' on the sample lines. Patterns with a repeat inside a repeat, such as (\\w+\\s?)*, can take that long; make the repeated part simpler.');
+    }
+  });
+  dlg.job = job;
+}
+
+function drawLayoutPreview(def, lines, k, vals, stopped) {
+  const q = (s) => layoutDlg.root.querySelector(s);
+  const rows = previewLayoutLines(def, lines, vals);
   const err = q('#ld-error');
-  err.textContent = k.error ? '⚠ ' + k.error : '';
-  err.classList.toggle('hidden', !k.error);
+  const msg = k.error || stopped;
+  err.textContent = msg ? '⚠ ' + msg : '';
+  err.classList.toggle('hidden', !msg);
   const names = [];
   for (const r of rows) if (r.ok) for (const nm of Object.keys(r.e.f)) if (!names.includes(nm)) names.push(nm);
   const fits = rows.filter((r) => r.ok).length;
@@ -196,7 +226,7 @@ function openLayoutDialog(id) {
     '<span class="spacer"></span><button id="ld-cancel">Cancel</button><button id="ld-save" class="primary">Save</button>' +
     '</div></div>';
   ownerDoc.body.appendChild(root);
-  layoutDlg = { root, editing, timer: 0 };
+  layoutDlg = { root, editing, timer: 0, job: null, stopped: null };
   const q = (s) => root.querySelector(s);
   const src = editing || { name: '', pattern: suggestLayoutPattern(sample[0]), timeFormat: '', levels: '', unmatched: 'continue', files: '' };
   q('#ld-name').value = src.name;
@@ -232,6 +262,7 @@ function openLayoutDialog(id) {
 function closeLayoutDialog() {
   if (!layoutDlg) return;
   clearTimeout(layoutDlg.timer);
+  if (layoutDlg.job && layoutDlg.job.cancel) layoutDlg.job.cancel();
   layoutDlg.root.remove();
   layoutDlg = null;
 }
@@ -253,6 +284,10 @@ function saveLayoutDialog() {
   }
   if (k.error) {
     layoutDialogMessage(k.error);
+    return;
+  }
+  if (layoutDlg.stopped && layoutDlg.stopped.key === k.key) {
+    layoutDialogMessage('This pattern was stopped on the sample lines (' + layoutDlg.stopped.reason + '). Make it simpler before saving it.');
     return;
   }
   const id = layoutDlg.editing ? layoutDlg.editing.id : newLayoutId();
@@ -301,23 +336,45 @@ async function exportLayouts() {
   }
 }
 
-/** Adds layouts from a file; one with the same name as one of yours replaces it. Returns how many. */
+// Limits on layouts (a layouts file is untrusted: it may come from anyone).
+const LAYOUT_IMPORT_MAX_BYTES = 1024 * 1024;
+const LAYOUT_MAX_COUNT = 200;
+
+/**
+ * Adds layouts from a file; one with the same name as one of yours replaces it. Nothing changes
+ * unless at least one can be used; items that can't (wrong types, a bad pattern or time format,
+ * over the limit) are left out and counted. Returns { added, skipped }; throws when none can be used.
+ */
 function applyImportedLayouts(data) {
-  const raw = Array.isArray(data) ? data : data && Array.isArray(data.layouts) ? data.layouts : data && typeof data.pattern === 'string' ? [data] : null;
+  const raw = Array.isArray(data) ? data : data && typeof data === 'object' && Array.isArray(data.layouts) ? data.layouts : data && typeof data === 'object' && typeof data.pattern === 'string' ? [data] : null;
   if (!raw) throw new Error('This is not a notepad.md log layouts file.');
   const list = customLayouts().slice();
   let n = 0;
+  let skipped = 0;
+  let full = false;
   for (const item of raw) {
-    if (!item || typeof item !== 'object' || typeof item.pattern !== 'string' || typeof item.name !== 'string' || !item.name.trim()) continue;
-    if (compileLayout(item).error) continue;
-    const same = list.findIndex((d) => d.name.trim().toLowerCase() === item.name.trim().toLowerCase());
-    if (same >= 0) list[same] = cleanLayout(item, list[same].id);
-    else list.push(cleanLayout(item, newLayoutId()));
+    if (!item || typeof item !== 'object' || Array.isArray(item) || typeof item.pattern !== 'string' || typeof item.name !== 'string' || !item.name.trim()) {
+      skipped++;
+      continue;
+    }
+    const clean = cleanLayout(item, 'u:import'); // cut to the stored lengths first, then checked as stored
+    if (clean.pattern !== item.pattern || compileLayout(clean).error) {
+      skipped++;
+      continue;
+    }
+    const same = list.findIndex((d) => d.name.trim().toLowerCase() === clean.name.toLowerCase());
+    if (same < 0 && list.length >= LAYOUT_MAX_COUNT) {
+      skipped++;
+      full = true;
+      continue;
+    }
+    if (same >= 0) list[same] = cleanLayout(clean, list[same].id);
+    else list.push(cleanLayout(clean, newLayoutId()));
     n++;
   }
-  if (!n) throw new Error('The file has no layouts that can be used.');
+  if (!n) throw new Error(full ? 'You already have ' + LAYOUT_MAX_COUNT + ' layouts, the most there can be.' : 'The file has no layouts that can be used.');
   setCustomLayouts(list);
-  return n;
+  return { added: n, skipped, full };
 }
 
 async function importLayouts() {
@@ -326,10 +383,21 @@ async function importLayouts() {
   const path = Array.isArray(sel) ? sel[0] : sel;
   try {
     const file = await invoke('cmd_read_file', { path });
-    const n = applyImportedLayouts(JSON.parse(file.content));
+    const text = String((file && file.content) || '');
+    if (text.length > LAYOUT_IMPORT_MAX_BYTES) throw new Error('The file is over 1 MB: a layouts file is much smaller than that.');
+    let data;
+    try {
+      data = JSON.parse(text.replace(/^﻿/, ''));
+    } catch {
+      throw new Error('This is not a notepad.md log layouts file (it is not valid JSON).');
+    }
+    const r = applyImportedLayouts(data);
     refreshAdvanced();
-    flashFindStatus('Imported ' + n + ' layout' + (n === 1 ? '' : 's') + ' from ' + basename(path) + '.');
+    flashFindStatus(
+      'Imported ' + r.added + ' layout' + (r.added === 1 ? '' : 's') + ' from ' + basename(path) + '.' +
+        (r.skipped ? ' Left out ' + r.skipped + ' that could not be used' + (r.full ? ' (you have ' + LAYOUT_MAX_COUNT + ' layouts, the most there can be)' : '') + '.' : '')
+    );
   } catch (e) {
-    flashFindStatus('Import failed: ' + (e && e.message ? e.message : e));
+    flashFindStatus('Import failed: ' + (e && e.message ? e.message : e) + ' Your layouts have not changed.');
   }
 }

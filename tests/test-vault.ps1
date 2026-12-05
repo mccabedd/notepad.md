@@ -73,7 +73,7 @@ T 'Delete key asks first (path shown, Recycle Bin); the key does not reach the e
 
 # ---------- context menus, in the order of the spec ----------
 $r = J "$P const n=vault.nodes.get(vkey('$VJ\\Inbox.md')); vaultShowMenu(n, 100, 100); await new Promise(r=>setTimeout(r,50)); const t=ctxMenu.textContent; hideContextMenu(); return t"
-T 'File menu items' $r ($r -match 'Open in new tab.*Open to the right.*Make a copy.*Move file to\.\.\..*Bookmark\.\.\..*Merge entire file with\.\.\..*Copy path.*Show in system explorer.*Rename.*Delete')
+T 'File menu items' $r ($r -match 'Open in new tab.*Open to the left.*Make a copy.*Move file to\.\.\..*Bookmark\.\.\..*Merge entire file with\.\.\..*Copy path.*Show in system explorer.*Rename.*Delete')
 $r = J "$P const n=vault.nodes.get(vkey('$VJ\\Journal')); vaultShowMenu(n, 100, 100); await new Promise(r=>setTimeout(r,50)); const t=ctxMenu.textContent; hideContextMenu(); return t"
 T 'Folder menu items' $r ($r -match 'New note.*New folder.*Make a copy.*Move folder to\.\.\..*Search in folder.*Bookmark\.\.\..*Copy path.*Show in system explorer.*Rename\.\.\..*Delete')
 
@@ -111,9 +111,9 @@ T 'A folder cannot be moved into itself' $r ($r -match '^\[false,".+"\]$' -and (
 $r = J "$P await vaultCopy(vault.nodes.get(vkey('$VJ\\data.txt'))); return JSON.stringify([vault.nodes.has(vkey('$VJ\\data copy.txt')), vault.selKey===vkey('$VJ\\data copy.txt')])"
 T 'Make a copy: "data copy.txt" next to it, selected' $r ($r -eq '[true,true]' -and ([IO.File]::ReadAllText("$V\data copy.txt") -eq 'plain text'))
 
-# ---------- open to the right ----------
-$r = J "$P await openPath('$VJ\\data.txt'); setActiveTab(docs[0].id); const first=docs[0].id; await vaultOpenRight('$VJ\\Journal\\Plan.md'); return JSON.stringify([docs[0].id===first, docs.findIndex(d=>d.path && samePath(d.path,'$VJ\\Journal\\Plan.md'))])"
-T 'Open to the right: the new tab goes just after the active one' $r ($r -eq '[true,1]')
+# ---------- open to the left ----------
+$r = J "$P await openPath('$VJ\\data.txt'); setActiveTab(docs[docs.length-1].id); await vaultOpenLeft('$VJ\\Journal\\Plan.md'); return JSON.stringify([docs.findIndex(d=>d.path && samePath(d.path,'$VJ\\Journal\\Plan.md')), samePath(getActive().path,'$VJ\\Journal\\Plan.md')])"
+T 'Open to the left: the new tab goes first (nothing pinned) and is active' $r ($r -eq '[0,true]')
 
 # ---------- merge ----------
 $r = J "$P await openPath('$VJ\\Journal\\Plan copy.md'); const a=getActive(); const ac=a.content; const B='$VJ\\Archive\\2026-01-01.md'; dialogApi.open = async () => B; const p = vaultMerge(vault.nodes.get(vkey('$VJ\\Journal\\Plan copy.md'))); const t = await answer('a'); await answer('ok'); await p; return JSON.stringify([t.includes('A: '), getActive()===a, a.content === ac + (ac.endsWith('\n')?'':'\n') + 'new year', a.dirty])"

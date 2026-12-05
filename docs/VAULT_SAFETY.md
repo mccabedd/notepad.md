@@ -125,6 +125,9 @@ the search box. The results are a list box for screen readers.
   and the next search starts at once.
 - Folders on network drives are listed by Windows' own calls; how quickly they answer depends on the
   network, not the app.
+- A move between a local drive and a network share (SMB) is always a cross-drive move: Windows will
+  not rename across them, so the copy, verify and remove steps above are used, in both directions.
+  `tests/test-vaultsmb.ps1` checks this against a real share.
 
 ## Tests
 - Rust unit tests (`cd src-tauri; cargo test`) cover staging, verification, abort paths, outcomes,

@@ -120,8 +120,8 @@ function Move-AppToTestMonitor {
 $script:ws = $null
 $script:msgId = 0
 
-function Start-App([string]$exe, [string]$file, [int]$port = 9333, [switch]$KeepSession) {
-    Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($script:TestDir) -and $_.ProcessName -match "^(notepad-md|notepad.md|np[0-9]+)$" } | Stop-Process -Force
+function Start-App([string]$exe, [string]$file, [int]$port = $(if ($env:NOTEPADMD_TEST_PORT) { [int]$env:NOTEPADMD_TEST_PORT } else { 9333 }), [switch]$KeepSession) {
+    Get-Process -ErrorAction SilentlyContinue | Where-Object { $pp = $_.Path; $pp -and $pp.StartsWith($script:TestDir) -and $_.ProcessName -match "^(notepad-md|notepad.md|np[0-9]+)$" } | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 800
     $env:NOTEPADMD_DATA_DIR = "$script:TestDir\appdata"
     if (-not $KeepSession) { Remove-Item "$env:NOTEPADMD_DATA_DIR\session.json" -ErrorAction SilentlyContinue }
@@ -231,7 +231,7 @@ function Proc-Windows { return [KB]::ProcWindows([uint32]$script:proc.Id) }
 function Stop-App {
     try { $script:ws.Dispose() } catch {}
     if ($script:proc) { try { Stop-Process -Id $script:proc.Id -Force -ErrorAction SilentlyContinue } catch {} }
-    Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($script:TestDir) -and $_.ProcessName -match "^(notepad-md|notepad.md|np[0-9]+)$" } | Stop-Process -Force
+    Get-Process -ErrorAction SilentlyContinue | Where-Object { $pp = $_.Path; $pp -and $pp.StartsWith($script:TestDir) -and $_.ProcessName -match "^(notepad-md|notepad.md|np[0-9]+)$" } | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
 # True when the app under test edits with CodeMirror (codemirror-prototype branch) rather than the textarea.

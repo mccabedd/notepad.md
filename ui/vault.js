@@ -376,11 +376,13 @@ async function vaultSetExpanded(node, open) {
     vault.expanded.delete(node.key);
     vault.expanded.set(node.key, node.path);
     vaultSaveExpanded();
-    if (node.children === null) {
+    // A read already under way is not started again. When it ends, the row shows whatever the
+    // user chose meanwhile: a folder closed while its contents were still loading stays closed.
+    if (node.children === null && !node.loading) {
       node.loading = true;
       renderVault();
       await vaultLoadChildren(node);
-      await vaultRestoreExpanded(node, vault.loadGen);
+      if (vault.expanded.has(node.key)) await vaultRestoreExpanded(node, vault.loadGen);
     }
   } else {
     vault.expanded.delete(node.key);
@@ -412,10 +414,21 @@ function vaultFlatten() {
   vault.rows = rows;
 }
 
-const VAULT_ICON_DIR =
-  '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M1.5 4.2c0-.7.5-1.2 1.2-1.2h3.4l1.4 1.5h5.8c.7 0 1.2.5 1.2 1.2v6.6c0 .7-.5 1.2-1.2 1.2H2.7c-.7 0-1.2-.5-1.2-1.2z" fill="currentColor" opacity=".85"/></svg>';
+/* Folder icons are the packaged images ui/icons/folder-closed.svg and folder-open.svg, kept byte
+ * for byte as supplied. They are drawn as a CSS mask (styles.css, .vault-folder), never put into the
+ * page as markup, so their shape comes from the file and their colour from the theme. */
 const VAULT_ICON_FILE =
   '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3.5 1.5h6l3 3v10h-9z" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/><path d="M9.5 1.5v3h3M5.5 8h5M5.5 10.5h5" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>';
+
+/** Gives an icon span its picture: a folder (closed or open) or a file. */
+function vaultSetIcon(ico, dir, open) {
+  if (dir) {
+    ico.textContent = '';
+    ico.classList.add('vault-folder');
+    ico.classList.toggle('open', !!open);
+    ico.dataset.icon = open ? 'folder-open' : 'folder-closed';
+  } else ico.innerHTML = VAULT_ICON_FILE;
+}
 
 function vaultActiveKey() {
   const d = typeof getActive === 'function' ? getActive() : null;
@@ -438,7 +451,7 @@ function vaultRowEl(node, depth, opts = {}) {
   }
   const ico = document.createElement('span');
   ico.className = 'vault-ico';
-  ico.innerHTML = node.dir ? VAULT_ICON_DIR : VAULT_ICON_FILE;
+  vaultSetIcon(ico, node.dir, node.dir && !opts.flat && !node.link && vault.expanded.has(node.key));
   row.append(chev, ico);
   if (vault.edit && vault.edit.kind === 'rename' && vault.edit.key === node.key && !opts.flat) {
     row.append(vault.edit.input);
@@ -520,7 +533,7 @@ function vaultRenderWindow() {
       chev.className = 'vault-chev';
       const ico = document.createElement('span');
       ico.className = 'vault-ico';
-      ico.innerHTML = vault.edit.kind === 'folder' ? VAULT_ICON_DIR : VAULT_ICON_FILE;
+      vaultSetIcon(ico, vault.edit.kind === 'folder', false);
       el.append(chev, ico, vault.edit.input);
     } else {
       el = document.createElement('div');
@@ -1270,7 +1283,7 @@ function vaultShowMenu(n, x, y) {
       ]
     : [
         { label: 'Open in new tab', action: () => openPath(n.path) },
-        { label: 'Open to the right', action: () => vaultOpenRight(n.path) },
+        { label: 'Open to the left', action: () => vaultOpenLeft(n.path) },
         'sep',
         { label: 'Make a copy', action: () => vaultCopy(n) },
         { label: 'Move file to...', action: () => vaultMovePrompt(n) },
@@ -1306,19 +1319,40 @@ function vaultShowRootMenu(x, y) {
   showContextMenu(x, y, items);
 }
 
-/** Opens a file and puts its tab just after the active one (pinned tabs stay first). */
-async function vaultOpenRight(path) {
-  const before = getActive();
-  const doc = await openPath(path);
-  if (!doc || !before || doc === before || !docs.includes(before)) return;
-  const rest = docs.filter((d) => d !== doc);
-  const pinned = rest.filter((d) => d.pinned).length;
-  let at = rest.indexOf(before) + 1;
-  at = doc.pinned ? Math.min(at, pinned) : Math.max(at, pinned);
-  rest.splice(at, 0, doc);
-  docs.splice(0, docs.length, ...rest);
-  renderTabs();
-  scheduleSessionSave();
+/** Opens in progress through Open to the left, by file key, so two quick requests make one tab. */
+const vaultOpeningLeft = new Map();
+
+/**
+ * Open to the left: opens a file (or finds its tab, by the usual same-file rule) and puts the tab
+ * first among the unpinned tabs, i.e. at index 0 when nothing is pinned, otherwise just after the
+ * last pinned tab. A tab that is pinned stays where it is. The tab is activated through the
+ * normal path and the keyboard goes to its editor; the split layout is not touched. When the file
+ * cannot be opened, openPath reports it and the tab order and selection stay as they were.
+ */
+function vaultOpenLeft(path) {
+  const k = vkey(path);
+  if (vaultOpeningLeft.has(k)) return vaultOpeningLeft.get(k);
+  const job = (async () => {
+    const doc = await openPath(path);
+    if (!doc || !docs.includes(doc)) return null;
+    if (!doc.pinned) {
+      const rest = docs.filter((d) => d !== doc);
+      let at = 0;
+      rest.forEach((d, i) => {
+        if (d.pinned) at = i + 1;
+      });
+      rest.splice(at, 0, doc);
+      docs.splice(0, docs.length, ...rest);
+    }
+    if (activeId !== doc.id) setActiveTab(doc.id);
+    renderTabs();
+    scheduleSessionSave();
+    focusActivePane();
+    return doc;
+  })();
+  vaultOpeningLeft.set(k, job);
+  job.finally(() => vaultOpeningLeft.delete(k));
+  return job;
 }
 
 /* ---------- mouse in the tree ---------- */
@@ -1337,16 +1371,15 @@ function wireVaultTree() {
     if (!n) return;
     vault.selKey = n.key;
     if (n.dir) {
-      if (e.target.closest('.vault-chev')) vaultSetExpanded(n, !vault.expanded.has(n.key));
+      // One primary click anywhere on a folder row (the disclosure arrow included) toggles it
+      // once. This is the only toggle for mouse clicks; there is no separate arrow handler and
+      // double-click does not toggle again. A link folder is not opened (vaultSetExpanded says why).
+      if (e.button === 0 && !n.link && !e.target.closest('input')) vaultSetExpanded(n, !vault.expanded.has(n.key));
       else vaultRenderWindow();
     } else {
       vaultRenderWindow();
       vaultOpenNode(n);
     }
-  });
-  body.addEventListener('dblclick', (e) => {
-    const n = vaultRowFromEvent(e);
-    if (n && n.dir && !e.target.closest('.vault-chev')) vaultSetExpanded(n, !vault.expanded.has(n.key));
   });
   body.addEventListener('contextmenu', (e) => {
     e.preventDefault();
@@ -1750,7 +1783,7 @@ function vaultRenderResults() {
     head.title = h.link ? h.path + '\n(a link: not followed)' : h.path;
     const ico = document.createElement('span');
     ico.className = 'vault-ico';
-    ico.innerHTML = h.dir ? VAULT_ICON_DIR : VAULT_ICON_FILE;
+    vaultSetIcon(ico, h.dir, false);
     const name = document.createElement('span');
     name.className = 'vault-name';
     name.textContent = h.name;
@@ -1950,7 +1983,7 @@ function wireVaultSearch() {
       ? [{ label: 'Show in tree', action: () => vaultRevealInTree(h.path) }]
       : h.dir
       ? [{ label: 'Show in tree', action: () => vaultRevealInTree(h.path) }, { label: 'Search in folder', action: () => vaultSearchIn({ path: vNorm(h.path), name: h.name }) }]
-      : [{ label: 'Open in new tab', action: () => openPath(h.path) }, { label: 'Open to the right', action: () => vaultOpenRight(h.path) }, { label: 'Show in tree', action: () => vaultRevealInTree(h.path) }];
+      : [{ label: 'Open in new tab', action: () => openPath(h.path) }, { label: 'Open to the left', action: () => vaultOpenLeft(h.path) }, { label: 'Show in tree', action: () => vaultRevealInTree(h.path) }];
     items.push({ label: 'Copy path', submenu: vaultCopyPathMenu(h.path) }, 'sep', { label: 'Show in system explorer', action: () => vaultReveal(h.path) });
     showContextMenu(e.clientX, e.clientY, items);
   });
@@ -2145,4 +2178,142 @@ function initVault() {
   });
   applyNavLayout();
   renderVault();
+}
+
+/* ---------- Save to Vault ---------- */
+
+/** Asks for a file name in the Vault folder. Resolves the name typed, or null when cancelled. */
+function vaultAskSaveName(initial, message) {
+  const dlg = document.getElementById('vault-save-dlg');
+  const input = document.getElementById('vault-save-input');
+  const msg = document.getElementById('vault-save-msg');
+  const go = document.getElementById('vault-save-go');
+  const cancel = document.getElementById('vault-save-cancel');
+  return new Promise((resolve) => {
+    const prevFocus = document.activeElement;
+    const done = (v) => {
+      dlg.classList.add('hidden');
+      go.onclick = cancel.onclick = input.onkeydown = dlg.onkeydown = null;
+      vaultSaveDlgOpen = null;
+      if (prevFocus && prevFocus.focus) prevFocus.focus({ preventScroll: true });
+      resolve(v);
+    };
+    if (vaultSaveDlgOpen) vaultSaveDlgOpen(null);
+    vaultSaveDlgOpen = done;
+    input.value = initial || '';
+    msg.textContent = message || '';
+    dlg.classList.remove('hidden');
+    input.focus();
+    const dot = input.value.lastIndexOf('.');
+    input.setSelectionRange(0, dot > 0 ? dot : input.value.length);
+    go.onclick = () => {
+      const v = input.value.trim();
+      if (!v) {
+        msg.textContent = 'Type a name.';
+        return;
+      }
+      done(v);
+    };
+    cancel.onclick = () => done(null);
+    dlg.onkeydown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        done(null);
+      } else if (e.key === 'Enter' && e.target === input) {
+        e.preventDefault();
+        go.onclick();
+      }
+    };
+  });
+}
+let vaultSaveDlgOpen = null;
+
+/**
+ * Save to Vault (File menu: the active tab; tab menu: the tab clicked). Saves the tab's text as a
+ * new file directly in the Vault folder, with Save As semantics: the tab then points to the new
+ * file and the old file stays on disk as it was. A tab whose file is already directly in the Vault
+ * folder gets an ordinary Save. Nothing replaces an existing file, a folder or a file open in
+ * another tab: the name is asked again. On cancel or any failure the tab keeps its path, text and
+ * unsaved state; only the text actually written counts as saved.
+ */
+async function saveDocToVault(doc) {
+  if (!doc || !docs.includes(doc)) return false;
+  const title = 'Save to Vault';
+  const tell = async (m) => {
+    await appMessage(m + '\n\n"' + tabTitle(doc) + '" was not saved and is unchanged.', { title, kind: 'error' });
+    return false;
+  };
+  const root = settings.vaultRoot ? vNorm(settings.vaultRoot) : '';
+  if (!root) return tell('No Vault folder is chosen. Choose one in the Vault panel (Choose Vault Folder...), then try again.');
+  let kind = null;
+  try {
+    [kind] = await invoke('cmd_vault_kinds', { root: null, paths: [root] });
+  } catch (e) {
+    kind = null;
+  }
+  if (kind === 'link') return tell('The Vault folder "' + root + '" is a link, which the Vault does not follow.');
+  if (kind !== 'dir') return tell('The Vault folder "' + root + '" is not available: it is missing, or its drive or network share is disconnected.');
+  if (doc.path && samePath(vParent(doc.path), root)) return saveDocGeneric(doc);
+
+  let name = doc.path ? basename(doc.path) : /\.[A-Za-z0-9]{1,8}$/.test(tabTitle(doc)) ? tabTitle(doc) : tabTitle(doc) + '.' + langInfo(doc).exts[0];
+  let note = '';
+  for (;;) {
+    name = await vaultAskSaveName(name, note);
+    if (name === null || !docs.includes(doc)) return false;
+    const target = vJoin(root, name);
+    const other = docs.find((d) => d !== doc && d.path && samePath(d.path, target));
+    if (other) {
+      note = '"' + name + '" is open in another tab. Choose another name.';
+      continue;
+    }
+    const snap = doc.content;
+    const out = doc.eol === 'crlf' ? snap.replace(/\n/g, '\r\n') : snap;
+    let res;
+    doc.saving = true;
+    try {
+      res = await invoke('cmd_vault_save_new', { root, name, content: out, encoding: doc.encoding });
+    } catch (err) {
+      doc.saving = false;
+      const m = String(err);
+      if (m.startsWith('EXISTS:')) {
+        note = m.slice(7) + ' Choose another name.';
+        continue;
+      }
+      if (/^(Type a name|That name|Names can|.*reserved by Windows|That name is too long)/.test(m)) {
+        note = m;
+        continue;
+      }
+      return tell('Could not save to the Vault folder:\n' + m);
+    }
+    doc.saving = false;
+    const [path, used] = res;
+    const switchedToUtf8 = used && used !== doc.encoding && doc.encoding === 'latin1';
+    if (used) doc.encoding = used;
+    const langChanged = !doc.langOverride && langForPath(path) !== doc.lang;
+    doc.path = path;
+    doc.savedContent = snap;
+    doc.dirty = doc.content !== snap;
+    let st = null;
+    try {
+      [st] = await invoke('cmd_file_stat', { paths: [path] });
+    } catch (e) {
+      st = null;
+    }
+    setDiskStat(doc, st);
+    doc.conflict = null;
+    doc.missing = false;
+    doc.ignoredDisk = null;
+    if (langChanged) doc.lang = langForPath(path);
+    addRecent(path);
+    updateDiskNotice();
+    renderTabs();
+    if (langChanged && doc.id === activeId) loadActiveDocIntoPanes();
+    updateStatusBar();
+    if (switchedToUtf8 && doc.id === activeId) flashFindStatus('Saved as UTF-8: the text has characters that ANSI (Windows-1252) cannot store.');
+    scheduleSessionSave();
+    if (vault.state === 'ok') vaultRefresh();
+    showToast('Saved to the Vault: ' + basename(path), 2500);
+    return true;
+  }
 }

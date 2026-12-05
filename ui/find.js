@@ -121,9 +121,34 @@ const TS_NUMDATE = /(?<!\d)(\d{1,2})([/.-])(\d{1,2})\2(\d{4})[ T,]+(\d{1,2}):(\d
 const MONTH_NO = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
 const DAY_MS = 86400000;
 
+/**
+ * A time stamp in ms (UTC), or NaN when a part is out of range: 2026-02-30, 25:00 or 12:61 are
+ * not dates, and Date.UTC would quietly roll them over into a real one (2026-03-02) instead.
+ * A leap second (:60) is read as :59.
+ */
 function msOf(y, mo, d, h, mi, s, frac) {
-  const ms = frac ? Math.round(Number('0.' + frac) * 1000) : 0;
-  return Date.UTC(+y, +mo - 1, +d, +h || 0, +mi || 0, +s || 0, ms);
+  y = +y;
+  mo = +mo;
+  d = +d;
+  h = +h || 0;
+  mi = +mi || 0;
+  s = +s || 0;
+  if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && h >= 0 && h <= 23 && mi >= 0 && mi <= 59 && s >= 0 && s <= 60)) return NaN;
+  if (s === 60) s = 59;
+  const ms = frac ? Math.min(999, Math.round(Number('0.' + frac) * 1000)) : 0;
+  const t = Date.UTC(y, mo - 1, d, h, mi, s, ms);
+  const back = new Date(t);
+  // Date.UTC maps years 0-99 to 1900-1999; logs don't have those years, so no fix-up is needed.
+  return back.getUTCDate() === d && back.getUTCMonth() === mo - 1 ? t : NaN;
+}
+
+/** A time of day (no date) in ms, or NaN when out of range. */
+function timeOfDayMs(h, mi, s, frac) {
+  h = +h;
+  mi = +mi;
+  s = +s;
+  if (!(h <= 23 && mi <= 59 && s <= 60)) return NaN;
+  return ((h * 60 + mi) * 60 + Math.min(s, 59)) * 1000 + (frac ? Math.min(999, Math.round(Number('0.' + frac) * 1000)) : 0);
 }
 
 /**
@@ -204,9 +229,10 @@ function lineTimes(doc) {
       continue;
     }
     const m = TS_TIME.exec(head);
-    if (m) {
+    const tod = m ? timeOfDayMs(m[1], m[2], m[3], m[4]) : NaN;
+    if (m && !isNaN(tod)) {
       let base = day === null ? 0 : day;
-      let t = base + ((+m[1] * 60 + +m[2]) * 60 + +m[3]) * 1000 + (m[4] ? Math.round(Number('0.' + m[4]) * 1000) : 0);
+      let t = base + tod;
       // Time-only logs: a jump backwards of more than 12 hours means midnight passed.
       if (lastTimeOnly !== null && t < lastTimeOnly - DAY_MS / 2) {
         day = base + DAY_MS;
@@ -372,11 +398,18 @@ function detectLogLayout(c, doc) {
   const head = (i) => (c.lines[i].length > 4000 ? c.lines[i].slice(0, 4000) : c.lines[i]);
   if (sample.slice(0, 20).some((i) => /^#Fields:/i.test(c.lines[i]))) return 'w3c';
   if (csvColumns(splitCsv(c.lines[sample[0]]).cells)) return 'csv';
-  const tests = {};
+  // Your layouts: how many sample lines fit, counted by layout-worker.js (see layoutRun). Until
+  // that is known the built-in layouts decide; the log is read again when it is.
+  const scores = {};
+  c.detPending = '';
   for (const d of customLayouts()) {
     const k = compileLayout(d);
-    if (k.re) tests[d.id] = (i) => k.re.test(head(i));
+    if (!k.re) continue;
+    const run = layoutRun(c, doc, d, k, 'test', sample.map((i) => c.lines[i]));
+    if (run.status === 'done') scores[d.id] = run.hits / sample.length;
+    else if (run.status === 'running') c.detPending = c.detPending || d.name;
   }
+  const tests = {};
   Object.assign(tests, {
     recording: (i) => LOG_STANDARD.test(head(i)) || LOG_EVENT.test(head(i)),
     java: (i) => !!c.stamps[i] && LOG_JAVA.test(head(i)),
@@ -386,10 +419,13 @@ function detectLogLayout(c, doc) {
   });
   let best = 'generic';
   let bestScore = 0.3; // at least 30% of the lines must fit
-  for (const [id, test] of Object.entries(tests)) {
-    let hits = 0;
-    for (const i of sample) if (test(i)) hits++;
-    const score = hits / sample.length;
+  for (const [id, test] of [...Object.entries(scores), ...Object.entries(tests)]) {
+    let score = test;
+    if (typeof test === 'function') {
+      let hits = 0;
+      for (const i of sample) if (test(i)) hits++;
+      score = hits / sample.length;
+    }
     if (score > bestScore) {
       best = id;
       bestScore = score;
@@ -501,8 +537,33 @@ function layoutDef(id) {
   return d ? { label: d.name, custom: d, multiline: d.unmatched !== 'own', fields: null } : null;
 }
 
-function globToRegExp(glob) {
-  return new RegExp('^' + glob.split('*').map((part) => part.split('?').map(escapeRegExp).join('.')).join('.*') + '$', 'i');
+/**
+ * A file name against a glob (* any run, ? one character; case ignored). No regular expression:
+ * a regex built from a glob such as *a*a*a*a*b backtracks exponentially on a long name (60
+ * characters took over a minute), and the names come from the disk. This is the usual greedy
+ * matcher that only ever goes back to the last *, so it takes at most name x glob steps.
+ */
+function globMatch(glob, name) {
+  const g = glob.toLowerCase();
+  const s = name.toLowerCase();
+  let gi = 0;
+  let si = 0;
+  let star = -1;
+  let mark = 0;
+  while (si < s.length) {
+    if (gi < g.length && (g[gi] === '?' || g[gi] === s[si])) {
+      gi++;
+      si++;
+    } else if (gi < g.length && g[gi] === '*') {
+      star = gi++;
+      mark = si;
+    } else if (star >= 0) {
+      gi = star + 1;
+      si = ++mark;
+    } else return false;
+  }
+  while (gi < g.length && g[gi] === '*') gi++;
+  return gi === g.length;
 }
 
 /** Your layout whose "Use for files named" matches a file's name, or null. */
@@ -511,7 +572,7 @@ function layoutForFile(path) {
   if (!name) return null;
   for (const d of customLayouts()) {
     const globs = String(d.files || '').split(/[;,]+/).map((g) => g.trim()).filter(Boolean);
-    if (globs.some((g) => globToRegExp(g).test(name))) return d.id;
+    if (globs.some((g) => globMatch(g, name))) return d.id;
   }
   return null;
 }
@@ -594,7 +655,7 @@ function compileLayout(def) {
   const key = JSON.stringify([def.pattern, def.timeFormat || '', def.levels || '']);
   let k = layoutCompileCache.get(key);
   if (k) return k;
-  k = { re: null, names: [], named: false, time: null, levels: {}, error: '' };
+  k = { key, re: null, names: [], named: false, time: null, levels: {}, error: '' };
   try {
     for (const part of String(def.levels || '').split(/[,;\n]+/)) {
       if (!part.trim()) continue;
@@ -648,6 +709,8 @@ function compileLayout(def) {
       if (!k.names.length) throw new Error('Put at least one {field} in the pattern, for example {time} {level} {message}.');
       k.re = new RegExp(src);
     }
+    if (k.names.some((nm) => nm === '__proto__')) throw new Error('__proto__ cannot be the name of a field.');
+    if (k.names.length > LAYOUT_MAX_FIELDS) throw new Error('A layout can have up to ' + LAYOUT_MAX_FIELDS + ' fields.');
   } catch (e) {
     k.re = null;
     k.error = e.message || String(e);
@@ -656,13 +719,160 @@ function compileLayout(def) {
   return k;
 }
 
-/** One line read with one of your layouts, or null when it doesn't fit. */
-function parseCustomLine(def, head) {
+/* Your layouts' patterns never run on this thread: a JavaScript regular expression cannot be
+ * stopped once it starts, and a pattern such as /^(\w+\s?)*$/ backtracks for minutes on one line
+ * that almost fits. layout-worker.js runs them; runLayoutJob terminates the worker when it stops
+ * sending heartbeats (one line stuck in the pattern) or runs too long overall, and the log is
+ * then read as Other, with a note in the summary line saying why. */
+const LAYOUT_MAX_FIELDS = 50;
+const LAYOUT_STALL_MS = 2000; // no heartbeat this long: stopped
+const LAYOUT_TOTAL_MS = 60000; // a whole file, at most
+const stoppedLayouts = new Map(); // doc id + layout key -> why it was stopped (until the layouts change)
+let stoppedLayoutsVer = -1;
+const layoutRunText = new WeakMap(); // tab -> the line index its layout runs were started for
+
+/**
+ * A worker's 'groups' result as fields per line: at(i) is null when line i doesn't fit, otherwise
+ * its fields { name: text } (an object without a prototype, so a field named __proto__ is just a field).
+ */
+function layoutFields(names, start, vals) {
+  return {
+    at(i) {
+      const s = start[i];
+      if (s === undefined || s < 0) return null;
+      const o = Object.create(null);
+      for (let x = 0; x < names.length; x++) o[names[x]] = vals[s + x];
+      return o;
+    },
+  };
+}
+
+/** Runs a compiled layout over lines in a worker:{ status: 'running' | 'done' | 'stopped' | 'error', hits, out, reason, cancel }. */
+function runLayoutJob(k, lines, mode, onEnd) {
+  const job = { status: 'running', hits: 0, out: null, reason: '', cancel: null };
+  let worker;
+  try {
+    worker = new Worker('layout-worker.js');
+  } catch (e) {
+    job.status = 'error';
+    job.reason = 'could not start: ' + ((e && e.message) || e);
+    setTimeout(() => onEnd(job), 0);
+    return job;
+  }
+  const start = Date.now();
+  let beat = start;
+  const finish = (status, reason) => {
+    if (job.status !== 'running') return;
+    clearInterval(watch);
+    worker.terminate();
+    job.status = status;
+    job.reason = reason || '';
+    onEnd(job);
+  };
+  const watch = setInterval(() => {
+    const now = Date.now();
+    if (now - beat > LAYOUT_STALL_MS) finish('stopped', 'one line took over ' + LAYOUT_STALL_MS / 1000 + ' seconds');
+    else if (now - start > LAYOUT_TOTAL_MS) finish('stopped', 'the file took over ' + LAYOUT_TOTAL_MS / 1000 + ' seconds');
+  }, 250);
+  worker.onmessage = (ev) => {
+    const d = ev.data || {};
+    beat = Date.now();
+    if (d.error) finish('error', d.error);
+    else if (d.done) {
+      job.hits = d.hits;
+      job.out = d.start ? layoutFields(k.names, d.start, d.vals) : null;
+      finish('done');
+    }
+  };
+  worker.onerror = (ev) => {
+    ev.preventDefault();
+    finish('error', ev.message || 'the worker failed');
+  };
+  job.cancel = () => finish('cancelled');
+  worker.postMessage({ source: k.re.source, flags: k.re.flags, names: k.names, named: k.named, lines, mode, max: 4000 });
+  return job;
+}
+
+/**
+ * The result of a layout's pattern over a tab's lines (mode 'groups': every line, for reading the
+ * log; 'test': the sample lines detection looks at). Started on first use and cached with the line
+ * index, so an edit to the tab starts again; while it runs the log is read without it, and when it
+ * ends the tab's log view is read again.
+ */
+function layoutRun(c, doc, d, k, mode, lines) {
+  if (stoppedLayoutsVer !== layoutsVersion) {
+    stoppedLayouts.clear();
+    stoppedLayoutsVer = layoutsVersion;
+  }
+  const prev = layoutRunText.get(doc);
+  if (prev && prev !== c) cancelLayoutRuns(doc); // the tab's text has changed: its old runs are no use
+  layoutRunText.set(doc, c);
+  if (!c.layoutRuns) c.layoutRuns = new Map();
+  const key = mode + '\u0000' + k.key;
+  let job = c.layoutRuns.get(key);
+  if (job) return job;
+  const why = stoppedLayouts.get(doc.id + '\u0000' + k.key);
+  if (why) {
+    job = { status: 'stopped', reason: why, hits: 0, out: null };
+    c.layoutRuns.set(key, job);
+    return job;
+  }
+  job = runLayoutJob(k, lines, mode, (j) => {
+    if (j.status === 'cancelled') {
+      if (c.layoutRuns.get(key) === j) c.layoutRuns.delete(key);
+      return;
+    }
+    if (j.status === 'stopped') {
+      stoppedLayouts.set(doc.id + '\u0000' + k.key, j.reason);
+      flashFindStatus('Layout “' + d.name + '” was stopped: ' + j.reason + ' in ' + tabTitle(doc) + '. Lines are read as Other.');
+    }
+    if (lineCache.get(doc) !== c) return; // the tab has changed since
+    // A detection check that leaves the same layout detected doesn't need the log read again
+    // (reading a large log is the costly part): only the summary's "checking…" note changes.
+    if (mode === 'test' && c.log && c.log.detected && c.detVer === layoutsVersion) {
+      const before = c.log.detected;
+      c.detected = detectLogLayout(c, doc);
+      if (c.detected === before) {
+        c.log.detected = c.detected;
+        if (/^checking your layout/.test(c.log.note)) c.log.note = c.detPending ? 'checking your layout “' + c.detPending + '”…' : '';
+        // The rows are the same: only the summary line (its note) needs drawing again.
+        if (getActive() === doc && advancedActive()) {
+          updateLogSummary();
+          updateAdvancedMinHeight();
+        }
+        return;
+      }
+    }
+    c.log = null;
+    c.detected = null;
+    if (getActive() === doc && advancedActive()) refreshAdvanced();
+  });
+  c.layoutRuns.set(key, job);
+  return job;
+}
+
+/** The tab's log reading once its layout workers have finished (or after timeoutMs). */
+async function layoutRunsSettled(doc, timeoutMs = 70000) {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const info = logInfo(doc);
+    const c = layoutRunText.get(doc);
+    const busy = !!c && !!c.layoutRuns && [...c.layoutRuns.values()].some((j) => j.status === 'running');
+    if (!busy || Date.now() > end) return info;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+/** Stops a tab's running layout workers (its text changed, or it closed). */
+function cancelLayoutRuns(doc) {
+  const c = layoutRunText.get(doc);
+  if (c && c.layoutRuns) for (const j of [...c.layoutRuns.values()]) if (j.cancel && j.status === 'running') j.cancel();
+}
+
+/** One line read with one of your layouts, from its fields as the worker found them (vals), or null when it doesn't fit. */
+function parseCustomLine(def, head, vals) {
   const k = compileLayout(def);
-  if (!k.re) return null;
-  const m = k.re.exec(head);
-  if (!m) return null;
-  const vals = k.named ? m.groups || {} : Object.fromEntries(k.names.map((nm, x) => [nm, m[x + 1]]));
+  if (!k.re || !vals) return null;
   let ts = '';
   let lvRaw;
   let src = '';
@@ -707,8 +917,24 @@ function logInfo(doc) {
     c.detected = detectLogLayout(c, doc);
     c.detVer = layoutsVersion;
   }
-  const id = want !== 'auto' ? want : c.detected;
-  const def = layoutDef(id) || LOG_LAYOUTS.generic;
+  let id = want !== 'auto' ? want : c.detected;
+  let def = layoutDef(id) || LOG_LAYOUTS.generic;
+  // Your layouts: each line's fields come from layout-worker.js. While it runs, or if it was
+  // stopped, the log is read as Other and the summary line says so (note).
+  let customVals = null;
+  let customId = '';
+  let note = c.detPending && want === 'auto' ? 'checking your layout “' + c.detPending + '”…' : '';
+  if (def.custom) {
+    customId = id;
+    const k = compileLayout(def.custom);
+    const run = k.re ? layoutRun(c, doc, def.custom, k, 'groups', c.lines) : { status: 'error', reason: k.error };
+    if (run.status === 'done') customVals = run.out;
+    else {
+      note = run.status === 'running' ? 'reading with “' + def.custom.name + '”…' : '“' + def.custom.name + '” was stopped: ' + run.reason + '; read as Other';
+      id = 'generic';
+      def = LOG_LAYOUTS.generic;
+    }
+  }
   const multiline = !!def.multiline;
   const n = c.lines.length;
   const fields = new Array(n);
@@ -807,7 +1033,7 @@ function logInfo(doc) {
     } else if (id === 'syslog') e = parseSyslogLine(head);
     else if (id === 'web') e = parseWebLine(head);
     else if (id === 'json') e = parseJsonLine(head);
-    else if (def.custom) e = parseCustomLine(def.custom, head);
+    else if (def.custom) e = parseCustomLine(def.custom, head, customVals.at(i));
     if (!e) e = parseCommonLine(head, i, c);
     if (!e && parent >= 0 && !c.stamps[i] && (multiline || LOG_CONTINUES.test(line))) {
       cont(i);
@@ -852,7 +1078,7 @@ function logInfo(doc) {
     fieldCols.push({ key, name, label: FIELD_LABELS[name] || name, def: shown.includes(name) });
   }
   const colByKey = new Map(fieldCols.map((x) => [x.key, x]));
-  c.log = { stamp, time, level, source, review, kind, counts, entries, detailed, layout: id, detected: c.detected, fields, msgs, parentOf, ftime, fieldCols, colByKey };
+  c.log = { stamp, time, level, source, review, kind, counts, entries, detailed, layout: id, customId, note, detected: c.detected, fields, msgs, parentOf, ftime, fieldCols, colByKey };
   c.logWant = want;
   c.logVer = layoutsVersion;
   return c.log;
@@ -956,7 +1182,7 @@ function syncLayoutSelect(info) {
   const want = findState.logLayout || 'auto';
   const opt = ([k, l]) => '<option value="' + escapeAttr(k) + '">' + escapeHtml(l) + '</option>';
   const mine = customLayouts();
-  const current = layoutDef(info.layout);
+  const current = layoutDef(info.customId || info.layout);
   const actions = [['__new', 'New layout…']];
   if (current && current.custom) actions.push(['__edit', 'Edit “' + current.label + '”…']);
   actions.push(['__import', 'Import layouts…']);
@@ -989,7 +1215,7 @@ function updateLogSummary() {
   const s = info.detailed
     ? name + ' · ' + fmtCount(info.entries) + ' entries: ' + fmtCount(k.error) + ' errors, ' + fmtCount(k.warning) + ' warnings, ' + fmtCount(k.info) + ' info, ' + fmtCount(k.debug) + ' debug, ' + fmtCount(k.trace) + ' trace, ' + fmtCount(k.other + k.event) + ' other.'
     : name + ' · ' + fmtCount(info.entries) + ' entries: ' + fmtCount(k.error) + ' errors, ' + fmtCount(k.warning) + ' warnings, ' + fmtCount(k.info) + ' info, ' + fmtCount(k.debug + k.trace) + ' debug, ' + fmtCount(k.event + k.other) + ' events/other.';
-  advLogSummary.textContent = s + ' Explicit error and warning levels are not a diagnosis.';
+  advLogSummary.textContent = (info.note ? '(' + info.note + ') ' : '') + s + ' Explicit error and warning levels are not a diagnosis.';
   advLogSummary.title = advLogSummary.textContent;
   const sel = findState.levels;
   advLevelsBtn.textContent = (sel.has('All') ? 'Choose levels' : [...sel].map((key) => (logLevelOptions(info).find((o) => o[0] === key) || [key, key])[1]).join(', ')) + ' ▾';
@@ -1070,7 +1296,7 @@ function parseBound(text, isTo, c) {
     unit = m[7] ? 1 : m[6] ? 1000 : 60000;
   } else if ((m = /^(\d{1,2}):(\d{2})(?::(\d{2})(?:[.,](\d{1,3}))?)?$/.exec(s))) {
     if (c.firstDay === null) return { error: 'A time on its own (' + s + ') needs timestamps in the file, and none were found.' };
-    start = c.firstDay + ((+m[1] * 60 + +m[2]) * 60 + (+m[3] || 0)) * 1000 + (m[4] ? Math.round(Number('0.' + m[4]) * 1000) : 0);
+    start = c.firstDay + timeOfDayMs(m[1], m[2], m[3] || 0, m[4]);
     unit = m[4] ? 1 : m[3] ? 1000 : 60000;
     timeOnly = true;
   }
@@ -3166,7 +3392,7 @@ function wireFind() {
       advLayout.value = findState.logLayout || 'auto'; // an action, not a layout
       const info = logInfo(getActive());
       if (v === '__new') openLayoutDialog(null);
-      else if (v === '__edit') openLayoutDialog(info.layout);
+      else if (v === '__edit') openLayoutDialog(info.customId || info.layout);
       else if (v === '__import') importLayouts();
       else if (v === '__export') exportLayouts();
       return;

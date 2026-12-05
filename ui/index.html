@@ -370,6 +370,17 @@
       <div class="modal-foot"><span class="spacer"></span><button id="goto-cancel">Cancel</button><button id="goto-go" class="primary">Go</button></div>
     </div>
   </div>
+  <div id="vault-save-dlg" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="vault-save-title">
+    <div class="modal-panel goto-panel">
+      <div class="modal-head"><span id="vault-save-title">Save to Vault</span></div>
+      <div class="goto-body">
+        <label for="vault-save-input" id="vault-save-label">File name in the Vault folder</label>
+        <input id="vault-save-input" type="text" spellcheck="false" autocomplete="off" />
+        <div id="vault-save-msg" class="goto-msg" role="alert"></div>
+      </div>
+      <div class="modal-foot"><span class="spacer"></span><button id="vault-save-cancel">Cancel</button><button id="vault-save-go" class="primary">Save</button></div>
+    </div>
+  </div>
   <div id="translate-dlg" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="translate-dlg-title">
     <div class="modal-panel goto-panel translate-panel">
       <div class="modal-head"><span id="translate-dlg-title">Translate to</span></div>
@@ -397,7 +408,7 @@
       </div>
       <div class="about-body">
         <img src="app-icon.png" alt="" width="64" height="64" />
-        <div class="about-name">notepad.md <span id="about-version">v2.1.3</span></div>
+        <div class="about-name">notepad.md <span id="about-version">v2.1.4</span></div>
         <a href="https://github.com/mccabedd/notepad.md" id="about-link">https://github.com/mccabedd/notepad.md</a>
         <div>Created by David McCabe</div>
         <button id="about-update" class="primary">Check for Updates</button>

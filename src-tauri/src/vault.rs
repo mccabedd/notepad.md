@@ -731,6 +731,58 @@ pub fn create_folder(v: &Vault, dir: &Path, name: &str) -> Result<PathBuf, Strin
     Ok(p)
 }
 
+/* ---------------- save to vault ---------------- */
+
+/// Save to Vault: writes a document as a NEW file directly in the Vault folder. The bytes go to a
+/// staging file first (created new, written and flushed), which is then renamed to the chosen name
+/// without replacing anything, so a file that appears under that name in the meantime is kept and
+/// the staging file is removed. An error that starts with "EXISTS:" means the name is taken.
+pub fn save_new_in_root(v: &Vault, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let n = validate_name(name)?;
+    let root = v.root.clone();
+    let _pin = v.pin_dir(&root).map_err(|e| if e.starts_with("It no longer") { "The Vault folder is not available.".into() } else { e })?;
+    let target = root.join(&n);
+    if exists(&target) {
+        return Err(format!("EXISTS:\"{n}\" already exists in the Vault folder."));
+    }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let stage = root.join(format!(".notepadmd-save-{}-{:x}.tmp", std::process::id(), nanos));
+    let write = || -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&stage)?;
+        if fault("save_write_fail").is_some() {
+            return Err(std::io::Error::other("simulated write failure"));
+        }
+        f.write_all(bytes)?;
+        f.sync_all()
+    };
+    if let Err(e) = write() {
+        let _ = fs::remove_file(&stage);
+        return Err(friendly_error(&e));
+    }
+    if fault("save_race").is_some() {
+        // Simulated: another program creates the target between the check and the commit.
+        let _ = fs::write(&target, b"created by someone else");
+    }
+    if let Err(e) = move_no_replace(&stage, &target) {
+        let _ = fs::remove_file(&stage);
+        // 80 / 183: ERROR_FILE_EXISTS / ERROR_ALREADY_EXISTS
+        if e.kind() == std::io::ErrorKind::AlreadyExists || matches!(e.raw_os_error(), Some(80) | Some(183)) {
+            return Err(format!("EXISTS:\"{n}\" was created in the Vault folder just now by something else; it was not replaced."));
+        }
+        return Err(friendly_error(&e));
+    }
+    Ok(target)
+}
+
+#[tauri::command]
+pub async fn cmd_vault_save_new(root: String, name: String, content: String, encoding: Option<String>) -> Result<(String, &'static str), String> {
+    blocking(move || {
+        let (bytes, used) = crate::fileio::encode(&content, encoding.as_deref().unwrap_or("utf8"));
+        save_new_in_root(&Vault::open(Path::new(&root))?, &name, &bytes).map(|p| (p.to_string_lossy().into_owned(), used))
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn cmd_vault_create_note(root: String, dir: String, name: String) -> Result<String, String> {
     blocking(move || create_note(&Vault::open(Path::new(&root))?, Path::new(&dir), &name).map(|p| p.to_string_lossy().into_owned())).await

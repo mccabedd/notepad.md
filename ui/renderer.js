@@ -1938,6 +1938,7 @@ function buildMenu(el, items, isSub) {
     if (item.disabled) b.disabled = true;
     b.addEventListener('mousedown', (e) => e.preventDefault());
     if (item.submenu) {
+      b._submenu = item.submenu;
       const open = () => openSubMenu(b, item.submenu);
       b.addEventListener('mouseenter', open);
       b.addEventListener('click', open);
@@ -1965,6 +1966,7 @@ function openSubMenu(anchor, items) {
   const win = doc.defaultView || window;
   subMenuEl = doc.createElement('div');
   subMenuEl.className = 'ctx-menu';
+  subMenuEl._items = items;
   doc.body.appendChild(subMenuEl);
   buildMenu(subMenuEl, items, true);
   const r = anchor.getBoundingClientRect();
@@ -2003,7 +2005,11 @@ async function showSpellMenu(x, y, word, replace, extra) {
     ? list.map((s) => ({ label: s, bold: true, disabled: !replace, action: () => replace && replace(s) }))
     : [{ label: 'No suggestions', disabled: true }];
   if (!replace && list.length) items.push({ label: '(edit the text in the editor pane to correct it)', disabled: true });
+  // A submenu (Translate) opened while the suggestions were loading stays open in the new menu.
+  const openSub = subMenuEl && subMenuEl._items;
   showContextMenu(x, y, [...items, ...tail]);
+  const anchor = openSub && [...ctxMenu.querySelectorAll('button')].find((b) => b._submenu === openSub);
+  if (anchor) openSubMenu(anchor, openSub);
 }
 
 /* ---------- document <-> panes sync ---------- */
@@ -2748,6 +2754,7 @@ function showTabMenu(x, y, doc) {
   showContextMenu(x, y, [
     { label: 'Save', icon: '\u{1F5AB}', gesture: doc.id === activeId ? 'Ctrl+S' : '', action: () => saveDocGeneric(doc) },
     { label: 'Save As...', icon: '\u{1F5AB}', gesture: doc.id === activeId ? 'Ctrl+Shift+S' : '', action: () => saveDocGeneric(doc, true) },
+    { label: 'Save to Vault...', action: () => saveDocToVault(doc) },
     { label: 'Save All', gesture: 'Ctrl+Alt+S', disabled: !docs.some((d) => d.dirty), action: () => saveAll() },
     { label: 'Reload from Disk', icon: '⟳', disabled: !doc.path, action: () => (doc.id === activeId ? reloadActiveFromDisk() : (setActiveTab(doc.id), reloadActiveFromDisk())) },
     'sep',
@@ -2835,6 +2842,7 @@ function addDocAndActivate(doc) {
 function removeDoc(id) {
   const idx = docs.findIndex((d) => d.id === id);
   if (idx === -1) return;
+  if (typeof cancelLayoutRuns === 'function') cancelLayoutRuns(docs[idx]); // a log layout still reading it
   docs.splice(idx, 1);
   if (docs.length === 0) {
     const doc = newUntitledDoc(); // the last tab was closed: a blank one, like any new tab
@@ -3175,6 +3183,8 @@ async function restoreWindow() {
   try {
     if (g && g.w >= 300 && g.h >= 200) {
       let onScreen = true;
+      let gw = g.w;
+      let gh = g.h;
       try {
         const mons = await tw.availableMonitors();
         onScreen = mons.some(
@@ -3184,17 +3194,26 @@ async function restoreWindow() {
             g.y >= m.position.y - 10 &&
             g.y < m.position.y + m.size.height - 80
         );
+        if (!onScreen) {
+          // Its screen is gone (unplugged, or a remote session with another layout): it is centred on
+          // the main screen, so it must also fit there, or its frame and title bar end up off-screen.
+          const pm = (await tw.primaryMonitor()) || mons[0];
+          if (pm) {
+            gw = Math.max(300, Math.min(gw, Math.round(pm.size.width * 0.9)));
+            gh = Math.max(200, Math.min(gh, Math.round(pm.size.height * 0.85)));
+          }
+        }
       } catch (e) {
         /* assume visible */
       }
       // Move first, then size: moving onto a monitor with different scaling (say 100% -> 125%)
       // makes Windows rescale the window, which used to make it grow on every start.
       if (onScreen) await w.setPosition(new dpi.PhysicalPosition(g.x, g.y));
-      await w.setSize(new dpi.PhysicalSize(g.w, g.h));
+      await w.setSize(new dpi.PhysicalSize(gw, gh));
       if (!onScreen) await w.center();
       try {
         const s = await w.innerSize();
-        if (s.width !== g.w || s.height !== g.h) await w.setSize(new dpi.PhysicalSize(g.w, g.h)); // rescaled late
+        if (s.width !== gw || s.height !== gh) await w.setSize(new dpi.PhysicalSize(gw, gh)); // rescaled late
       } catch (e) {
         /* keep what we have */
       }
@@ -3217,6 +3236,9 @@ function trackWindow(w) {
   const update = async () => {
     try {
       if (await w.isMinimized()) return;
+      // Side by side is temporary: keep the place from before it, so closing the app while the
+      // windows are side by side doesn't make the next start open in half the screen.
+      if (typeof sideBySide !== 'undefined' && sideBySide) return;
       if (await w.isMaximized()) {
         windowState = { ...(windowState || {}), maximized: true };
       } else {
@@ -4321,6 +4343,7 @@ function wireMenuListeners() {
   listen('menu-open', () => openFile());
   listen('menu-save', () => saveActive());
   listen('menu-save-as', () => saveActiveAs());
+  listen('menu-save-to-vault', () => saveDocToVault(getActive()));
   listen('menu-save-all', () => saveAll());
   listen('menu-reopen-closed', () => reopenClosedTab());
   listen('menu-reload-file', () => reloadActiveFromDisk());
