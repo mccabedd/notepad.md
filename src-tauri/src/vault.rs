@@ -777,7 +777,7 @@ pub fn save_new_in_root(v: &Vault, name: &str, bytes: &[u8]) -> Result<PathBuf, 
 #[tauri::command]
 pub async fn cmd_vault_save_new(root: String, name: String, content: String, encoding: Option<String>) -> Result<(String, &'static str), String> {
     blocking(move || {
-        let (bytes, used) = crate::fileio::encode(&content, encoding.as_deref().unwrap_or("utf8"));
+        let (bytes, used) = crate::fileio::encode(&content, encoding.as_deref().unwrap_or("utf8"))?;
         save_new_in_root(&Vault::open(Path::new(&root))?, &name, &bytes).map(|p| (p.to_string_lossy().into_owned(), used))
     })
     .await

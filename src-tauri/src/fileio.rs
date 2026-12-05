@@ -36,57 +36,206 @@ fn cp1252_encode(content: &str) -> Option<Vec<u8>> {
     content.chars().map(cp1252_byte).collect()
 }
 
-/// Returns the text and the encoding name the page keeps for saving it back
-/// (utf8, utf8bom, utf16le, utf16be, or latin1 = Windows ANSI / Windows-1252).
+/// Said when a file is refused; the file itself is never touched by a refused open.
+const NOT_CHANGED: &str = "It was not opened, and the file has not been changed.";
+
+/// Well-known binary file signatures (the start of the file). An extension is never used.
+const BINARY_SIGNATURES: &[&[u8]] = &[
+    b"MZ",                                    // Windows programs and libraries (checked further below)
+    b"\x7FELF",                               // Linux programs
+    b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08", // ZIP, and Office / JAR / APK files built on it
+    b"\x89PNG\r\n\x1A\n",
+    b"GIF87a", b"GIF89a",
+    b"\xFF\xD8\xFF",                          // JPEG
+    b"%PDF-",
+    b"\x1F\x8B",                              // gzip
+    b"Rar!\x1A\x07",
+    b"7z\xBC\xAF\x27\x1C",
+    b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1",      // old Office documents
+    b"SQLite format 3\x00",
+    b"\xCA\xFE\xBA\xBE",                      // Java class / macOS universal binary
+    b"\x00asm",                               // WebAssembly
+    b"wOFF", b"wOF2", b"OTTO",                // fonts
+];
+
+fn has_binary_signature(b: &[u8]) -> bool {
+    BINARY_SIGNATURES.iter().any(|sig| {
+        if !b.starts_with(sig) {
+            return false;
+        }
+        if *sig == b"MZ" {
+            // "MZ" can start ordinary text: only a real program header counts (offset of "PE\0\0" at 0x3C).
+            if b.len() < 0x40 {
+                return false;
+            }
+            let pe = u32::from_le_bytes([b[0x3C], b[0x3D], b[0x3E], b[0x3F]]) as usize;
+            return pe + 4 <= b.len() && &b[pe..pe + 4] == b"PE\0\0";
+        }
+        true
+    })
+}
+
+/// Bytes that ordinary text never needs: C0 controls other than tab, LF, VT, FF, CR and ESC, and DEL.
+fn is_odd_control(c: u8) -> bool {
+    (c < 0x20 && !matches!(c, 0x09 | 0x0A | 0x0B | 0x0C | 0x0D | 0x1B)) || c == 0x7F
+}
+
+/// Text that contains NUL bytes is still text when the NULs are few and local (a run of 33 in the
+/// middle of a note, a stray NUL in a log): everything else must be valid UTF-8, the NULs must sit
+/// in a handful of runs and make up a minority of the file, and most of the other bytes must be
+/// printable. Data padded with zeros all through it (records, images, programs) fails at least one.
+fn nul_text_is_plausible(b: &[u8]) -> bool {
+    let nuls = b.iter().filter(|&&c| c == 0).count();
+    if nuls * 2 >= b.len() {
+        return false;
+    }
+    let mut runs = 0;
+    let mut prev_nul = false;
+    for &c in b {
+        if c == 0 && !prev_nul {
+            runs += 1;
+        }
+        prev_nul = c == 0;
+    }
+    if runs > 8 {
+        return false;
+    }
+    if std::str::from_utf8(b).is_err() {
+        return false;
+    }
+    let printable = b.iter().filter(|&&c| c >= 0x20 && c != 0x7F || matches!(c, 0x09 | 0x0A | 0x0D)).count();
+    printable * 2 >= b.len()
+}
+
+/// Bytes that are not UTF-8 are read as Windows ANSI only when they look like Western text:
+/// few odd control bytes and at least half plain ASCII. Patterned data (all 0xFF) has far more
+/// high bytes than any Western-language text, and random or compressed data has about one odd
+/// control byte in ten. The limit on high bytes is loose on purpose: a short line of accented
+/// words with smart quotes can be a third high bytes, and v2.1.4 opened every such file.
+fn ansi_text_is_plausible(b: &[u8]) -> bool {
+    let odd = b.iter().filter(|&&c| is_odd_control(c)).count();
+    let high = b.iter().filter(|&&c| c >= 0x80).count();
+    odd * 20 <= b.len() && high * 2 <= b.len()
+}
+
+/// UTF-16 without a byte order mark, recognised only from strong evidence: an even length, one
+/// byte of almost every pair zero (ASCII-range text) and the other almost never, and the whole
+/// file decoding strictly. Returns true for little-endian.
+fn bomless_utf16(b: &[u8]) -> Option<bool> {
+    if b.len() < 16 || b.len() % 2 != 0 {
+        return None;
+    }
+    let pairs = b.len() / 2;
+    let zero_even = b.iter().step_by(2).filter(|&&c| c == 0).count();
+    let zero_odd = b.iter().skip(1).step_by(2).filter(|&&c| c == 0).count();
+    let le = if zero_odd * 10 >= pairs * 7 && zero_even * 20 <= pairs {
+        true
+    } else if zero_even * 10 >= pairs * 7 && zero_odd * 20 <= pairs {
+        false
+    } else {
+        return None;
+    };
+    let units = utf16_units(b, le);
+    let s = String::from_utf16(&units).ok()?;
+    // Plausible text: hardly any odd control characters once decoded.
+    let odd = s.chars().filter(|&c| (c as u32) < 0x80 && is_odd_control(c as u8)).count();
+    (odd * 20 <= s.chars().count()).then_some(le)
+}
+
+fn utf16_units(b: &[u8], le: bool) -> Vec<u16> {
+    b.chunks_exact(2).map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) }).collect()
+}
+
+/// Strict UTF-16: an odd trailing byte or an unpaired surrogate is refused rather than dropped or
+/// replaced, because saving the text back could not reproduce those bytes.
+fn decode_utf16(b: &[u8], le: bool, what: &str) -> Result<String, String> {
+    if b.len() % 2 != 0 {
+        return Err(format!("This {what} file has an odd number of bytes (a stray byte at the end), so it can't be saved back exactly. {NOT_CHANGED}"));
+    }
+    String::from_utf16(&utf16_units(b, le)).map_err(|_| format!("This {what} file contains broken characters (unpaired surrogates) that can't be saved back exactly. {NOT_CHANGED}"))
+}
+
+/// Returns the text and the encoding name the page keeps for saving it back: utf8, utf8bom,
+/// utf16le, utf16be (with a byte order mark), utf16le-nobom, utf16be-nobom, or latin1 (Windows
+/// ANSI / Windows-1252; the name stays "latin1" so saved sessions still match).
+///
+/// Every accepted file decodes to text that `encode` turns back into exactly the same bytes.
+/// Anything that could not be written back exactly is refused (with the file untouched), never
+/// repaired, replaced or truncated: NUL and other control characters are kept as text.
 pub fn decode(bytes: &[u8]) -> Result<(String, &'static str), String> {
+    // UTF-32 before UTF-16: FF FE 00 00 also starts with the UTF-16 LE mark.
+    if bytes.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) || bytes.starts_with(&[0x00, 0x00, 0xFE, 0xFF]) {
+        return Err(format!("This file is UTF-32 text, which notepad.md does not support. {NOT_CHANGED}"));
+    }
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         return String::from_utf8(bytes[3..].to_vec())
             .map(|s| (s, "utf8bom"))
-            .map_err(|_| "File has a UTF-8 marker but is not valid UTF-8".into());
+            .map_err(|_| format!("This file starts with a UTF-8 marker but contains bytes that are not valid UTF-8, so it can't be saved back exactly. {NOT_CHANGED}"));
     }
     if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
         let le = bytes[0] == 0xFF;
-        let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) })
-            .collect();
-        return String::from_utf16(&units)
-            .map(|s| (s, if le { "utf16le" } else { "utf16be" }))
-            .map_err(|_| "File is not valid UTF-16".into());
+        return decode_utf16(&bytes[2..], le, "UTF-16").map(|s| (s, if le { "utf16le" } else { "utf16be" }));
+    }
+    if bytes.is_empty() {
+        return Ok((String::new(), "utf8"));
+    }
+    if has_binary_signature(bytes) {
+        return Err(format!("This is a binary file (a program, archive, image or similar), not text. {NOT_CHANGED}"));
     }
     if bytes.contains(&0) {
-        return Err("This looks like a binary file, not text".into());
+        if let Some(le) = bomless_utf16(bytes) {
+            return decode_utf16(bytes, le, "UTF-16").map(|s| (s, if le { "utf16le-nobom" } else { "utf16be-nobom" }));
+        }
+        if nul_text_is_plausible(bytes) {
+            // Valid UTF-8 was checked above.
+            return Ok((String::from_utf8(bytes.to_vec()).unwrap_or_default(), "utf8"));
+        }
+        return Err(format!("This looks like a binary file, not text. {NOT_CHANGED}"));
     }
     match String::from_utf8(bytes.to_vec()) {
         Ok(s) => Ok((s, "utf8")),
-        // Not UTF-8: Windows ANSI (Windows-1252). The name stays "latin1" so saved sessions still match.
-        Err(_) => Ok((cp1252_decode(bytes), "latin1")),
+        Err(_) if ansi_text_is_plausible(bytes) => Ok((cp1252_decode(bytes), "latin1")),
+        Err(_) => Err(format!("This looks like a binary file, not text. {NOT_CHANGED}")),
     }
 }
 
-/// Bytes to write, and the encoding actually used. ANSI text containing a character ANSI cannot
-/// hold is saved as UTF-8 instead (nothing is lost); the caller tells the user.
-pub fn encode(content: &str, encoding: &str) -> (Vec<u8>, &'static str) {
-    match encoding {
+/// Said by `encode` when the text can't be stored in the file's encoding: the page asks the user
+/// before saving it in another encoding (never as a side effect of Save).
+pub const NEEDS_CONVERSION: &str = "NEEDS_CONVERSION";
+
+/// The bytes to write for `content` in `encoding`. ANSI text holding a character ANSI cannot
+/// store is refused with NEEDS_CONVERSION; the page then asks whether to save it as UTF-8.
+pub fn encode(content: &str, encoding: &str) -> Result<(Vec<u8>, &'static str), String> {
+    Ok(match encoding {
         "utf8bom" => {
             let mut v = vec![0xEF, 0xBB, 0xBF];
             v.extend_from_slice(content.as_bytes());
             (v, "utf8bom")
         }
-        "utf16le" | "utf16be" => {
-            let le = encoding == "utf16le";
-            let mut v = if le { vec![0xFF, 0xFE] } else { vec![0xFE, 0xFF] };
+        "utf16le" | "utf16be" | "utf16le-nobom" | "utf16be-nobom" => {
+            let le = encoding.starts_with("utf16le");
+            let bom = !encoding.ends_with("-nobom");
+            let mut v = Vec::with_capacity(content.len() * 2 + 2);
+            if bom {
+                v.extend_from_slice(if le { &[0xFF, 0xFE] } else { &[0xFE, 0xFF] });
+            }
             for u in content.encode_utf16() {
                 v.extend_from_slice(&if le { u.to_le_bytes() } else { u.to_be_bytes() });
             }
-            (v, if le { "utf16le" } else { "utf16be" })
+            let used = match (le, bom) {
+                (true, true) => "utf16le",
+                (false, true) => "utf16be",
+                (true, false) => "utf16le-nobom",
+                (false, false) => "utf16be-nobom",
+            };
+            (v, used)
         }
         "latin1" => match cp1252_encode(content) {
             Some(v) => (v, "latin1"),
-            None => (content.as_bytes().to_vec(), "utf8"),
+            None => return Err(NEEDS_CONVERSION.into()),
         },
         _ => (content.as_bytes().to_vec(), "utf8"),
-    }
+    })
 }
 
 #[link(name = "kernel32")]
@@ -235,31 +384,51 @@ mod tests {
         let (s, enc) = decode(bytes).unwrap();
         assert_eq!(enc, "latin1");
         assert_eq!(s, "\u{201C}Caf\u{e9}\u{201D} costs \u{20AC}10 \u{2013} na\u{ef}ve\u{2026}");
-        let (back, used) = encode(&s, enc);
+        let (back, used) = encode(&s, enc).unwrap();
         assert_eq!(used, "latin1");
         assert_eq!(back, bytes.to_vec());
+        // A short line that is a third accented letters and smart quotes still opens (it did in v2.1.4).
+        let short = b"\x93Caf\xe9\x94 \x8010 \x96 na\xefve\x85\r\n";
+        let (s, enc) = decode(short).unwrap();
+        assert_eq!(enc, "latin1");
+        assert_eq!(encode(&s, enc).unwrap().0, short.to_vec());
+    }
+
+    #[test]
+    fn random_bytes_without_nul_are_refused() {
+        // Compressed or random data: no NUL, not UTF-8, about one odd control byte in ten.
+        let mut x: u32 = 12345;
+        let data: Vec<u8> = (0..4096).map(|_| { x = x.wrapping_mul(1103515245).wrapping_add(12345); (x >> 16) as u8 }).map(|c| if c == 0 { 1 } else { c }).collect();
+        assert!(decode(&data).is_err());
     }
 
     #[test]
     fn every_ansi_byte_round_trips() {
-        let bytes: Vec<u8> = (1u8..=255).collect();
-        let (s, enc) = decode(&[&bytes[..], b"\xff"].concat()).unwrap();
+        // The table itself is a bijection over all 256 bytes, including the five undefined ones.
+        let bytes: Vec<u8> = (0u8..=255).collect();
+        let s = cp1252_decode(&bytes);
+        assert_eq!(cp1252_encode(&s).unwrap(), bytes);
+        // And a Western-looking file with every high byte in it opens as ANSI and saves back exactly.
+        let mut text = b"Plain Western text with a few accents. ".repeat(10);
+        text.extend((0x80u8..=0xFF).collect::<Vec<_>>());
+        text.extend(b" The end.".repeat(10));
+        let (s, enc) = decode(&text).unwrap();
         assert_eq!(enc, "latin1");
-        assert_eq!(encode(&s, enc).0, [&bytes[..], b"\xff"].concat());
+        assert_eq!(encode(&s, enc).unwrap().0, text);
     }
 
     #[test]
-    fn ansi_with_unrepresentable_text_becomes_utf8() {
-        let (bytes, used) = encode("caf\u{e9} \u{65E5}\u{672C}", "latin1");
-        assert_eq!(used, "utf8");
-        assert_eq!(String::from_utf8(bytes).unwrap(), "caf\u{e9} \u{65E5}\u{672C}");
+    fn ansi_with_unrepresentable_text_needs_a_decision() {
+        assert_eq!(encode("caf\u{e9} \u{65E5}\u{672C}", "latin1").unwrap_err(), NEEDS_CONVERSION);
+        // Saving as UTF-8 is a separate, explicit request.
+        assert_eq!(encode("caf\u{e9} \u{65E5}", "utf8").unwrap().0, "caf\u{e9} \u{65E5}".as_bytes());
     }
 
     #[test]
     fn utf_encodings_round_trip() {
-        let text = "h\u{e9}llo \u{20AC} \u{1F600}\r\nline2";
-        for enc in ["utf8", "utf8bom", "utf16le", "utf16be"] {
-            let (bytes, used) = encode(text, enc);
+        let text = "h\u{e9}llo \u{20AC} \u{1F600}\r\nline2 with a \0 NUL and plain ASCII text";
+        for enc in ["utf8", "utf8bom", "utf16le", "utf16be", "utf16le-nobom", "utf16be-nobom"] {
+            let (bytes, used) = encode(text, enc).unwrap();
             assert_eq!(used, enc);
             let (back, got) = decode(&bytes).unwrap();
             assert_eq!(back, text, "{}", enc);
@@ -267,9 +436,69 @@ mod tests {
         }
     }
 
+    /// The layout of the owner's NVCleanInstall.md (a run of 33 NULs between two lines of a
+    /// frontmatter note), rebuilt from its structure without its text.
+    #[test]
+    fn a_run_of_nuls_in_a_note_is_text_and_round_trips() {
+        let mut b = b"---\ntype: guide\ntags:\n  - x\n---\n\n**Enable:**\nA\nB\nAnsel\n".to_vec();
+        b.extend([0u8; 33]);
+        b.extend(b"\n\n## Related\n- [[Some note]]\n");
+        let (s, enc) = decode(&b).unwrap();
+        assert_eq!(enc, "utf8");
+        assert_eq!(s.matches('\0').count(), 33);
+        assert_eq!(encode(&s, enc).unwrap().0, b);
+        // An edit elsewhere keeps the run intact.
+        let edited = s.replacen("Ansel", "Ansel!", 1);
+        let out = encode(&edited, enc).unwrap().0;
+        assert_eq!(out.len(), b.len() + 1);
+        assert_eq!(out.iter().filter(|&&c| c == 0).count(), 33);
+        // Separate single NULs and every C0 control with ANSI escape sequences are text too.
+        for t in [&b"# Alpha\nleft\0right\r# Beta\n\0last"[..], &b"C0: \0\x01\x02\x03\x07\x08\t\n\x0b\x0c\r\x0e\x1a\x1b\x1f\x7f\r\n\x1b[31mred\x1b[0m end\n"[..]] {
+            let (s, enc) = decode(t).unwrap();
+            assert_eq!(encode(&s, enc).unwrap().0, t);
+        }
+    }
+
     #[test]
     fn binary_is_refused() {
-        assert!(decode(b"abc\0def").is_err());
+        for b in [
+            &[0u8; 4096][..],                                 // all zero
+            &[0xFFu8; 4096][..],                              // no NUL, not text
+            b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR",                 // signature
+            b"PK\x03\x04 a zip file",                         // signature, no NUL
+            &b"rec1\0\0\0\0rec2\0\0\0\0rec3\0\0\0\0rec4\0\0\0\0rec5\0\0\0\0rec6\0\0\0\0rec7\0\0\0\0rec8\0\0\0\0rec9\0\0\0\0"[..], // zero-padded records
+            b"\xFF\xFE\0\0A\0\0\0",                           // UTF-32 LE
+            b"\0\0\xFE\xFF\0\0\0A",                           // UTF-32 BE
+        ] {
+            assert!(decode(b).is_err(), "{:?}", &b[..b.len().min(12)]);
+        }
+        // Text that merely starts with "MZ" is not a program.
+        assert_eq!(decode(b"MZ is a postcode area").unwrap().1, "utf8");
+    }
+
+    #[test]
+    fn broken_unicode_is_refused_not_repaired() {
+        // UTF-16 with an odd trailing byte, or an unpaired surrogate: refused (the odd byte used to vanish).
+        assert!(decode(b"\xFF\xFEL\0M\0G").unwrap_err().contains("odd number"));
+        assert!(decode(b"\xFF\xFEL\0\0\xD8M\0").unwrap_err().contains("unpaired"));
+        assert!(decode(b"\xFE\xFF\0L\xDC\0").unwrap_err().contains("unpaired"));
+        // A UTF-8 marker is authoritative: malformed bytes after it are refused, not reinterpreted.
+        assert!(decode(b"\xEF\xBB\xBFok \x80 bad").is_err());
+        // An embedded FEFF is text, not a marker.
+        let t = "a\u{FEFF}b";
+        assert_eq!(decode(t.as_bytes()).unwrap(), (t.to_string(), "utf8"));
+    }
+
+    #[test]
+    fn utf16_without_a_marker_needs_strong_evidence() {
+        let text = "Plain text saved as UTF-16 without a byte order mark.\r\n";
+        let le: Vec<u8> = text.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        let be: Vec<u8> = text.encode_utf16().flat_map(|u| u.to_be_bytes()).collect();
+        assert_eq!(decode(&le).unwrap(), (text.to_string(), "utf16le-nobom"));
+        assert_eq!(decode(&be).unwrap(), (text.to_string(), "utf16be-nobom"));
+        assert_eq!(encode(text, "utf16le-nobom").unwrap().0, le);
+        // Too short to tell: not guessed.
+        assert!(decode(b"A\0B\0").is_err());
     }
 
     fn scratch(name: &str) -> PathBuf {

@@ -64,7 +64,8 @@ struct AppState {
 struct FileData {
     path: String,
     content: String,
-    /// One of: utf8, utf8bom, utf16le, utf16be, latin1. Used to write the file back the same way.
+    /// One of: utf8, utf8bom, utf16le, utf16be, utf16le-nobom, utf16be-nobom, latin1. Used to
+    /// write the file back the same way (see fileio::decode).
     encoding: String,
     mtime: u64,
     size: u64,
@@ -78,7 +79,16 @@ fn read_file_data(path: &str) -> Result<FileData, String> {
     if meta.len() > MAX_FILE_BYTES {
         return Err("File is too large to open (over 100 MB)".into());
     }
-    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    // Read at most one byte past the limit, so a file that grows after the size check can't make
+    // the read unbounded.
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    {
+        use std::io::Read;
+        fs::File::open(path).and_then(|f| f.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)).map_err(|e| e.to_string())?;
+    }
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err("File is too large to open (over 100 MB)".into());
+    }
     let (content, encoding) = fileio::decode(&bytes)?;
     let st = stat_of(path).unwrap_or(FileStat { mtime: 0, size: bytes.len() as u64 });
     Ok(FileData {
@@ -115,7 +125,7 @@ async fn cmd_write_file(path: String, content: String, encoding: Option<String>,
             return Err(CHANGED_ON_DISK.into());
         }
     }
-    let (bytes, used) = fileio::encode(&content, encoding.as_deref().unwrap_or("utf8"));
+    let (bytes, used) = fileio::encode(&content, encoding.as_deref().unwrap_or("utf8"))?;
     fileio::save_file(std::path::Path::new(&path), &bytes)?;
     let st = stat_of(&path);
     Ok(SavedFile { mtime: st.map(|s| s.mtime), size: st.map(|s| s.size), encoding: used })

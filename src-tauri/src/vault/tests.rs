@@ -456,7 +456,9 @@ fn search_finds_names_and_lines() {
     let t = TempDir::new("search");
     t.file("Work/Meetings.md", "first line\nThe Quick brown fox\r\nnothing\nquick again");
     t.file("Personal/quicklist.txt", "milk");
-    t.file("bin.md", "has\0binary quick");
+    // A real binary file (PNG signature) is skipped; readable text with a stray NUL is searched.
+    fs::write(t.0.join("bin.md"), b"\x89PNG\r\n\x1A\nbinary quick").unwrap();
+    t.file("nul.md", "has\0a quick note");
     let mut u16 = vec![0xFF, 0xFE];
     for u in "line one\nQUICK in UTF-16".encode_utf16() {
         u16.extend_from_slice(&u.to_le_bytes());
@@ -469,12 +471,13 @@ fn search_finds_names_and_lines() {
     let (mut hits, d) = run_search(&v, &t.0, "quick", true);
     assert_eq!(d.not_text, 1);
     hits.sort_by(|a, b| a.name.cmp(&b.name));
-    assert_eq!(hits.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["Meetings.md", "utf16.txt"]);
+    assert_eq!(hits.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["Meetings.md", "nul.md", "utf16.txt"]);
     let m = &hits[0];
     assert_eq!(m.count, 2);
     assert_eq!((m.lines[0].line, m.lines[0].col), (2, 4));
     assert_eq!((m.lines[0].before.as_str(), m.lines[0].hit.as_str(), m.lines[0].after.as_str()), ("The ", "Quick", " brown fox"));
-    assert_eq!(hits[1].lines[0].line, 2);
+    assert_eq!(hits[1].lines[0].line, 1);
+    assert_eq!(hits[2].lines[0].line, 2);
     let (scoped, _) = run_search(&v, &t.0.join("Personal"), "quick", true);
     assert!(scoped.is_empty());
 }
