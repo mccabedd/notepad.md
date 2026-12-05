@@ -82,6 +82,25 @@ With word wrap off, Notepad++ is about as slow in the middle of the 10 MB log (1
 
 A screen at 60 Hz shows a new picture every 16.7 ms, so about 16 ms is the fastest a change can appear, and scrolling in all three apps keeps up with the screen.
 
+## Advanced Find and log analysis
+
+Measured with `tests/bench-logs.ps1` on logs made by `tests/bench/gen-logs.js` (v2.1.3 and v2.1.4 run
+one after the other on the same PC; first analysis is one run on a freshly started app, the other
+operations are the median of 4 runs):
+
+| Log (10 MB unless stated) | Operation | v2.1.3 | v2.1.4 |
+|---|---|---:|---:|
+| syslog | First analysis (open Advanced Find) | 415 ms | 437 ms |
+| syslog, 100 MB | First analysis | 3.1 s | 3.2 s |
+| JSON lines | First analysis | 448 ms | 407 ms |
+| JSON lines | Filter / sort | 59–60 ms | 37–43 ms |
+| A log read with your own layout | First analysis | 530–590 ms | 800–870 ms |
+| Any of these | Filter, sort, reopen | about the same | about the same |
+
+Since v2.1.4 your own layouts' patterns run in the background so a bad pattern can't freeze the
+window. The price is that a log read with your own layout is read twice the first time Advanced Find
+opens on it (about 0.3 s more at 10 MB). Everything after that is as fast as before.
+
 ## How it was measured
 
 - **Start-up:** the program was started with the file on its command line; the time is until a visible window of that program has the file's name (or "Untitled" / "new 1") in its title. Each window was closed 2 seconds later.
