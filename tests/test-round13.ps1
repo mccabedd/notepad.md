@@ -202,20 +202,20 @@ function CdpOnce([string]$wsUrl, [string]$method, $params) {
 }
 J "setTimeout(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true })), 100); return 1" | Out-Null
 $pt = $null
-for ($i = 0; $i -lt 50 -and -not $pt; $i++) { Start-Sleep -Milliseconds 400; $pt = (Invoke-RestMethod "http://127.0.0.1:9333/json") | Where-Object { $_.url -like 'edge://print*' -or $_.url -like 'chrome://print*' } | Select-Object -First 1 }
+for ($i = 0; $i -lt 50 -and -not $pt; $i++) { Start-Sleep -Milliseconds 400; $pt = (Invoke-RestMethod "http://127.0.0.1:$(if ($env:NOTEPADMD_TEST_PORT) { $env:NOTEPADMD_TEST_PORT } else { 9333 })/json") | Where-Object { $_.url -like 'edge://print*' -or $_.url -like 'chrome://print*' } | Select-Object -First 1 }
 if ($pt) {
     Start-Sleep -Milliseconds 1500
     # Click the preview's own Cancel button, as a user would.
     $js = "(()=>{ const all=[]; const walk=(r)=>r.querySelectorAll('*').forEach(el=>{ all.push(el); if (el.shadowRoot) walk(el.shadowRoot); }); walk(document); const c = all.find(b => /BUTTON/.test(b.tagName) && (b.textContent||'').trim()==='Cancel'); if (c) { c.click(); return 'clicked'; } return 'none'; })()"
     # The preview's buttons appear a moment after the page: keep clicking Cancel until it has closed.
     for ($i = 0; $i -lt 30; $i++) {
-        $open = (Invoke-RestMethod "http://127.0.0.1:9333/json") | Where-Object { $_.url -like 'edge://print*' } | Select-Object -First 1
+        $open = (Invoke-RestMethod "http://127.0.0.1:$(if ($env:NOTEPADMD_TEST_PORT) { $env:NOTEPADMD_TEST_PORT } else { 9333 })/json") | Where-Object { $_.url -like 'edge://print*' } | Select-Object -First 1
         if (-not $open) { break }
         try { CdpOnce $open.webSocketDebuggerUrl 'Runtime.evaluate' @{ expression = $js; returnByValue = $true } } catch {}
         Start-Sleep -Milliseconds 700
     }
 }
-$still = [bool]((Invoke-RestMethod "http://127.0.0.1:9333/json") | Where-Object { $_.url -like '*://print*' })
+$still = [bool]((Invoke-RestMethod "http://127.0.0.1:$(if ($env:NOTEPADMD_TEST_PORT) { $env:NOTEPADMD_TEST_PORT } else { 9333 })/json") | Where-Object { $_.url -like '*://print*' })
 $r = if ($still) { 'preview still open' } else { J "await new Promise(r=>setTimeout(r,700)); return JSON.stringify([document.body.classList.contains('printing'), (document.getElementById('print-root')||{}).innerHTML === ''])" }
 T 'Ctrl+P opens the print preview; Esc closes it and the app is back' "preview=$([bool]$pt) after=$r" ($pt -and $r -eq '[false,true]')
 

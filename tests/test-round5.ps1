@@ -172,7 +172,7 @@ if ($newProc) {
     $script:proc = $newProc
     try {
         $script:ws = $null
-        $targets = Invoke-RestMethod "http://127.0.0.1:9333/json" -TimeoutSec 3
+        $targets = Invoke-RestMethod "http://127.0.0.1:$(if ($env:NOTEPADMD_TEST_PORT) { $env:NOTEPADMD_TEST_PORT } else { 9333 })/json" -TimeoutSec 3
         $page = $targets | Where-Object { $_.type -eq 'page' } | Select-Object -First 1
         $script:ws = New-Object System.Net.WebSockets.ClientWebSocket
         $script:ws.ConnectAsync([Uri]$page.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait()
