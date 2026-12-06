@@ -495,7 +495,7 @@ function renderVault() {
   const body = document.getElementById('vault-body');
   const q = document.getElementById('vault-query');
   q.disabled = vault.state !== 'ok';
-  document.getElementById('nav-tab-vault').title = settings.vaultRoot ? 'Vault: ' + settings.vaultRoot : 'Vault: choose a folder of notes';
+  document.getElementById('nav-tab-vault').title = (settings.vaultRoot ? 'Vault: ' + settings.vaultRoot : 'Vault: choose a folder of notes') + ' (Ctrl+Shift+A)';
   if (vault.state !== 'ok') {
     vaultRenderState(body);
     vaultRenderBookmarks();
