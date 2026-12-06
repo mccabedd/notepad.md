@@ -65,15 +65,46 @@ The Vault never follows a link. The rule is enforced in the Rust back end, not j
 
 - **Listing:** a link is shown as a row with a link badge and is never expanded. Asking the back end to
   list a link, or any folder reached through one, is refused.
-- **Opening, saving, renaming, moving, copying, deleting:** every path is opened and its real path
-  compared with the path it must have if no link were involved; any difference means a link is on the
-  way, and the operation is refused.
+- **Renaming, moving, copying, deleting:** every path is opened and its real path compared with the
+  path it must have if no link were involved; any difference means a link is on the way, and the
+  operation is refused.
+- **Opening a file from the Vault** (see [Opening files](#opening-files-from-the-vault)) is checked the
+  same way, on the very handle the text is then read from.
 - **Moving a link** on the same drive moves the link itself. Across drives it is refused.
 - **Copying a folder** that contains links leaves the links out and says how many.
 - **Deleting a link** removes the link itself, through a handle opened on the link: what it points to is
   not touched.
 - **Search** does not go through links and says how many it did not follow.
 - **Bookmarks:** a link can't be bookmarked.
+
+## Opening files from the Vault
+
+The tree and the search results list what was on disk when they were drawn. A folder can be replaced
+by a junction afterwards, so a row can name a path that now leads outside the Vault. Every Vault open
+therefore goes through one back-end command, `cmd_vault_open_file`, which:
+
+1. checks that the path is inside the Vault folder and, for a search result, inside the folder that
+   search looked in (otherwise "That is not inside the folder that was searched.");
+2. opens the file once and asks Windows for that handle's real path; if it differs from the path the
+   file must have with no link involved, the open is refused with the link message. The handle denies
+   delete sharing, so neither the file nor the folders above it can be renamed or replaced while it is
+   held;
+3. reads the text (at most 100 MB), its size and its time from that same handle. The path is not opened
+   a second time.
+
+Routes that use it: clicking a row, `Enter` in the tree, the tree menu's **Open in new tab** and **Open
+to the left**, dragging a row into the editor, a new note or file, **Merge Files**, every search result
+(click, `Enter`, line results, **Open in new tab** / **Open to the left** in the results menu) and
+bookmarks that point inside the Vault. A tab that is already open for the path is switched to without
+reading again. Encoding detection is the same as for any other file.
+
+If the check fails, or the file has gone, the app says so ("That is a link … The Vault never follows links.", "It no longer exists.") and
+nothing else changes: no tab opens and the current note is left as it was.
+
+Not covered by this path, and unchanged: **File > Open**, files dropped from Explorer, Recent files,
+files passed on the command line, and bookmarks that point outside the Vault. These open whatever the
+user chose, through the ordinary reader. **Reload from disk** and **Save** of a tab that is already open
+use the ordinary reader and writer too.
 
 ## Search
 
@@ -167,3 +198,8 @@ the search box. The results are a list box for screen readers.
   drive). Checks named **REAL** use failures Windows gives on demand (a file held open by another
   program); checks named **SIMULATED** use test-only fault hooks that work only when the app is
   started with `NOTEPADMD_TEST_HOOKS=1`, and are refused otherwise.
+- `tests/test-vaultopen.ps1` lists a disposable Vault, then replaces one of its folders with a real
+  junction to a folder outside, and opens the stale row and search results by every route: each is
+  refused, the current note stays as it was, and no text from outside appears. It also checks normal
+  opens (Markdown, .txt, .json, .ini, UTF-16), tab reuse, line navigation, search-folder scope and stale
+  results.

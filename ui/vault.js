@@ -851,7 +851,7 @@ async function vaultCommitNew(dirNode, kind, value) {
   vault.edit = null;
   await vaultReloadDir(dirNode.path);
   vaultSelect(vkey(path));
-  if (kind === 'note') await openPath(path);
+  if (kind === 'note') await vaultOpenFile(path, { title: 'New Note' });
   else document.getElementById('vault-body').focus({ preventScroll: true });
 }
 
@@ -1206,14 +1206,14 @@ async function vaultMerge(n) {
   if (open) srcText = open.content;
   else {
     try {
-      const data = await invoke('cmd_read_file', { path: source });
+      const data = await vaultReadFile(source);
       srcText = normalizeEol(data.content).text;
     } catch (e) {
       await appMessage('Could not read "' + basename(source) + '":\n' + e, { title: 'Merge Files', kind: 'error' });
       return;
     }
   }
-  const doc = await openPath(target);
+  const doc = await vaultOpenFile(target, { title: 'Merge Files' });
   if (!doc) return;
   const end = doc.content.length;
   const sep = end && !doc.content.endsWith('\n') ? '\n' : '';
@@ -1253,13 +1253,40 @@ function vaultCopyPathMenu(path) {
 
 const VAULT_LINK_NOTE = 'The Vault never follows links (junctions and symbolic links).';
 
+/**
+ * Opens a file from the Vault tree, Vault search, a Vault bookmark or a merge. An open tab for the
+ * path is reused without reading anything. Otherwise the file is read by cmd_vault_open_file, which
+ * opens it once, checks on that handle that it is inside the Vault (and inside `scope`, the folder
+ * a search was limited to) and reached without any link, and reads it through the same handle. If
+ * the check fails (moved, deleted, or a folder on the way was replaced by a link) nothing is
+ * opened, the open tabs stay as they were and the reason is shown. File > Open, Recent Files, drag
+ * from Windows and files passed on the command line still use openPath's ordinary reader.
+ */
+async function vaultOpenFile(path, { scope = null, title = 'Vault' } = {}) {
+  if (docs.find((d) => d.path && samePath(d.path, path))) return openPath(path);
+  let data;
+  try {
+    data = await vaultReadFile(path, scope);
+  } catch (e) {
+    await appMessage('Could not open "' + basename(path) + '":\n' + e, { title, kind: 'error' });
+    return null;
+  }
+  return openPath(path, { data });
+}
+
+/** The checked read behind vaultOpenFile (throws the reason as a string). */
+function vaultReadFile(path, scope = null) {
+  if (!settings.vaultRoot) return Promise.reject('No Vault folder is set.');
+  return vinvoke('cmd_vault_open_file', { path: vNorm(path), scope: scope ? vNorm(scope) : null });
+}
+
 /** Opens a file row; a link is not followed. */
 function vaultOpenNode(n) {
   if (n.link) {
     showToast('"' + n.name + '" is a link: the Vault doesn’t open links. ' + 'Use Show in system explorer to see where it points.', 4000);
     return null;
   }
-  return openPath(n.path);
+  return vaultOpenFile(n.path);
 }
 
 /** A link row: only what acts on the link itself, never on what it points to. */
@@ -1302,7 +1329,7 @@ function vaultShowMenu(n, x, y) {
         { label: 'Delete', icon: '✕', gesture: 'Del', action: () => vaultDelete(n) },
       ]
     : [
-        { label: 'Open in new tab', action: () => openPath(n.path) },
+        { label: 'Open in new tab', action: () => vaultOpenFile(n.path) },
         { label: 'Open to the left', action: () => vaultOpenLeft(n.path) },
         'sep',
         { label: 'Make a copy', action: () => vaultCopy(n) },
@@ -1349,11 +1376,11 @@ const vaultOpeningLeft = new Map();
  * normal path and the keyboard goes to its editor; the split layout is not touched. When the file
  * cannot be opened, openPath reports it and the tab order and selection stay as they were.
  */
-function vaultOpenLeft(path) {
+function vaultOpenLeft(path, scope = null) {
   const k = vkey(path);
   if (vaultOpeningLeft.has(k)) return vaultOpeningLeft.get(k);
   const job = (async () => {
-    const doc = await openPath(path);
+    const doc = await vaultOpenFile(path, { scope });
     if (!doc || !docs.includes(doc)) return null;
     if (!doc.pinned) {
       const rest = docs.filter((d) => d !== doc);
@@ -1512,7 +1539,7 @@ function vaultDragEnd() {
   const src = vault.nodes.get(d.key);
   const t = d.target;
   if (!src || !t) return;
-  if (t.kind === 'open') openPath(src.path);
+  if (t.kind === 'open') vaultOpenFile(src.path);
   else if (t.kind === 'folder') {
     if (t.valid) vaultMove(src.path, t.dest.path, src.dir ? 'Move Folder' : 'Move File');
     else if (vkey(vParent(src.path)) === t.dest.key) showToast('"' + src.name + '" is already in that folder');
@@ -1780,6 +1807,8 @@ async function vaultRunSearch() {
   vaultStatus('Searching...');
   vaultRenderResults();
   const scope = vault.scope ? vault.scope.path : vault.root.path;
+  // Results are opened only inside the folder this search looked in (see vaultOpenFile).
+  vault.search.scope = scope;
   try {
     const done = await vinvoke('cmd_vault_search', { scope, query, mode, gen });
     if (gen !== vault.search.gen) return;
@@ -1857,7 +1886,12 @@ function vaultActivateResult(el) {
   } else if (h.link) showToast('"' + h.name + '" is a link: the Vault doesn’t follow links.', 3000);
   else if (h.dir) vaultRevealInTree(h.path);
   else if (vault.search.mode === 'contents' && h.lines && h.lines[0]) vaultOpenAt(h.path, h.lines[0].line, h.lines[0].col, h.lines[0].hit.length, h.lines[0].hit);
-  else openPath(h.path);
+  else vaultOpenResult(h.path);
+}
+
+/** Opens a search result, only inside the folder that search looked in. */
+function vaultOpenResult(path) {
+  return vaultOpenFile(path, { scope: vault.search.scope || null, title: 'Vault Search' });
 }
 
 function vaultResultsKeydown(e) {
@@ -2003,7 +2037,7 @@ function vaultRenderResults() {
 
 /** Opens a file at a line and column from a content match (col counts UTF-16 units, like JS). */
 async function vaultOpenAt(path, line, col, len, hitText) {
-  const doc = await openPath(path);
+  const doc = await vaultOpenResult(path);
   if (!doc) return;
   const c = lineIndex(doc);
   const li = Math.min(Math.max(line - 1, 0), c.starts.length - 1);
@@ -2129,7 +2163,7 @@ function wireVaultSearch() {
       ? [{ label: 'Show in tree', action: () => vaultRevealInTree(h.path) }]
       : h.dir
       ? [{ label: 'Show in tree', action: () => vaultRevealInTree(h.path) }, { label: 'Search in folder', action: () => vaultSearchIn({ path: vNorm(h.path), name: h.name }) }]
-      : [{ label: 'Open in new tab', action: () => openPath(h.path) }, { label: 'Open to the left', action: () => vaultOpenLeft(h.path) }, { label: 'Show in tree', action: () => vaultRevealInTree(h.path) }];
+      : [{ label: 'Open in new tab', action: () => vaultOpenResult(h.path) }, { label: 'Open to the left', action: () => vaultOpenLeft(h.path, vault.search.scope || null) },{ label: 'Show in tree', action: () => vaultRevealInTree(h.path) }];
     items.push({ label: 'Copy path', submenu: vaultCopyPathMenu(h.path) }, 'sep', { label: 'Show in system explorer', action: () => vaultReveal(h.path) });
     showContextMenu(e.clientX, e.clientY, items);
   });
@@ -2247,7 +2281,9 @@ async function vaultOpenBookmark(b) {
   vault.bmMissing.delete(vkey(b.path));
   if (kinds[0] === 'dir') {
     if (!(await vaultRevealInTree(b.path))) await vaultReveal(b.path);
-  } else await openPath(b.path);
+  } else if (settings.vaultRoot && isUnder(b.path, settings.vaultRoot)) await vaultOpenFile(b.path, { title: 'Vault Bookmarks' });
+  // A bookmark outside the Vault folder (kept from an earlier Vault) opens as File > Open would.
+  else await openPath(b.path);
 }
 
 function wireVaultBookmarks() {

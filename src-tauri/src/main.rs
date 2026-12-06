@@ -123,6 +123,22 @@ async fn cmd_vault_open_note(root: String, path: String) -> Result<FileData, Str
     .map_err(|e| e.to_string())?
 }
 
+/// Opens a file from the Vault tree or Vault search. Unlike cmd_read_file, the file must be inside
+/// the Vault (and inside `scope`, the folder a search was limited to, when given), reached without
+/// links, and is checked and read through one handle (vault::read_file). Any type File > Open
+/// accepts is accepted.
+#[tauri::command]
+async fn cmd_vault_open_file(root: String, path: String, scope: Option<String>) -> Result<FileData, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let v = vault::Vault::open(std::path::Path::new(&root)).map_err(|e| e.trim_start_matches("LINKROOT:").to_string())?;
+        let o = vault::read_file(&v, scope.as_deref().map(std::path::Path::new), std::path::Path::new(&path), MAX_FILE_BYTES)?;
+        let (content, encoding) = fileio::decode(&o.bytes)?;
+        Ok(FileData { path, content, encoding: encoding.to_string(), mtime: o.mtime, size: o.size })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Returned when the file changed on disk between the page's check and the write.
 const CHANGED_ON_DISK: &str = "CHANGED_ON_DISK";
 
@@ -562,6 +578,7 @@ fn main() {
             vault::cmd_vault_search_stats,
             vault::wikilink::cmd_vault_resolve_wikilink,
             cmd_vault_open_note,
+            cmd_vault_open_file,
             vault::cmd_vault_test_faults,
             help::cmd_help_open,
             help::cmd_help_theme,

@@ -545,6 +545,111 @@ fn property_search_does_not_follow_a_file_symlink() {
     }
 }
 
+/* ---- opening a file from the tree or from search (vault::read_file, Pack 5 open-after-swap) ---- */
+
+#[test]
+fn open_file_reads_supported_types_through_the_handle() {
+    let t = TempDir::new("openfile");
+    let mut u16 = vec![0xFF, 0xFE];
+    for u in "UTF-16 note".encode_utf16() {
+        u16.extend_from_slice(&u.to_le_bytes());
+    }
+    fs::create_dir_all(t.0.join("Notes")).unwrap();
+    fs::write(t.0.join("Notes/u16.txt"), &u16).unwrap();
+    let files = [("Notes/a.md", "# A\nbody\n"), ("Notes/b.txt", "plain"), ("Notes/c.json", "{\"k\":1}"), ("Notes/d.csv", "a,b\n1,2"), ("Notes/e.ini", "[s]\nk=v")];
+    for (rel, text) in files {
+        t.file(rel, text);
+    }
+    let v = t.vault();
+    for (rel, text) in files {
+        let p = t.0.join(rel);
+        let o = read_file(&v, None, &p, 1 << 20).unwrap();
+        assert_eq!(o.bytes, text.as_bytes(), "{rel}");
+        let m = fs::metadata(&p).unwrap();
+        let mt = m.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        assert_eq!((o.mtime, o.size), (mt, m.len()), "{rel}: same time and size as the save check uses");
+    }
+    assert_eq!(read_file(&v, None, &t.0.join("Notes/u16.txt"), 1 << 20).unwrap().bytes, u16, "bytes as stored: decoding is the caller's");
+    // Same path in other letter case and with forward slashes.
+    assert_eq!(read_file(&v, None, &t.0.join("NOTES/A.MD"), 1 << 20).unwrap().bytes, b"# A\nbody\n");
+    let fwd = PathBuf::from(t.0.to_string_lossy().replace('\\', "/") + "/Notes/b.txt");
+    assert_eq!(read_file(&v, None, &fwd, 1 << 20).unwrap().bytes, b"plain");
+    // Refusals.
+    assert_eq!(read_file(&v, None, &t.0.join("Notes/gone.md"), 1 << 20).unwrap_err(), "It no longer exists.");
+    assert_eq!(read_file(&v, None, &t.0.join("Notes"), 1 << 20).unwrap_err(), "That is a folder, not a file");
+    assert_eq!(read_file(&v, None, &t.0, 1 << 20).unwrap_err(), OUTSIDE_MSG);
+    assert_eq!(read_file(&v, None, &t.0.join("Notes/../Notes/a.md"), 1 << 20).unwrap_err(), OUTSIDE_MSG);
+    let outside = TempDir::new("openfile-out");
+    let o = outside.file("x.md", "OUTSIDE SECRET");
+    assert_eq!(read_file(&v, None, &o, 1 << 20).unwrap_err(), OUTSIDE_MSG);
+    assert_eq!(read_file(&v, None, &t.0.join("Notes/a.md"), 4).unwrap_err(), "File is too large to open (over 100 MB)");
+}
+
+#[test]
+fn open_file_stays_inside_the_searched_folder() {
+    let t = TempDir::new("openscope");
+    t.file("Notes/a.md", "in scope");
+    t.file("Notes/Sub/b.md", "deeper, in scope");
+    t.file("Other/c.md", "out of scope");
+    let outside = TempDir::new("openscope-out");
+    let v = t.vault();
+    let scope = t.0.join("Notes");
+    assert_eq!(read_file(&v, Some(&scope), &t.0.join("Notes/a.md"), 1 << 20).unwrap().bytes, b"in scope");
+    assert_eq!(read_file(&v, Some(&scope), &t.0.join("notes/sub/B.md"), 1 << 20).unwrap().bytes, b"deeper, in scope");
+    assert_eq!(read_file(&v, Some(&t.0), &t.0.join("Other/c.md"), 1 << 20).unwrap().bytes, b"out of scope", "Vault-wide search");
+    assert_eq!(read_file(&v, Some(&scope), &t.0.join("Other/c.md"), 1 << 20).unwrap_err(), SCOPE_MSG);
+    assert_eq!(read_file(&v, Some(&scope), &scope, 1 << 20).unwrap_err(), SCOPE_MSG);
+    assert_eq!(read_file(&v, Some(&outside.0), &t.0.join("Notes/a.md"), 1 << 20).unwrap_err(), SCOPE_MSG);
+    // A search folder reached through a junction is never read through.
+    junction(&t.0.join("Link"), &t.0.join("Notes"));
+    assert_eq!(read_file(&v, Some(&t.0.join("Link")), &t.0.join("Link/a.md"), 1 << 20).unwrap_err(), LINK_MSG);
+}
+
+#[test]
+fn open_file_refuses_a_folder_swapped_for_a_junction() {
+    // The Pack 5 finding: a search result or tree row for Notes/a.md, then Notes is moved away and
+    // a junction to a folder outside the Vault takes its name. Opening the same path must not read
+    // the outside file, whatever scope the open came with.
+    let t = TempDir::new("openswap");
+    let outside = TempDir::new("openswap-out");
+    outside.file("a.md", "OUTSIDE SECRET");
+    let p = t.file("Notes/a.md", "inside note");
+    let v = t.vault();
+    assert_eq!(read_file(&v, None, &p, 1 << 20).unwrap().bytes, b"inside note", "before the swap");
+    fs::rename(t.0.join("Notes"), t.0.join("Notes-moved")).unwrap();
+    junction(&t.0.join("Notes"), &outside.0);
+    assert_eq!(fs::read(&p).unwrap(), b"OUTSIDE SECRET", "the general reader would follow the junction");
+    for scope in [None, Some(t.0.clone()), Some(t.0.join("Notes"))] {
+        let e = read_file(&v, scope.as_deref(), &p, 1 << 20).err();
+        assert_eq!(e.as_deref(), Some(LINK_MSG), "scope {scope:?}");
+    }
+    // The checked wiki-link reader agrees, and the real note is still readable where it went.
+    assert_eq!(wikilink::read_note(&v, &p, 1 << 20).unwrap_err(), LINK_MSG);
+    assert_eq!(read_file(&v, None, &t.0.join("Notes-moved/a.md"), 1 << 20).unwrap().bytes, b"inside note");
+    // A junction whose target is gone: nothing to read, reported as missing (as wiki links do).
+    fs::remove_dir(t.0.join("Notes")).unwrap();
+    junction(&t.0.join("Notes"), &t.0.join("Nowhere"));
+    assert_eq!(read_file(&v, None, &p, 1 << 20).unwrap_err(), "It no longer exists.");
+    fs::remove_dir(t.0.join("Notes")).unwrap();
+}
+
+#[test]
+fn open_file_holds_its_folder_while_reading() {
+    // Simulated ("open-swap" fault): after the check, the note's folder is renamed so a junction
+    // could take its place. The held handle must make that rename fail, and the read returns the
+    // checked file.
+    let t = TempDir::new("openhold");
+    let p = t.file("Notes/a.md", "inside note");
+    let v = t.vault();
+    set_faults("open-swap");
+    let r = read_file(&v, None, &p, 1 << 20);
+    set_faults("");
+    assert_eq!(r.unwrap().bytes, b"inside note");
+    assert!(t.0.join("Notes/a.md").exists() && !t.0.join("Notes-swapped").exists(), "the folder could not be moved while held");
+    // Once the handle is closed the folder can be moved again (the fault really tried).
+    fs::rename(t.0.join("Notes"), t.0.join("Notes-swapped")).unwrap();
+}
+
 #[test]
 fn search_finds_names_and_lines() {
     let _turn = SEARCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());

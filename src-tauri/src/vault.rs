@@ -374,6 +374,67 @@ impl Vault {
     }
 }
 
+/* ---------------- opening a file from the tree or search ---------------- */
+
+pub const SCOPE_MSG: &str = "That is not inside the folder that was searched.";
+
+/// A file opened from the Vault tree or from Vault search: its bytes, last-modified time (ms since
+/// 1970) and size, all taken from one handle.
+#[derive(Debug)]
+pub struct OpenedFile {
+    pub bytes: Vec<u8>,
+    pub mtime: u64,
+    pub size: u64,
+}
+
+/// Reads a file the Vault tree or Vault search pointed at. `p` must be inside the Vault and, when
+/// `scope` is given (a search limited to one folder), inside that folder too. The file is opened
+/// once, its real path is checked on that handle (no link anywhere on the way, see `Vault::pin`),
+/// and the bytes, time and size come from the same handle. While it is held the file and the
+/// folders above it can't be renamed, deleted or replaced, so the check and the read can't be
+/// separated by a swap. Any file type is accepted: decoding decides whether it can be shown.
+pub fn read_file(v: &Vault, scope: Option<&Path>, p: &Path, max: u64) -> Result<OpenedFile, String> {
+    match rel_parts(&v.root, p) {
+        Some(r) if !r.is_empty() => {}
+        _ => return Err(OUTSIDE_MSG.into()),
+    }
+    if let Some(s) = scope {
+        if !v.contains(s) {
+            return Err(SCOPE_MSG.into());
+        }
+        match rel_parts(s, p) {
+            Some(r) if !r.is_empty() => {}
+            _ => return Err(SCOPE_MSG.into()),
+        }
+    }
+    let mut f = v.pin(p)?;
+    if attr_tag(&f).map_err(|e| friendly_error(&e))?.attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
+        return Err("That is a folder, not a file".into());
+    }
+    if fault("open-swap").is_some() {
+        // Simulated: the note's folder is moved away (to be replaced by a junction) after the
+        // check. The held handle must make that fail; if it ever succeeds, say so loudly.
+        if let (Some(dir), Some(name)) = (p.parent(), p.parent().and_then(|d| d.file_name())) {
+            let moved = dir.with_file_name(format!("{}-swapped", name.to_string_lossy()));
+            if fs::rename(dir, &moved).is_ok() {
+                let _ = fs::rename(&moved, dir);
+                return Err("TEST: the folder was renamed while the file was held".into());
+            }
+        }
+    }
+    let m = f.metadata().map_err(|e| friendly_error(&e))?;
+    if m.len() > max {
+        return Err("File is too large to open (over 100 MB)".into());
+    }
+    let mut bytes = Vec::with_capacity(m.len() as usize);
+    (&mut f).take(max + 1).read_to_end(&mut bytes).map_err(|e| friendly_error(&e))?;
+    if bytes.len() as u64 > max {
+        return Err("File is too large to open (over 100 MB)".into());
+    }
+    let mtime = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
+    Ok(OpenedFile { bytes, mtime, size: m.len() })
+}
+
 /* ---------------- test hooks ---------------- */
 
 // Fault injection and lower limits for tests. In the app they only work when the process was
