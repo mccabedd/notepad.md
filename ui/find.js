@@ -727,6 +727,7 @@ function compileLayout(def) {
 const LAYOUT_MAX_FIELDS = 50;
 const LAYOUT_STALL_MS = 2000; // no heartbeat this long: stopped
 const LAYOUT_TOTAL_MS = 60000; // a whole file, at most
+const LAYOUT_TICK_MS = 250; // how often the watchdog looks
 const stoppedLayouts = new Map(); // doc id + layout key -> why it was stopped (until the layouts change)
 let stoppedLayoutsVer = -1;
 const layoutRunText = new WeakMap(); // tab -> the line index its layout runs were started for
@@ -760,7 +761,6 @@ function runLayoutJob(k, lines, mode, onEnd) {
     return job;
   }
   const start = Date.now();
-  let beat = start;
   const finish = (status, reason) => {
     if (job.status !== 'running') return;
     clearInterval(watch);
@@ -769,14 +769,24 @@ function runLayoutJob(k, lines, mode, onEnd) {
     job.reason = reason || '';
     onEnd(job);
   };
+  // Silence is counted only while this (UI) thread could hear the worker: when this thread is busy,
+  // the worker's start and its heartbeats wait behind it, so a late tick counts as one interval,
+  // not the whole gap. A hung worker is still stopped after 2 s of silence even if this thread
+  // stays busy (each tick adds at least one interval), and the 60 s limit is unchanged.
+  let tick = start;
+  let silent = 0;
   const watch = setInterval(() => {
     const now = Date.now();
-    if (now - beat > LAYOUT_STALL_MS) finish('stopped', 'one line took over ' + LAYOUT_STALL_MS / 1000 + ' seconds');
+    const gap = now - tick;
+    tick = now;
+    silent += gap > LAYOUT_TICK_MS * 2 ? LAYOUT_TICK_MS : gap;
+    if (silent > LAYOUT_STALL_MS) finish('stopped', 'one line took over ' + LAYOUT_STALL_MS / 1000 + ' seconds');
     else if (now - start > LAYOUT_TOTAL_MS) finish('stopped', 'the file took over ' + LAYOUT_TOTAL_MS / 1000 + ' seconds');
-  }, 250);
+  }, LAYOUT_TICK_MS);
   worker.onmessage = (ev) => {
     const d = ev.data || {};
-    beat = Date.now();
+    silent = 0;
+    tick = Date.now();
     if (d.error) finish('error', d.error);
     else if (d.done) {
       job.hits = d.hits;
