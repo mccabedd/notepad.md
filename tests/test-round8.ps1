@@ -116,7 +116,9 @@ T 'Each line of the URL list stays on its own line' $r ($r -eq '3|2')
 Shot 'links-preview'
 J "preview.focus(); const a=preview.querySelector('a'); placeCaret(a.firstChild, 5); document.execCommand('insertText', false, 's'); return 1" | Out-Null
 $r = J "return JSON.stringify(getActive().content)"
-T 'Editing the preview keeps the lines (no trailing spaces)' $r ($r -eq '"httpss://example.com/browse/MF-1\nhttps://example.com/browse/MF-2\nhttps://example.com/browse/MF-3"')
+# Pack #4: a preview edit changes only the edited text, so the file's own final line break stays
+# (whole-document Turndown used to drop it). Still exact: one 's', no trailing spaces, lines kept.
+T 'Editing the preview keeps the lines (no trailing spaces)' $r ($r -eq '"httpss://example.com/browse/MF-1\nhttps://example.com/browse/MF-2\nhttps://example.com/browse/MF-3\n"')
 
 # ---------- lists: no indent drift, Tab nests ----------
 J "addDocAndActivate(newUntitledDoc()); setLayoutMode('preview-only'); editor.value='- one\n- two\n- three'; syncFromEditor(); renderPreview(getActive()); return 1" | Out-Null
@@ -145,7 +147,9 @@ $r = J "const n=selectionNode(); return (n && n.closest('pre') ? 'in-pre' : n ? 
 T 'Arrow Down at the end of a code block leaves it' $r ($r -eq 'P')
 Send-Key @() 'x' 'KeyX' 88 'x'
 $r = J "return JSON.stringify(getActive().content)"
-T 'Typing after it goes below the block' $r ($r -eq '"``````\ncode\n``````\n\nx"'.Replace('``````', '```'))
+# Pack #4: blocks typed into an empty note are written as source blocks, each ending with a line
+# break (as FB08 in test-pack4c); whole-document Turndown used to trim the last one.
+T 'Typing after it goes below the block' $r ($r -eq '"``````\ncode\n``````\n\nx\n"'.Replace('``````', '```'))
 # Enter twice at the end of a code block
 J "const F=String.fromCharCode(96).repeat(3); editor.value=F+'\nabc\n'+F; syncFromEditor(); renderPreview(getActive()); const c=preview.querySelector('pre code'); preview.focus(); placeCaret(c.firstChild, 3); return 1" | Out-Null
 Send-Combo 'ENTER'
