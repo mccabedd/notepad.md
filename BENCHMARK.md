@@ -101,14 +101,14 @@ Since v2.1.4 your own layouts' patterns run in the background so a bad pattern c
 window. The price is that a log read with your own layout is read twice the first time Advanced Find
 opens on it (about 0.3 s more at 10 MB). Everything after that is as fast as before.
 
-### Opening Advanced Find: v2.1.5 and the next version
+### Opening Advanced Find: v2.1.5 and v2.1.6
 
-The next version reads the rows once, not twice, when Find opens with Advanced turned on (the first
+v2.1.6 reads the rows once, not twice, when Find opens with Advanced turned on (the first
 read was always thrown away). Measured with `tests/bench-pack4.ps1 -NoTrace` on generated syslog-style
 logs, v2.1.5 and the new build started fresh for every run, taking turns; median of 7 runs at 10 MB and
 3 runs at the other sizes:
 
-| Log | Layout | Rows first shown, v2.1.5 | next version | Finished, v2.1.5 | next version |
+| Log | Layout | Rows first shown, v2.1.5 | v2.1.6 | Finished, v2.1.5 | v2.1.6 |
 |---|---|---:|---:|---:|---:|
 | 1 MB | built-in | 135 ms | 111 ms | 188 ms | 156 ms |
 | 10 MB | built-in | 431 ms | 372 ms | 472 ms | 416 ms |
