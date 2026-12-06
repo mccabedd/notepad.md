@@ -2697,6 +2697,7 @@ function updateStatusBar() {
   statusDirty.textContent = doc.dirty ? '• Modified' : '';
   scheduleValidation(doc); // after a pause; nothing to do if this text was already checked
   updateToolbarForLanguage(doc);
+  syncInsertPropertiesButton();
   updateDiagStatus();
   statusLayout.textContent = layoutLabels[layoutMode];
   const enc = ENCODING_LABELS[doc.encoding] || 'UTF-8';
@@ -3967,6 +3968,10 @@ async function insertImage() {
 function runToolbarCommand(cmd) {
   if (cmd === 'translate-en') {
     if (typeof translateNonEnglish === 'function') translateNonEnglish();
+    return;
+  }
+  if (cmd === 'insert-properties') {
+    insertProperties(); // props-insert.js: says why when it can't insert
     return;
   }
   const pv = previewTarget();

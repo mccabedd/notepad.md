@@ -57,6 +57,7 @@ const DEFAULT_SETTINGS = {
   vaultExpanded: [], // open folders in the tree (paths, at most VAULT_MAX_EXPANDED)
   vaultBookmarks: [], // [{ path, dir }]
   vaultSearchMode: 'names', // 'names' or 'contents'
+  propertiesTemplate: ['type', 'status', 'tags'], // Toolbar > Insert Properties (props-insert.js)
 };
 
 /** Settings > Reset leaves these alone: they are data and state, not preferences. */
@@ -98,7 +99,13 @@ function loadSettings(saved) {
   // v2.0.2 had only the Cloud provider: someone who saved a key then keeps using it (translate.js).
   translateProviderUnset = !(saved && typeof saved === 'object' && typeof saved.translateProvider === 'string');
   if (!['markdown', 'plaintext'].includes(settings.newTabFormat)) settings.newTabFormat = 'markdown';
-  if (!['general', 'filetypes', 'validation'].includes(settings.settingsTab)) settings.settingsTab = 'general';
+  if (!['general', 'filetypes', 'validation', 'properties'].includes(settings.settingsTab)) settings.settingsTab = 'general';
+  {
+    // Validated as a whole: a corrupt stored template falls back to the defaults and says why.
+    const t = loadedPropertyTemplate(saved && typeof saved === 'object' ? saved.propertiesTemplate : undefined);
+    settings.propertiesTemplate = t.names;
+    propertiesTemplateDiag = t.diag;
+  }
   settings.validateDelay = Math.min(5000, Math.max(200, Math.round(settings.validateDelay)));
   settings.tabFontSize = clampTabFont(settings.tabFontSize);
   if (!Array.isArray(settings.logLayouts)) settings.logLayouts = [];
@@ -372,6 +379,7 @@ function openSettings() {
   syncSettingsForm();
   refreshFileTypeStatus();
   if (typeof refreshTranslateKeyStatus === 'function') refreshTranslateKeyStatus();
+  syncPropsPage();
   settingsEl.classList.remove('hidden');
   showSettingsTab(settings.settingsTab);
   const first = settingsEl.querySelector('.modal-body > section:not([hidden]) select, .modal-body > section:not([hidden]) input');
@@ -399,6 +407,7 @@ function resetSettings() {
   setSpellLang('en_GB');
   applySettings();
   syncSettingsForm();
+  syncPropsPage();
   scheduleSessionSave();
 }
 
@@ -757,6 +766,11 @@ async function exportSettings() {
 /** Applies an exported settings object; the spelling dictionary is merged, not replaced. */
 function applyImportedSettings(data) {
   if (!data || data.kind !== 'settings' || typeof data.settings !== 'object') throw new Error('This is not a notepad.md settings file.');
+  // An invalid Properties template refuses the whole import (nothing is changed).
+  if (data.settings.propertiesTemplate !== undefined) {
+    const v = validatePropertyTemplate(data.settings.propertiesTemplate);
+    if (!v.ok) throw new Error('The file’s Properties template is not valid: ' + v.error);
+  }
   // Files from before the new-tab format setting existed mean Markdown new tabs (the old behaviour).
   loadSettings({ ...settings, ...data.settings, newTabFormat: data.settings.newTabFormat === undefined ? 'markdown' : data.settings.newTabFormat });
   if (['system', 'light', 'dark'].includes(data.theme)) {
@@ -775,6 +789,7 @@ function applyImportedSettings(data) {
   }
   applySettings();
   syncSettingsForm();
+  syncPropsPage();
   scheduleSessionSave();
 }
 
@@ -923,7 +938,7 @@ function wireFileTypes() {
 /* ---------- Settings pages (General / File Types / Syntax Validation) ---------- */
 
 function showSettingsTab(tab, focusTab) {
-  if (!['general', 'filetypes', 'validation'].includes(tab)) tab = 'general';
+  if (!['general', 'filetypes', 'validation', 'properties'].includes(tab)) tab = 'general';
   for (const b of settingsEl.querySelectorAll('.settings-tabs [role="tab"]')) {
     const on = b.dataset.tab === tab;
     b.setAttribute('aria-selected', String(on));
@@ -987,6 +1002,7 @@ function wireSettings() {
   document.getElementById('settings-import').addEventListener('click', importSettings);
   wireFileTypes();
   wireSettingsTabs();
+  wirePropsPage();
   ctxMenuBox.addEventListener('change', (e) => {
     e.stopPropagation(); // registry state, not a saved setting
     setContextMenu(ctxMenuBox.checked);

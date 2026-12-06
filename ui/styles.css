@@ -1976,8 +1976,31 @@ body.adv-popout-body .adv-pane {
 }
 
 #settings-msg.error,
-.about-status.error {
+.about-status.error,
+.modal-body .note.error {
   color: var(--danger);
+}
+
+/* Settings > Properties: the ordered list of template names */
+.props-list {
+  margin: 8px 0 4px;
+  padding-left: 22px;
+}
+.props-list li {
+  margin: 0 0 4px;
+}
+.props-list .props-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.props-list input[type='text'] {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.props-list input[aria-invalid='true'] {
+  border-color: var(--danger);
+  outline-color: var(--danger);
 }
 
 .about-panel {
