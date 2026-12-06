@@ -21,7 +21,6 @@
  * matched to the source exactly is not written, and a note without a block map (over PB_MAX_CHARS,
  * or not mappable) has a read-only preview with Edit Source. Nothing is ever written back by
  * converting the whole preview to Markdown.
- * Design and reasoning: pack4-report/notes/DESIGN-preview-source-editing.md.
  * Loaded before renderer.js; only touches renderer globals inside functions. */
 
 const PB_MAX_CHARS = 1024 * 1024; // bigger notes: read-only preview (the pristine copy doubles the DOM)
