@@ -61,7 +61,7 @@ Built with [Tauri](https://tauri.app) (Rust backend + the OS's built-in WebView2
 - **Go to Line** (`Ctrl+G`, Edit menu).
 
 ### Editing
-- Edit directly in the rendered Markdown preview — changes sync back to the Markdown source, and vice versa.
+- Edit directly in the rendered Markdown preview — changes sync back to the Markdown source, and vice versa. Only the part you edit changes in the source; the rest of the file keeps its exact bytes. An edit that can't be matched to the source exactly isn't written (you get a message and **Edit in Source**). In notes with front matter, control characters or `[[wiki links]]`, tables, code blocks, HTML and nested lists or quotes are edited in the source (double-click them). A note over 1 MB, or one the preview can't match to its source, has a read-only preview with an **Edit Source** button.
 - Every new line in the source is a new line in the preview, so a list of links or log lines isn't run together. The other way round too: `Enter` in a preview paragraph is one new line in the source, and `Enter` twice leaves a blank line (a new paragraph). Several blank lines in a row show as one gap in the preview, as Markdown does. Plain links stay plain links when the preview is edited.
 - **Tab key** inserts a tab in the editor; with several lines selected, `Tab` / `Shift+Tab` indent / outdent them. In a preview list, `Tab` / `Shift+Tab` nest / un-nest the item. Lists are written as `- item` (no growing indents).
 - **Indent guides** — faint vertical lines at each indent step in the editor.
