@@ -18,9 +18,9 @@ let wikiBusy = false;
 let wikiLastStatus = ''; // the last message shown, for tests
 
 /** Called by the parser's renderer: the token for a span, or '' outside the live preview. */
-function wikiToken(target) {
+function wikiToken(target, raw) {
   if (!wikiLiveNonce) return '';
-  wikiLiveTargets.push({ target, used: false });
+  wikiLiveTargets.push({ target, raw: raw || '', used: false });
   return wikiLiveNonce + ':' + (wikiLiveTargets.length - 1);
 }
 
@@ -55,6 +55,11 @@ function wikiActivateSpans(root, nonceSource) {
     el.setAttribute('role', 'link');
     el.tabIndex = 0;
     el.setAttribute('aria-label', el.textContent + (el.textContent === t.target ? '' : ' (' + t.target + ')') + ', wiki link');
+    // An atom in the editable preview: not typed into, and written back as its exact source text.
+    if (t.raw) {
+      el.setAttribute('data-np-raw', npRawEncode(t.raw));
+      el.setAttribute('contenteditable', 'false');
+    }
   }
   // A document's own HTML that copies the look of a link is shown as a plain label.
   for (const el of root.querySelectorAll('.wikilink-live')) {

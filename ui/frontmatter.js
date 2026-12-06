@@ -171,7 +171,7 @@ const wikiLinkExtensions = [
       wikiSeen++;
       // In the live preview the span carries a one-render token (wikilinks.js); anywhere else
       // (export, print, Outline labels) it stays an inert label.
-      const tok = typeof wikiToken === 'function' ? wikiToken(t.target) : '';
+      const tok = typeof wikiToken === 'function' ? wikiToken(t.target, t.raw) : '';
       return '<span class="wikilink"' + (tok ? ' data-wiki="' + escapeHtmlText(tok) + '"' : '') + ' title="' + escapeHtmlText('Wiki link: ' + t.target) + '">' + escapeHtmlText(t.label) + '</span>';
     },
   },

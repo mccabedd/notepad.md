@@ -319,6 +319,16 @@ function setupMarkdownEngine() {
       return node.hasAttribute('data-np-block') ? '\n\n' + raw + '\n\n' : raw;
     },
   });
+  // A wiki link in the preview is an atom carrying its exact source text ([[Target#H|Label]]).
+  turndownService.addRule('wikiAtom', {
+    filter: (node) => node.nodeName === 'SPAN' && node.classList.contains('wikilink-live') && node.hasAttribute('data-np-raw'),
+    replacement: (content, node) => npRawDecode(node.getAttribute('data-np-raw')),
+  });
+  // What the app adds to the preview (Properties, notes) is never part of the document.
+  turndownService.addRule('appChrome', {
+    filter: (node) => node.nodeType === 1 && (node.classList.contains('preview-props') || node.classList.contains('preview-cut-note')),
+    replacement: () => '',
+  });
   turndownService.addRule('codeCopyButton', {
     filter: (node) => node.nodeName === 'BUTTON' && node.classList.contains('code-copy-btn'),
     replacement: () => '',
@@ -2250,12 +2260,14 @@ function renderPreview(doc) {
     else delete preview.dataset.guard;
     preview.setAttribute('contenteditable', kept.guard ? 'false' : previewEditableFor(mode));
     preview.replaceChildren(kept.frag);
+    pbResume(kept.pb, doc);
     schedulePreviewSpell(0);
     if (typeof refreshPreviewFindHighlights === 'function') refreshPreviewFindHighlights(false);
     return;
   }
   // A very big document: the preview shows its first part only (read-only, so editing the preview
   // can never write a shortened text back), with a note saying so. The editor has the whole file.
+  pbStop();
   const src = previewSource(doc);
   delete preview.dataset.cut;
   delete preview.dataset.guard;
@@ -2291,11 +2303,20 @@ function renderPreview(doc) {
     let html;
     let guard = '';
     let wikiNonce = '';
+    let plan = null;
+    const fm = frontmatterOf(doc.content);
     try {
-      // The Markdown after any metadata block (frontmatter.js): the block itself is not shown.
+      // The Markdown after any metadata block (frontmatter.js): the block itself is not shown
+      // (the Properties section shows it). Block mode (preview-blocks.js) when the body maps exactly.
       wikiSeen = 0;
-      ({ html, nonce: wikiNonce } = wikiLiveMarkdown(src.text));
-      guard = previewGuardReason(doc, frontmatterOf(doc.content), wikiSeen);
+      plan = pbPlan(doc, src.text, src.offset);
+      if (plan) {
+        html = wikiLiveParse(() => {
+          wikiNonce = wikiLiveNonce;
+          return pbHtml(plan);
+        });
+      } else ({ html, nonce: wikiNonce } = wikiLiveMarkdown(src.text));
+      guard = previewGuardReason(doc, fm, wikiSeen);
     } catch (e) {
       // The Markdown converter gave up on this text: say so instead of leaving the old preview.
       preview.setAttribute('contenteditable', 'false');
@@ -2308,21 +2329,32 @@ function renderPreview(doc) {
       return;
     }
     setSanitizedHtml(preview, html, true);
+    const att = plan ? pbAttach(plan, preview) : null;
     wikiActivateSpans(preview, wikiNonce);
     markBareLinks();
     markVisitedLinks();
     fixPreviewImages(doc);
     highlightPreviewCodeBlocks();
     addCodeCopyButtons();
-    if (guard) {
+    const props = previewPropsBox(doc, fm);
+    if (att) {
+      // Block mode: edits write back only the part of the source they change (no blanket read-only
+      // rule); the notes v2.1.5 made read-only get the stricter set of protected blocks.
+      enableCheckboxes();
+      ensureTrailingParagraph();
+      if (props) preview.prepend(props);
+      pbStart(doc, att, !!guard);
+    } else if (guard) {
       // Metadata, control characters or wiki links: editing the rendered view could not keep the
       // source exact, so the preview is read-only, with a way to the source.
       preview.setAttribute('contenteditable', 'false');
       preview.dataset.guard = guard;
       preview.prepend(previewGuardNote(guard));
+      if (props) preview.prepend(props);
     } else {
       enableCheckboxes();
       ensureTrailingParagraph();
+      if (props) preview.prepend(props);
     }
   } else if (mode === 'bbcode') {
     preview.setAttribute('contenteditable', 'true'); // typing here writes BBCode back to the source
@@ -2426,7 +2458,7 @@ function stashPanes(doc) {
   if (!previewStale && previewVisible() && preview.firstChild) {
     const frag = document.createDocumentFragment();
     while (preview.firstChild) frag.appendChild(preview.firstChild);
-    doc.previewStash = { content: doc.content, path: doc.path, render: langInfo(doc).render, gen: stashRenderGen, guard: preview.dataset.guard || '', frag };
+    doc.previewStash = { content: doc.content, path: doc.path, render: langInfo(doc).render, gen: stashRenderGen, guard: preview.dataset.guard || '', pb: pbStop(), frag };
   }
   if (overlayState && editor.value === doc.content && editorHighlight.firstChild && editor.classList.contains('hl-active')) {
     const frag = document.createDocumentFragment();
@@ -2489,6 +2521,22 @@ function syncFromPreview() {
   if (preview.dataset.guard) return;
   const render = langInfo(doc).render;
   let text;
+  if (render === 'markdown' && pbActive(doc)) {
+    // Block mode: only the edited part of the source changes.
+    const t = pbSync(doc);
+    if (t === null || t === '') return;
+    text = t;
+    doc.content = text;
+    editor.value = text; // the editor makes the minimal change (one undo step; line endings kept)
+    addCodeCopyButtons();
+    markDirty(doc);
+    scheduleOverlay();
+    updateLineNumbers();
+    updateCharCount();
+    schedulePreviewSpell();
+    scheduleOutline();
+    return;
+  }
   try {
     text = render === 'markdown' ? turndownService.turndown(previewHtmlForMarkdown()) : render === 'plain' ? plainPreviewText() : htmlToBBCode(preview);
   } catch (e) {
@@ -3947,11 +3995,11 @@ function runToolbarCommand(cmd) {
     // the command unless the preview is the one with the focus.
     case 'undo':
       if (editor.isCodeMirror && !preview.contains(document.activeElement)) editor.undo();
-      else document.execCommand('undo');
+      else if (!(preview.contains(document.activeElement) && pbUndo(false))) document.execCommand('undo');
       break;
     case 'redo':
       if (editor.isCodeMirror && !preview.contains(document.activeElement)) editor.redo();
-      else document.execCommand('redo');
+      else if (!(preview.contains(document.activeElement) && pbUndo(true))) document.execCommand('redo');
       break;
     case 'toggle-line-numbers':
       toggleLineNumbers();
@@ -4150,6 +4198,13 @@ function wireDomEvents() {
   window.addEventListener('keyup', trackCtrl, true);
   window.addEventListener('blur', () => document.body.classList.remove('ctrl-down'));
   preview.addEventListener('contextmenu', (e) => {
+    // A protected block (preview-blocks.js): the way to edit it is in the source.
+    const pbItems = pbContextItems(e.target);
+    if (pbItems) {
+      e.preventDefault();
+      showContextMenu(e.clientX, e.clientY, pbItems);
+      return;
+    }
     const range = spell.previewRanges.find((r) => pointInRects(e.clientX, e.clientY, r.getClientRects()));
     if (!range) {
       // Right-click in a table of the editable Markdown preview: row/column commands.
@@ -4166,6 +4221,7 @@ function wireDomEvents() {
     showSpellMenu(e.clientX, e.clientY, word, editable ? (s) => replacePreviewRange(range, s) : null);
   });
   setupWikiLinks();
+  pbWire();
   preview.addEventListener('click', (e) => {
     const link = e.target.closest('a');
     if (link && link.href && /^https?:\/\//i.test(link.href)) {
