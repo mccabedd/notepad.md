@@ -461,6 +461,87 @@ fn a_folder_swapped_for_a_link_is_caught() {
 }
 
 #[test]
+fn property_search_ends_on_a_junction_loop() {
+    // S08: a junction back to the Vault folder and one to its own parent folder.
+    let t = TempDir::new("proploop");
+    t.file("Notes/a.md", "---\ntags: [x]\n---\nbody\n");
+    t.file("Notes/Deep/b.md", "---\ntags: [x]\n---\nbody\n");
+    junction(&t.0.join("Notes/Deep/Up"), &t.0);
+    junction(&t.0.join("Notes/Self"), &t.0.join("Notes"));
+    let v = t.vault();
+    for contents in [false, true] {
+        let (hits, d) = run_search(&v, &t.0, "tags:x", contents);
+        let mut got: Vec<_> = hits.iter().map(|h| h.name.as_str()).collect();
+        got.sort();
+        assert_eq!(got, ["a.md", "b.md"], "each note once: {d:?}");
+        assert!(d.links == 2 && !d.truncated && !d.cancelled && d.errors == 0, "{d:?}");
+        assert!(hits.iter().all(|h| !h.link && !h.path.contains("\\Up\\") && !h.path.contains("\\Self\\")));
+    }
+    for scope in ["Notes/Self", "Notes/Deep/Up", "Notes/Deep/Up/Notes"] {
+        let (hits, d) = run_search(&v, &t.0.join(scope), "tags:x", false);
+        assert!(hits.is_empty() && d.error.as_deref() == Some(LINK_MSG), "{scope}: {d:?}");
+    }
+}
+
+#[test]
+fn property_search_catches_a_folder_swapped_before_the_read() {
+    // S08: the note's folder is replaced by a junction to outside after the walk listed it and
+    // before the note is read (the read is held back by the test-only "search-delay" fault).
+    let _turn = SEARCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let t = TempDir::new("propswap");
+    let outside = TempDir::new("propswap-out");
+    outside.file("a.md", "---\ntags: [x]\n---\nsecret outside\n");
+    t.file("Notes/a.md", "---\ntags: [y]\n---\ninside\n");
+    let v = t.vault();
+    for (contents, q) in [(false, "tags:x"), (true, "tags:x secret")] {
+        let _ = fs::remove_dir(t.0.join("Notes")); // the junction from the previous round
+        if t.0.join("Notes-moved").exists() {
+            fs::rename(t.0.join("Notes-moved"), t.0.join("Notes")).unwrap();
+        }
+        set_faults("search-delay=1500");
+        let root = t.0.clone();
+        let out = outside.0.clone();
+        let swapper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            fs::rename(root.join("Notes"), root.join("Notes-moved")).unwrap();
+            junction(&root.join("Notes"), &out);
+        });
+        let (hits, d) = run_search(&v, &t.0, q, contents);
+        swapper.join().unwrap();
+        set_faults("");
+        assert!(t.0.join("Notes-moved/a.md").exists() && link_kind(&t.0.join("Notes")).unwrap(), "the swap happened");
+        assert!(hits.is_empty(), "nothing from outside: {hits:?}");
+        assert!(d.searched == 1 && d.links == 1 && d.errors == 0, "counted as a link: {d:?}");
+        // Without the delay, the walk now sees the link and does not enter it; the moved real
+        // folder (tags: y) is still searched.
+        let (hits, d) = run_search(&v, &t.0, q, contents);
+        assert!(hits.is_empty() && d.links == 1 && d.searched == 1, "{d:?}");
+    }
+    // The checked note reader refuses the swapped path too.
+    assert_eq!(wikilink::read_note(&v, &t.0.join("Notes/a.md"), 1 << 20).unwrap_err(), LINK_MSG);
+}
+
+#[test]
+fn property_search_does_not_follow_a_file_symlink() {
+    // S08: a file symbolic link inside the Vault to a note outside. Creating one needs Developer
+    // Mode or admin rights; without them this test says so and checks nothing.
+    let t = TempDir::new("propsym");
+    let outside = TempDir::new("propsym-out");
+    let target = outside.file("o.md", "---\ntags: [x]\n---\nsecret\n");
+    t.file("in.md", "---\ntags: [x]\n---\nbody\n");
+    if let Err(e) = std::os::windows::fs::symlink_file(&target, t.0.join("link.md")) {
+        eprintln!("S08 file symlink test NOT RUN: could not create a symbolic link ({e})");
+        return;
+    }
+    let v = t.vault();
+    for (contents, q) in [(false, "tags:x"), (true, "tags:x secret")] {
+        let (hits, d) = run_search(&v, &t.0, q, contents);
+        assert!(hits.iter().all(|h| h.name != "link.md"), "{hits:?}");
+        assert_eq!(d.links, 1, "{d:?}");
+    }
+}
+
+#[test]
 fn search_finds_names_and_lines() {
     let _turn = SEARCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let t = TempDir::new("search");
