@@ -87,6 +87,12 @@ function pbAttach(plan, root) {
     const v = m.getAttribute('data-np-b') || '';
     if (m.parentNode === root && v.startsWith(plan.nonce + ':')) top.push({ m, i: Number(v.slice(plan.nonce.length + 1)) });
   }
+  // An empty body (a new tab, or only front matter) has no blocks: a map with none, so what is typed
+  // becomes a new block where the body starts.
+  if (!plan.items.length) {
+    for (const m of markers) m.remove();
+    return markers.length ? null : { blocks: [], blockOf: new WeakMap() };
+  }
   let ok = top.length > 0 && top[0].i === 0 && top[0].m === firstSignificant(root);
   for (let k = 1; ok && k < top.length; k++) if (!(top[k].i > top[k - 1].i)) ok = false;
   const blocks = [];

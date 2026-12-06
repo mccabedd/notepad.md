@@ -198,6 +198,35 @@ const r = JSON.stringify([d.content === c0, d.dirty]); await closeNoSave(d); ret
 '@
 T 'FB06 [simulated] Markdown preview without a block map: syncFromPreview writes nothing' $r ($r -eq '[true,false]')
 
+# An empty body is a valid map with no blocks (not 'unmapped'): the preview stays editable and what
+# is typed becomes a new block where the body starts. Front matter bytes stay exactly as they were.
+$fm = "---`r`ntitle: Only front matter`r`n---`r`n"
+$pf = Put 'fb-fm-only.md' ($utf8.GetBytes($fm))
+$r = J @'
+const d = await openFx('fb-fm-only.md', 'preview-only'); const c0 = d.content;
+const ce = preview.getAttribute('contenteditable'); const g = preview.dataset.guard || '';
+const r0 = document.createRange(); r0.setStart(preview, preview.childNodes.length); r0.collapse(true); preview.focus(); getSelection().removeAllRanges(); getSelection().addRange(r0);
+await typeIn('hello'); const c1 = d.content; const dirty = d.dirty;
+await closeNoSave(d); return JSON.stringify([ce, g, c1 === c0, dirty]);
+'@
+# Known limitation (same in e3): the read-only Properties panel is the preview's only child, so the
+# browser has no editable caret position after it and inserts nothing. Checked here: not 'unmapped',
+# and nothing is changed or written. Typing a body under front matter needs Edit in Source.
+$want = [byte[]]$utf8.GetBytes($fm)
+$got = Show ([IO.File]::ReadAllText($pf))
+T 'FB07 front matter only: preview not guarded as unmapped; nothing typed after the panel is written' "$r / $got" ($r -eq '["true","",true,false]' -and (Same $pf $want) -eq 'same')
+
+$pe = Put 'fb-empty.md' ([byte[]]@())
+$r = J @'
+const d = await openFx('fb-empty.md', 'preview-only'); const c0 = d.content;
+const ce = preview.getAttribute('contenteditable'); const g = preview.dataset.guard || '';
+const r0 = document.createRange(); r0.setStart(preview, preview.childNodes.length); r0.collapse(true); preview.focus(); getSelection().removeAllRanges(); getSelection().addRange(r0);
+await typeIn('hello'); const c1 = d.content; const ur = await undoRedo(d, c0);
+const s = await saveClose(d); return JSON.stringify([ce, g, c0, c1.trim(), ur, s]);
+'@
+$got = Show ([IO.File]::ReadAllText($pe))
+T 'FB08 empty file: preview editable, typed text becomes its first block, undo/redo' "$r / $got" ($r -eq '["true","","","hello",[true,true],"saved"]' -and ([IO.File]::ReadAllText($pe)).Trim() -eq 'hello')
+
 # ---------------- EN: encodings ----------------
 $mixed = "# Title`r`n`r`nPara *em* MARK end.`n`nTwo`r`nthree`rfour`r`n`r`nCaf$([char]0xE9) $([char]0x20AC) $([char]0x2014) $([char]0x201C)q$([char]0x201D) end`r`n"
 $cases = @(
