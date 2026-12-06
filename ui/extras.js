@@ -802,6 +802,14 @@ function gotoHeading(i) {
   }
   const h = outlineHeadings[i];
   if (!doc || !h) return;
+  showHeading(doc, h, i);
+  setOutlineActive(i);
+  outlineHoldUntil = Date.now() + 500;
+}
+
+/** Shows heading h (number i of headingsOf(doc.content)) of the active tab doc: the line in the
+ * editor, and the heading itself in the preview. Used by the Outline and by wiki links. */
+function showHeading(doc, h, i) {
   const s = Math.min(h.offset, doc.content.length);
   if (layoutMode !== 'preview-only') {
     editor.focus();
@@ -831,8 +839,6 @@ function gotoHeading(i) {
       sel.addRange(r);
     }
   }
-  setOutlineActive(i);
-  outlineHoldUntil = Date.now() + 500;
 }
 
 function setOutlineActive(i) {

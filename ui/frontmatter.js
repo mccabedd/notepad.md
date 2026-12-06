@@ -124,8 +124,14 @@ function scanWikiLink(src) {
   const target = trim(pipes.length ? inner.slice(0, pipes[0]) : inner).replace(/\\\|/g, '|');
   const alias = pipes.length ? trim(inner.slice(pipes[0] + 1)).replace(/\\\|/g, '|') : null;
   if (!target || alias === '') return null;
-  // Out of scope here: fragments, block ids, URIs, absolute or parent paths. They stay literal.
-  if (/[#^]/.test(target) || /^[a-z][a-z0-9+.-]*:/i.test(target) || /^[\\/]/.test(target) || /(^|[\\/])\.\.([\\/]|$)/.test(target) || /\\/.test(target)) return null;
+  // [[Note#Heading]], [[#Heading]] and [[Note#^block]]: the note part ends at the first #.
+  const hash = target.indexOf('#');
+  const note = hash < 0 ? target : target.slice(0, hash);
+  const frag = hash < 0 ? null : target.slice(hash + 1);
+  if (frag !== null && (!frag.trim() || frag === '^')) return null;
+  // Out of scope here: URIs, absolute, parent or backslash paths, and ^ outside a #^block. They
+  // stay literal. (The Rust resolver checks every target again; this only keeps them inert.)
+  if (/\^/.test(note) || /^[a-z][a-z0-9+.-]*:/i.test(note) || /^[\\/]/.test(note) || /(^|[\\/])\.\.([\\/]|$)/.test(note) || /\\/.test(target)) return null;
   return { raw: src.slice(0, i + 2), target, label: alias || target };
 }
 
@@ -163,7 +169,10 @@ const wikiLinkExtensions = [
     },
     renderer(t) {
       wikiSeen++;
-      return '<span class="wikilink" title="' + escapeHtmlText('Wiki link: ' + t.target) + '">' + escapeHtmlText(t.label) + '</span>';
+      // In the live preview the span carries a one-render token (wikilinks.js); anywhere else
+      // (export, print, Outline labels) it stays an inert label.
+      const tok = typeof wikiToken === 'function' ? wikiToken(t.target) : '';
+      return '<span class="wikilink"' + (tok ? ' data-wiki="' + escapeHtmlText(tok) + '"' : '') + ' title="' + escapeHtmlText('Wiki link: ' + t.target) + '">' + escapeHtmlText(t.label) + '</span>';
     },
   },
 ];

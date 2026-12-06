@@ -2290,10 +2290,11 @@ function renderPreview(doc) {
     preview.setAttribute('contenteditable', 'true');
     let html;
     let guard = '';
+    let wikiNonce = '';
     try {
       // The Markdown after any metadata block (frontmatter.js): the block itself is not shown.
       wikiSeen = 0;
-      html = marked_.parse(src.text);
+      ({ html, nonce: wikiNonce } = wikiLiveMarkdown(src.text));
       guard = previewGuardReason(doc, frontmatterOf(doc.content), wikiSeen);
     } catch (e) {
       // The Markdown converter gave up on this text: say so instead of leaving the old preview.
@@ -2307,6 +2308,7 @@ function renderPreview(doc) {
       return;
     }
     setSanitizedHtml(preview, html, true);
+    wikiActivateSpans(preview, wikiNonce);
     markBareLinks();
     markVisitedLinks();
     fixPreviewImages(doc);
@@ -3571,19 +3573,21 @@ function saveActiveAs() {
 }
 
 /** Opens a file in a new tab (or switches to it if it is already open). */
-async function openPath(path, { quiet = false } = {}) {
+async function openPath(path, { quiet = false, data = null } = {}) {
   const existing = docs.find((d) => d.path && samePath(d.path, path));
   if (existing) {
     setActiveTab(existing.id);
     addRecent(existing.path);
     return existing;
   }
-  let data;
-  try {
-    data = await invoke('cmd_read_file', { path });
-  } catch (err) {
-    if (!quiet) await dialogApi.message('Could not open "' + basename(path) + '":\n' + err, { title: 'Open File', kind: 'error' });
-    return null;
+  // data: already read by a narrower reader (a wiki link reads its note through the Vault checks).
+  if (!data) {
+    try {
+      data = await invoke('cmd_read_file', { path });
+    } catch (err) {
+      if (!quiet) await dialogApi.message('Could not open "' + basename(path) + '":\n' + err, { title: 'Open File', kind: 'error' });
+      return null;
+    }
   }
   const { text, eol, eolMap } = normalizeEol(data.content);
   // Big files (logs) open in Edit Only; colouring, spelling and indent guides switch off by themselves.
@@ -4161,6 +4165,7 @@ function wireDomEvents() {
     const editable = preview.getAttribute('contenteditable') === 'true';
     showSpellMenu(e.clientX, e.clientY, word, editable ? (s) => replacePreviewRange(range, s) : null);
   });
+  setupWikiLinks();
   preview.addEventListener('click', (e) => {
     const link = e.target.closest('a');
     if (link && link.href && /^https?:\/\//i.test(link.href)) {

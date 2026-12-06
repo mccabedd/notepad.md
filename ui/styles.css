@@ -2388,11 +2388,32 @@ body.ctrl-down .cm-editor-host.over-url .cm-content {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
-/* [[wiki links]]: inert labels in this version. */
+/* [[wiki links]]: inert labels in export and print; links in the live preview (wikilinks.js). */
 .preview .wikilink,
 .np-doc .wikilink {
   color: var(--accent);
   border-bottom: 1px dotted currentColor;
+}
+.preview .wikilink-live {
+  cursor: pointer;
+  border-bottom-style: solid;
+}
+.preview .wikilink-live:hover {
+  text-decoration: underline;
+}
+.preview .wikilink-live:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: 2px;
+}
+.preview .wikilink-live[aria-busy='true'] {
+  cursor: progress;
+}
+.wiki-panel {
+  width: min(520px, calc(100vw - 32px));
+}
+.wiki-panel select {
+  width: 100%;
 }
 .goto-panel {
   width: min(340px, calc(100vw - 32px));
