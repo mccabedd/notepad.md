@@ -384,7 +384,9 @@ fn links_are_shown_but_never_followed() {
     let t = TempDir::new("links");
     let outside = TempDir::new("links-outside");
     outside.file("secret.md", "needle outside");
+    outside.file("props.md", "---\ntags: [secret]\n---\nneedle\n");
     t.file("Notes/in.md", "needle inside");
+    t.file("Notes/inprops.md", "---\ntags: [secret]\n---\nbody\n");
     junction(&t.0.join("Notes/Out"), &outside.0);
     let v = t.vault();
     // Listed as a link.
@@ -401,6 +403,14 @@ fn links_are_shown_but_never_followed() {
     let (hits, d) = run_search(&v, &t.0, "needle", true);
     assert_eq!(hits.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["in.md"]);
     assert_eq!(d.links, 1);
+    // Property queries don't go through the link either (Names and Contents), and can't start there.
+    for contents in [false, true] {
+        let (hits, d) = run_search(&v, &t.0, "tags:secret", contents);
+        assert_eq!(hits.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["inprops.md"], "{d:?}");
+        assert!(d.props && d.links == 1, "{d:?}");
+    }
+    let (_, d) = run_search(&v, &t.0.join("Notes/Out"), "tags:secret", false);
+    assert_eq!(d.error.as_deref(), Some(LINK_MSG));
     // Paths through the link are refused as well.
     assert!(rename(&v, &t.0.join("Notes/Out/secret.md"), "y.md").is_err());
     assert!(delete(&v, &t.0.join("Notes/Out/secret.md"), true, 0).is_err());
