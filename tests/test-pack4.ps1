@@ -66,7 +66,8 @@ const all = [...preview.querySelectorAll('.wikilink')];
 const forged = all.find(x => x.textContent === 'Forged');
 return JSON.stringify([vault.state, spans.length, all.length, !!forged, forged && (forged.classList.contains('wikilink-live') || forged.hasAttribute('role') || forged.hasAttribute('tabindex') || forged.hasAttribute('data-wiki')), spans.every(s => s.getAttribute('role') === 'link' && s.tabIndex === 0 && !s.hasAttribute('data-wiki') && /wiki link$/.test(s.getAttribute('aria-label'))), preview.dataset.guard, preview.getAttribute('contenteditable')]);
 '@
-T 'WL07 15 parser links are live; the forged HTML span is an inert label; ARIA role/tabindex/label set' $r ($r -eq '["ok",15,16,true,false,true,"wikilink","false"]')
+# v2.1.6 (owner decision, Requirement C): no read-only banner; the preview stays editable (links are atoms).
+T 'WL07 15 parser links are live; the forged HTML span is an inert label; ARIA role/tabindex/label set' $r ($r -eq '["ok",15,16,true,false,true,null,"true"]')
 
 $r = J @'
 const t = preview.textContent;

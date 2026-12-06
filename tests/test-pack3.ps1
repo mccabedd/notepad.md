@@ -103,12 +103,13 @@ ByteSuite $engine
 
 # ---------- Front matter, preview guard, Outline, Properties ----------
 foreach ($f in 'frontmatter-outline.md', 'invalid-properties.md', 'plain-markdown-sandwich.md', 'wiki.md', 'synthetic-33-nul.md') { Copy-Item "$fx\$f" "$work\fm-$f" -Force }
-$r = J "const d = await openPath('$w/fm-frontmatter-outline.md'); setLayoutMode('split-ep'); await new Promise(r=>setTimeout(r,700)); const fm = frontmatterOf(d.content); return JSON.stringify([fm.state, d.content.slice(fm.bodyStart, fm.bodyStart + 5), preview.textContent.includes('keep this in YAML'), preview.textContent.includes('pack-3'), preview.dataset.guard || '', !!preview.querySelector('.preview-guard-note button'), preview.getAttribute('contenteditable')])"
-T 'FM01 front matter closed by ... is recognised; preview shows the body only, read-only, with Edit Source' $r ($r -eq '["recognized","\n# [[",false,false,"metadata",true,"false"]')
+$r = J "const d = await openPath('$w/fm-frontmatter-outline.md'); setLayoutMode('split-ep'); await new Promise(r=>setTimeout(r,700)); const fm = frontmatterOf(d.content); return JSON.stringify([fm.state, d.content.slice(fm.bodyStart, fm.bodyStart + 5), preview.textContent.includes('keep this in YAML'), preview.textContent.includes('pack-3'), preview.dataset.guard || '', !!preview.querySelector('.preview-guard-note'), preview.getAttribute('contenteditable'), !!preview.querySelector('details.preview-props .props-edit')])"
+# v2.1.6 (owner decision, Requirement C): no blanket read-only rule; metadata shows in the preview's Properties section.
+T 'FM01 front matter closed by ... is recognised; body only, editable, Properties with Edit in Source (v2.1.6)' $r ($r -eq '["recognized","\n# [[",false,false,"",false,"true",true]')
 $r = J "const d = getActive(); const before = d.content; preview.dispatchEvent(new Event('input', {bubbles:true})); await new Promise(r=>setTimeout(r,500)); return JSON.stringify([d.content === before, d.dirty])"
-T 'FM01 guarded preview never writes back to the source' $r ($r -eq '[true,false]')
-$r = J "setLayoutMode('preview-only'); await new Promise(r=>setTimeout(r,500)); const b = preview.querySelector('.preview-guard-note button'); if (!b) return 'no button'; b.click(); await new Promise(r=>setTimeout(r,400)); const m = layoutMode; setLayoutMode('split-ep'); await new Promise(r=>setTimeout(r,400)); return m"
-T 'FM01 Edit Source in preview-only view opens the source editor' $r ($r -eq 'split-ep')
+T 'FM01 an input event with no change writes nothing back' $r ($r -eq '[true,false]')
+$r = J "setLayoutMode('preview-only'); await new Promise(r=>setTimeout(r,500)); const b = preview.querySelector('details.preview-props .props-edit'); if (!b) return 'no button'; b.click(); await new Promise(r=>setTimeout(r,400)); const m = layoutMode; setLayoutMode('split-ep'); await new Promise(r=>setTimeout(r,400)); return m"
+T 'FM01 Edit in Source (Properties) in preview-only view opens the source editor' $r ($r -eq 'split-ep')
 $r = J "return JSON.stringify(headingsOf(getActive().content).map(h => [h.level, h.text, getActive().content.slice(h.offset, h.offset + 4)]))"
 T 'OL01/02 Outline: wiki-link label, Setext heading, duplicate title; fenced # and YAML --- ignored' $r ($r -eq '[[1,"Install notes","# [["],[1,"Real Setext","Real"],[1,"Install notes","# In"]]')
 $r = J "const p = propertiesOf(frontmatterOf(getActive().content)); return JSON.stringify([p.ok, p.rows.map(x => x.key), (p.rows.find(x=>x.key==='tags')||{}).items, ((p.rows.find(x=>x.key==='description')||{}).value||'').includes('keep this in YAML')])"
@@ -125,7 +126,7 @@ $r = J "const d = await openPath('$w/fm-plain-markdown-sandwich.md'); await new 
 T 'FM03 prose between --- lines stays Markdown (Setext h2, editable preview)' $r ($r -eq '["none","Readable prose, without a YAML mapping.","Body","",["2Readable prose, without a YAML mapping.","1Body"]]')
 
 $r = J "const d = await openPath('$w/fm-wiki.md'); await new Promise(r=>setTimeout(r,600)); const s = [...preview.querySelectorAll('.wikilink')]; return JSON.stringify([s.map(x=>x.textContent), s.some(x=>x.closest('a')||x.querySelector('a')), preview.dataset.guard || '', preview.textContent.includes('[[Literal]]'), (preview.querySelector('code')||{}).textContent, preview.textContent.includes('![[Embed]]')])"
-T 'WL02 wiki links render as inert labels; escaped, code and embed stay literal' $r ($r -eq '[["Display","Topic","Topic.md","./Topic","Folder/Topic","Missing","Table alias"],false,"wikilink",true,"[[Code]]",true]')
+T 'WL02 wiki links render as labels (no <a>); escaped, code and embed literal; no banner (v2.1.6)' $r ($r -eq '[["Display","Topic","Topic.md","./Topic","Folder/Topic","Missing","Table alias"],false,"",true,"[[Code]]",true]')
 $r = J "return JSON.stringify(headingsOf(getActive().content).map(h=>h.text))"
 T 'OL02 Outline uses the wiki-link label' $r ($r -eq '["Display"]')
 $r = J "const html = buildExportHtml(getActive()); return JSON.stringify([(html.match(/class=`"wikilink`"/g)||[]).length, /<a [^>]*>(Display|Topic|Missing)/.test(html)])"
@@ -134,7 +135,7 @@ $r = J "return JSON.stringify(['[[a|b|c]]','[[../x]]','[[C:/x]]','[[http://x]]',
 T 'WL01 unsafe or malformed wiki targets are not links ([[a#b]] is a heading link since v2.1.6)' $r ($r -eq '[false,false,false,false,true,false,false,false]')
 
 $r = J "const d = await openPath('$w/fm-synthetic-33-nul.md'); await new Promise(r=>setTimeout(r,600)); const p = propertiesOf(frontmatterOf(d.content)); return JSON.stringify([p.ok && p.rows.map(x => x.key + '=' + (x.items ? x.items.join('|') : x.value)), headingsOf(d.content).map(h=>h.level+h.text), preview.dataset.guard || ''])"
-T 'IO02/FM synthetic 33-NUL note: properties, Outline, guarded preview' $r ($r -eq '[["type=note","status=active","tags=fixture|bytes"],["1Install notes","2Update guide"],"metadata"]')
+T 'IO02/FM synthetic 33-NUL note: properties, Outline; no banner (v2.1.6: NUL blocks protected one by one)' $r ($r -eq '[["type=note","status=active","tags=fixture|bytes"],["1Install notes","2Update guide"],""]')
 $r = J "return hiddenCharSummary(getActive())"
 T 'HC01 hidden-character summary counts the 33 NULs and the mixed endings' $r ($r -match '33 .{1,3} NUL.*U\+0000' -and $r -match 'Mixed line endings')
 Stop-App
