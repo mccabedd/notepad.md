@@ -2378,7 +2378,7 @@ function openFindBar(advanced) {
   findBar.classList.remove('hidden');
   if (advanced !== undefined && advanced !== advToggle.checked) {
     advToggle.checked = advanced;
-    applyAdvancedVisibility();
+    applyAdvancedVisibility(true); // refreshFind below reads the rows once, with the final find text
   }
   const selected = lastFocused === 'editor' ? editor.value.slice(editor.selectionStart, editor.selectionEnd) : '';
   if (selected && !selected.includes('\n')) {
@@ -2407,7 +2407,8 @@ function closeFindBar() {
   else editor.focus();
 }
 
-function applyAdvancedVisibility() {
+/** Shows or hides the Advanced pane; skipRefresh: the caller reads the rows itself straight after. */
+function applyAdvancedVisibility(skipRefresh) {
   syncToolbarFindButtons();
   const show = advancedActive();
   const out = advPoppedOut();
@@ -2418,7 +2419,7 @@ function applyAdvancedVisibility() {
   advPane.style.height = out ? '' : findState.paneHeight + 'px';
   if (show) {
     renderHeader();
-    refreshAdvanced();
+    if (!skipRefresh) refreshAdvanced();
   } else updateLogSummary();
   matcherCache.key = null;
 }
