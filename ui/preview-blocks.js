@@ -371,7 +371,7 @@ function pbCompute(doc) {
     b0 = 0;
     mid = lead + tNew + trail;
   } else {
-    const m = pbMapEdit(R, tOld, tNew);
+    const m = pbMapEdit(R, tOld, tNew, pbCaretAtBlockEnd());
     // No exact match: refused in every note (never rewritten as converted Markdown).
     if (!m) return { refused: 'the change could not be matched to the source exactly', at: start };
     ({ a0, b0, mid } = m);
@@ -430,7 +430,7 @@ function pbRebind(range, nodes, md, delta) {
  * Maps the edit between tOld and tNew into R. Returns { a0, b0, mid } (replace R[a0:b0] by mid),
  * or null when R and tOld are too different to match within the budget.
  */
-function pbMapEdit(R, tOld, tNew) {
+function pbMapEdit(R, tOld, tNew, atEnd = false) {
   let p = 0;
   const mn = Math.min(tOld.length, tNew.length);
   while (p < mn && tOld.charCodeAt(p) === tNew.charCodeAt(p)) p++;
@@ -473,7 +473,66 @@ function pbMapEdit(R, tOld, tNew) {
     }
   }
   if (rb < ra) return null;
-  return { a0: ra, b0: rb, mid: tNew.slice(a, tNew.length - (tOld.length - b)) };
+  let mid = tNew.slice(a, tNew.length - (tOld.length - b));
+  if (ra === rb) {
+    ra = rb = pbInsertAt(R, ra, mid, atEnd);
+    mid = pbTrimAgainstCollapsed(R, ra, tOld, a, b, mid);
+  }
+  return { a0: ra, b0: rb, mid };
+}
+
+/**
+ * Where a pure insertion at R[at] goes when it touches whitespace the preview does not show.
+ * A paragraph's trailing spaces or tabs are dropped when it is rendered, so the caret at the end of
+ * its visible text stands for the end of the source line: the text goes after that whitespace and
+ * before the line break ("See |" + URL gives "See URL", which stays a link; Enter there gives
+ * "See \n\nNew", the line keeping its own whitespace). The same holds at the end of a list item,
+ * heading or cell. Text that itself starts with a space or tab stays before it (no doubled space).
+ * Whitespace inside a line, or before a soft line break with more text after the caret: unchanged.
+ */
+function pbInsertAt(R, at, mid, atEnd) {
+  if (!mid || /^[ \t]/.test(mid)) return at;
+  const tail = R.slice(at);
+  // Only whitespace that ends a source line (the preview drops it; inside a line it shows).
+  const ws = /^[ \t]+(?=\r?\n|\r|$)/.exec(tail);
+  if (!ws) return at;
+  // At the end of the visible text of its paragraph, list item, heading or cell (atEnd, read from
+  // the caret), or with nothing but whitespace after it in the range.
+  if (!atEnd && /\S/.test(tail)) return at;
+  return at + ws[0].length;
+}
+
+/**
+ * Typing next to whitespace the preview collapses ("one  two" shows one space) makes the browser
+ * write that run out visibly ("oneX&nbsp; two"), so the insertion arrives with a space the user did
+ * not type. Where the source has more whitespace at that spot than the rendered text (proof the
+ * run is collapsed, so it is not code), spaces at the edge of the insertion that touch the source's
+ * own whitespace are dropped: the rendered result is the same and the source keeps its spacing.
+ */
+function pbTrimAgainstCollapsed(R, ra, tOld, a, b, mid) {
+  if (!mid.trim()) return mid;
+  const rBefore = /[ \t]*$/.exec(R.slice(0, ra))[0].length;
+  const rAfter = /^[ \t]*/.exec(R.slice(ra))[0].length;
+  const tBefore = /[ \t]*$/.exec(tOld.slice(0, a))[0].length;
+  const tAfter = /^[ \t]*/.exec(tOld.slice(b))[0].length;
+  if (rBefore + rAfter <= tBefore + tAfter) return mid;
+  if (rAfter) mid = mid.replace(/[ \t]+$/, '');
+  if (rBefore) mid = mid.replace(/^[ \t]+/, '');
+  return mid;
+}
+
+/** True when the caret is collapsed and no visible text follows it in its paragraph, item, heading or cell. */
+function pbCaretAtBlockEnd() {
+  const sel = getSelection();
+  if (!sel || !sel.rangeCount || !sel.isCollapsed) return false;
+  const r = sel.getRangeAt(0);
+  const el = r.endContainer.nodeType === 1 ? r.endContainer : r.endContainer.parentElement;
+  const blk = el && el.closest('p,li,h1,h2,h3,h4,h5,h6,td,th');
+  if (!blk || !preview.contains(blk)) return false;
+  const after = document.createRange();
+  after.setStart(r.endContainer, r.endOffset);
+  after.setEnd(blk, blk.childNodes.length);
+  return !after.toString().trim();
 }
 
 /**
