@@ -138,6 +138,23 @@ function setNav(open, view) {
   if (typeof settingsEl !== 'undefined' && !settingsEl.classList.contains('hidden')) syncSettingsForm();
 }
 
+/**
+ * Ctrl+Shift+A and View > Vault: closed -> open on the Vault; showing the Vault -> close; showing
+ * the Outline -> switch to the Vault. The width, the tree and the open document are not touched.
+ */
+function toggleVaultPanel() {
+  if (typeof debounceAction === 'function' && !debounceAction('toggle-vault')) return;
+  const nav = document.getElementById('nav');
+  if (settings.navOpen && settings.navView === 'vault') {
+    const hadFocus = nav && nav.contains(document.activeElement);
+    setNav(false);
+    if (hadFocus && typeof focusForTyping === 'function') focusForTyping();
+    return;
+  }
+  setNav(true, 'vault');
+  if (vault.state === 'ok') document.getElementById('vault-body').focus({ preventScroll: true });
+}
+
 function toggleNav() {
   setNav(!settings.navOpen);
   if (settings.navOpen && settings.navView === 'vault' && vault.state === 'ok') document.getElementById('vault-body').focus({ preventScroll: true });

@@ -4406,6 +4406,9 @@ function wireDomEvents() {
     } else if (e.code === 'KeyE' && e.shiftKey) {
       e.preventDefault();
       toggleSidebar();
+    } else if (e.code === 'KeyA' && e.shiftKey) {
+      e.preventDefault();
+      toggleVaultPanel();
     } else if (e.code === 'KeyT' && e.shiftKey) {
       e.preventDefault();
       reopenClosedTab();
@@ -4500,6 +4503,7 @@ function currentMenuChecks() {
     spell_en_us: spell.enabled && spell.lang === 'en_US',
     toggle_theme: document.documentElement.getAttribute('data-theme') === 'dark',
     outline: !!settings.outline,
+    vault: !!settings.navOpen && settings.navView === 'vault',
     follow_file: !!(doc && doc.follow),
     lang_auto: !!doc && !doc.langOverride && doc.lang === langForPath(doc.path),
     ...Object.fromEntries(Object.keys(LANGS).map((k) => ['lang_' + k, !!doc && doc.lang === k])),
@@ -4559,6 +4563,7 @@ function wireMenuListeners() {
   listen('menu-fmt-bold', () => toggleInlineFormat('bold'));
   listen('menu-fmt-italic', () => toggleInlineFormat('italic'));
   listen('menu-outline', () => toggleOutline());
+  listen('menu-vault', () => toggleVaultPanel());
   listen('menu-follow-file', () => toggleFollow());
   listen('menu-recent-clear', () => clearRecent());
   for (let i = 0; i < 10; i++) listen('menu-recent-' + i, () => openRecent(i));
