@@ -121,22 +121,30 @@ Start-Sleep -Milliseconds 1500
 $r = J "const d=docs.find(d=>d.path&&d.path.endsWith('notes.md')); setActiveTab(d.id); return d.lang + '|' + d.langOverride + '|' + previewModeBtn.textContent"
 T 'Preview mode choice survives a restart' "exited=$exited $r" ($exited -and $r -eq 'bbcode|true|BB')
 
-# ---------- updates: already up to date ----------
+# ---------- updates (test builds A = 2.1.7 and B = 2.1.8; see build-update-fixture.ps1) ----------
+# Release files (file:///) are read only by test builds; a distribution build ignores them.
+$fixtureA = $(if ($env:NOTEPADMD_FIXTURE_A) { $env:NOTEPADMD_FIXTURE_A } else { 'F:\nmd-fixture\A\notepad.md.exe' })
+$fixtureB = $(if ($env:NOTEPADMD_FIXTURE_B) { $env:NOTEPADMD_FIXTURE_B } else { 'F:\nmd-fixture\B\notepad.md.exe' })
+Stop-App
+if (-not ((Test-Path $fixtureA) -and (Test-Path $fixtureB))) {
+    [void]$results.Add([pscustomobject]@{ Test = 'Updates (check, refusal, full install)'; Result = 'NOT RUN'; Actual = "test builds missing: $fixtureA / $fixtureB" })
+} else {
 $rel = "$sp\update-test"; Remove-Item $rel -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $rel | Out-Null
 $exeUrl = 'file:///' + ("$rel\new.exe").Replace('\', '/')
 function Write-Release([string]$tag, [string]$digest, [long]$size) {
     $o = @{ tag_name = $tag; html_url = 'https://github.com/mccabedd/notepad.md/releases/tag/' + $tag; body = "Test release $tag"; assets = @(@{ name = 'notepad.md-' + $tag + '-win-x64.exe'; browser_download_url = $exeUrl; size = $size; digest = $digest }) }
     [IO.File]::WriteAllText("$rel\release.json", ($o | ConvertTo-Json -Depth 5))
 }
-Stop-App
+$appDir = "$sp\update-app"; Remove-Item $appDir -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $appDir | Out-Null
+Copy-Item $fixtureA "$appDir\notepad.md.exe"
 $env:NOTEPADMD_UPDATE_URL = 'file:///' + ("$rel\release.json").Replace('\', '/')
-Write-Release "v$AppVersion" $null 0
-Start-App $Exe $null -KeepSession
+Write-Release 'v2.1.7' $null 0
+Start-App "$appDir\notepad.md.exe" $null -KeepSession
 Start-Sleep -Milliseconds 800
 $r = J "await showAbout(); await checkForUpdates(); return aboutStatus.textContent"
-T 'Check for Updates: same version -> up to date' $r ($r -eq "✓ You have the latest version (v$AppVersion).")
-Copy-Item $Exe "$rel\new.exe"
-Write-Release 'v99.0.0' 'sha256:0000000000000000000000000000000000000000000000000000000000000000' (Get-Item "$rel\new.exe").Length
+T 'Check for Updates: same version -> up to date' $r ($r -eq '✓ You have the latest version (v2.1.7).')
+Copy-Item $fixtureB "$rel\new.exe"
+Write-Release 'v2.1.8' 'sha256:0000000000000000000000000000000000000000000000000000000000000000' (Get-Item "$rel\new.exe").Length
 $r = J "const p = checkForUpdates(); await new Promise(r=>setTimeout(r,1500)); return aboutStatus.textContent"
 Start-Sleep -Milliseconds 300
 # The update question is notepad.md's own dialog (since v1.4.2): check it's showing, then click "Update now".
@@ -144,22 +152,13 @@ $askShown = (J "const box = document.getElementById('save-ask'); const b = docum
 Start-Sleep -Milliseconds 3000
 $r = J "return aboutStatus.textContent + '|' + aboutStatus.classList.contains('error')"
 T 'Corrupted download is rejected (checksum), app keeps running' "ask=$askShown $r" ($askShown -and $r -eq 'The download failed its checksum test, so it was not installed.|true' -and -not $script:proc.HasExited)
-Stop-App
 
-# ---------- updates: full install on a COPY of the app ----------
-$appDir = "$sp\update-app"; Remove-Item $appDir -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $appDir | Out-Null
-Copy-Item $Exe "$appDir\notepad.md.exe"
-# "new version" = same program with a marker appended (still a valid exe)
-$bytes = [IO.File]::ReadAllBytes($Exe) + [Text.Encoding]::ASCII.GetBytes('NOTEPADMD-UPDATE-TEST-MARKER')
-[IO.File]::WriteAllBytes("$rel\new.exe", $bytes)
+# ---------- updates: full install, A -> B, on a COPY of the app ----------
 $hash = (Get-FileHash "$rel\new.exe" -Algorithm SHA256).Hash.ToLower()
-Write-Release 'v9.9.9' "sha256:$hash" $bytes.Length
-Start-App "$appDir\notepad.md.exe" $null -KeepSession
-Start-Sleep -Milliseconds 800
+Write-Release 'v2.1.8' "sha256:$hash" (Get-Item "$rel\new.exe").Length
 $oldPid = $script:proc.Id
 J "await showAbout(); checkForUpdates(); return 1" | Out-Null
 Start-Sleep -Milliseconds 1500
-# The update question is notepad.md's own dialog (since v1.4.2): check it's showing, then click "Update now".
 $askShown = (J "const box = document.getElementById('save-ask'); const b = document.getElementById('save-ask-yes'); if (box.classList.contains('hidden') || !b || b.textContent !== 'Update now') return 'no'; b.click(); return 'yes'") -eq 'yes'
 $gone = $script:proc.WaitForExit(15000)
 Start-Sleep -Milliseconds 2500
@@ -172,19 +171,21 @@ if ($newProc) {
     $script:proc = $newProc
     try {
         $script:ws = $null
-        $targets = Invoke-RestMethod "http://127.0.0.1:$(if ($env:NOTEPADMD_TEST_PORT) { $env:NOTEPADMD_TEST_PORT } else { 9333 })/json" -TimeoutSec 3
-        $page = $targets | Where-Object { $_.type -eq 'page' } | Select-Object -First 1
+        $page = $null
+        $port = $(if ($env:NOTEPADMD_TEST_PORT) { $env:NOTEPADMD_TEST_PORT } else { 9333 })
+        for ($k = 0; $k -lt 40 -and -not $page; $k++) { try { $page = (Invoke-RestMethod "http://127.0.0.1:$port/json" -TimeoutSec 3) | ForEach-Object { $_ } | Where-Object { $_.type -eq 'page' } | Select-Object -First 1 } catch {}; if (-not $page) { Start-Sleep -Milliseconds 250 } }
         $script:ws = New-Object System.Net.WebSockets.ClientWebSocket
         $script:ws.ConnectAsync([Uri]$page.webSocketDebuggerUrl, [Threading.CancellationToken]::None).Wait()
         # Wait until the restarted page has loaded (startup takes a moment longer on a busy machine).
         for ($k = 0; $k -lt 40 -and (Eval "typeof docs !== 'undefined' && docs.length > 0") -ne $true; $k++) { Start-Sleep -Milliseconds 250 }
-        $r = J "return docs.map(d=>tabTitle(d)).join(',')"
-        T 'Updated app reopened the tabs' $r ($r -like '*notes.md*forum.bbcode*data.json*')
+        $r = J "const i = await invoke('cmd_app_info'); return i.version + '|' + docs.map(d=>tabTitle(d)).join(',')"
+        T 'Updated app (2.1.8) reopened the tabs' $r ($r -like '2.1.8|*notes.md*forum.bbcode*data.json*')
     } catch { T 'Updated app reopened the tabs' "could not connect: $_" $false }
 }
 Stop-App
 Remove-Item Env:NOTEPADMD_UPDATE_URL
+}
 Remove-Item "HKCU:\Software\NotepadMD-Test" -Recurse -Force -ErrorAction SilentlyContinue
 
 $results | Format-Table -AutoSize -Wrap | Out-String -Width 260
-"PASS: $(@($results | Where-Object Result -eq 'PASS').Count)  FAIL: $(@($results | Where-Object Result -eq 'FAIL').Count)"
+"PASS: $(@($results | Where-Object Result -eq 'PASS').Count)  FAIL: $(@($results | Where-Object Result -eq 'FAIL').Count)  NOT RUN: $(@($results | Where-Object Result -eq 'NOT RUN').Count)"

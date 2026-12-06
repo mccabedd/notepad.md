@@ -10,7 +10,6 @@ use winreg::RegKey;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const PROG_ID: &str = "NotepadMD.Document";
-const UPDATE_API: &str = "https://api.github.com/repos/mccabedd/notepad.md/releases/latest";
 const USER_AGENT: &str = "User-Agent: notepad.md-Updater";
 
 fn err<T>(r: io::Result<T>) -> Result<T, String> {
@@ -25,6 +24,8 @@ fn exe_path() -> Result<PathBuf, String> {
 pub struct AppInfo {
     version: String,
     exe: String,
+    /// A test build that reads update fixtures (never a distribution build).
+    update_fixture: bool,
 }
 
 #[tauri::command]
@@ -32,6 +33,7 @@ pub fn cmd_app_info() -> Result<AppInfo, String> {
     Ok(AppInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
         exe: exe_path()?.to_string_lossy().to_string(),
+        update_fixture: crate::updater::fixture_build(),
     })
 }
 
@@ -477,21 +479,7 @@ pub fn cmd_open_default_apps() -> Result<(), String> {
     open::that("ms-settings:defaultapps").map_err(|e| e.to_string())
 }
 
-/* ---------------- updates ---------------- */
-
-/// Windows 10/11 ship curl.exe, so no HTTP library is needed.
-fn curl(args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = err(Command::new("curl.exe").args(args).creation_flags(CREATE_NO_WINDOW).output())
-        .map_err(|e| format!("Could not run curl.exe: {}", e))?;
-    if !out.status.success() {
-        let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        if msg.contains("404") {
-            return Err("No release has been published on GitHub yet.".into());
-        }
-        return Err(if msg.is_empty() { format!("Download failed (curl exit {:?}).", out.status.code()) } else { msg });
-    }
-    Ok(out.stdout)
-}
+/* ---------------- downloads ---------------- */
 
 /// "Save Link As" for a link in the editor: downloads http(s) `url` to `path` (chosen by the user).
 #[tauri::command]
@@ -514,236 +502,9 @@ pub async fn cmd_download_url(url: String, path: String) -> Result<u64, String> 
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
     std::fs::metadata(&path).map(|m| m.len()).map_err(|e| e.to_string())
 }
-
-/// SHA-256 via Windows' built-in certutil (avoids adding a hashing library).
-fn sha256_file(path: &str) -> Result<String, String> {
-    let out = err(Command::new("certutil.exe").args(["-hashfile", path, "SHA256"]).creation_flags(CREATE_NO_WINDOW).output())?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    text.lines()
-        .map(|l| l.trim().replace(' ', ""))
-        .find(|l| l.len() == 64 && l.chars().all(|c| c.is_ascii_hexdigit()))
-        .ok_or_else(|| "Could not check the download's checksum.".to_string())
-}
-
-/// Only release files from this repository are ever downloaded as an update.
-const TRUSTED_ASSET_PREFIX: &str = "https://github.com/mccabedd/notepad.md/releases/download/";
-
-/// Tests point the updater at a local release file (file:///...) with NOTEPADMD_UPDATE_URL.
-/// Only local file: addresses are accepted there, so the variable can't redirect updates to the
-/// internet; in test mode the asset may also be a local file.
-fn test_release_url() -> Option<String> {
-    std::env::var("NOTEPADMD_UPDATE_URL").ok().filter(|u| u.starts_with("file:///"))
-}
-
-fn parse_version(s: &str) -> Vec<u64> {
-    s.trim()
-        .trim_start_matches(['v', 'V'])
-        .split('.')
-        .map(|p| p.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0))
-        .collect()
-}
-
-fn is_newer(latest: &str, current: &str) -> bool {
-    let (a, b) = (parse_version(latest), parse_version(current));
-    for i in 0..a.len().max(b.len()) {
-        let (x, y) = (*a.get(i).unwrap_or(&0), *b.get(i).unwrap_or(&0));
-        if x != y {
-            return x > y;
-        }
-    }
-    false
-}
-
-/// The latest release as GitHub describes it.
-struct Release {
-    tag: String,
-    page_url: String,
-    notes: String,
-    asset_name: Option<String>,
-    asset_url: Option<String>,
-    asset_size: Option<u64>,
-    digest: Option<String>,
-}
-
-fn fetch_release() -> Result<Release, String> {
-    let url = test_release_url().unwrap_or_else(|| UPDATE_API.into());
-    let body = curl(&["-sSL", "--fail", "--proto", "=https,file", "--max-time", "20", "-H", USER_AGENT, "-H", "Accept: application/vnd.github+json", &url])?;
-    let v: serde_json::Value = serde_json::from_slice(&body).map_err(|_| "GitHub sent an unexpected reply.".to_string())?;
-    let tag = v["tag_name"].as_str().unwrap_or("").to_string();
-    if tag.is_empty() {
-        return Err("No release has been published on GitHub yet.".into());
-    }
-    let assets = v["assets"].as_array().cloned().unwrap_or_default();
-    let exe_asset = assets.iter().find(|a| a["name"].as_str().map(|n| n.to_ascii_lowercase().ends_with(".exe")).unwrap_or(false));
-    Ok(Release {
-        tag,
-        page_url: v["html_url"].as_str().unwrap_or("").to_string(),
-        notes: v["body"].as_str().unwrap_or("").chars().take(20000).collect(), // shown whole, in a scrolling box
-        asset_name: exe_asset.and_then(|a| a["name"].as_str().map(String::from)),
-        asset_url: exe_asset.and_then(|a| a["browser_download_url"].as_str().map(String::from)),
-        asset_size: exe_asset.and_then(|a| a["size"].as_u64()),
-        digest: exe_asset.and_then(|a| a["digest"].as_str().map(String::from)),
-    })
-}
-
-/// The SHA-256 GitHub computed for the uploaded file ("sha256:<64 hex>"), or None if missing or malformed.
-fn sha256_of_digest(digest: Option<&str>) -> Option<String> {
-    let hex = digest?.trim().strip_prefix("sha256:")?;
-    (hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit())).then(|| hex.to_ascii_lowercase())
-}
-
-/// Only this repository's release downloads: https, github.com, this owner/repository and the
-/// /releases/download/<tag>/<file> path (the fixed prefix pins all of these), with nothing that could
-/// make it mean somewhere else: no "..", no %-escapes (an escaped dot or slash), no backslashes, no
-/// query or fragment, and exactly a tag and a file name after the prefix. GitHub then redirects the
-/// download to its own storage; what arrives is accepted only if it matches the published SHA-256.
-fn asset_url_trusted(url: &str, test_mode: bool) -> bool {
-    if test_mode && url.starts_with("file:///") {
-        return true;
-    }
-    let Some(rest) = url.strip_prefix(TRUSTED_ASSET_PREFIX) else { return false };
-    let parts: Vec<&str> = rest.split('/').collect();
-    parts.len() == 2
-        && parts.iter().all(|p| !p.is_empty() && *p != "." && *p != "..")
-        && !rest.contains("..")
-        && !rest.chars().any(|c| matches!(c, '%' | '\\' | '?' | '#' | '@' | ':') || c.is_whitespace() || c.is_control())
-}
-
-#[derive(serde::Serialize)]
-pub struct UpdateInfo {
-    current: String,
-    latest: String,
-    newer: bool,
-    page_url: String,
-    notes: String,
-    asset_name: Option<String>,
-    asset_url: Option<String>,
-    asset_size: Option<u64>,
-    digest: Option<String>,
-}
-
-#[tauri::command]
-pub async fn cmd_check_update() -> Result<UpdateInfo, String> {
-    let r = fetch_release()?;
-    let current = env!("CARGO_PKG_VERSION").to_string();
-    Ok(UpdateInfo {
-        newer: is_newer(&r.tag, &current),
-        latest: r.tag.trim_start_matches(['v', 'V']).to_string(),
-        current,
-        page_url: r.page_url,
-        notes: r.notes,
-        asset_name: r.asset_name,
-        asset_url: r.asset_url,
-        asset_size: r.asset_size,
-        digest: r.digest,
-    })
-}
-
-/// Removes a file, ignoring "not found".
-fn remove_quietly(p: &std::path::Path) {
-    let _ = std::fs::remove_file(p);
-}
-
-/// Downloads the new exe, verifies it, swaps it in for the running one (a running exe can be
-/// renamed on Windows, just not overwritten), starts it and exits. The page saves the session
-/// first, so the new version reopens every tab.
-///
-/// Safety rules:
-/// - The release is looked up again here; nothing the page passes is trusted as a download address.
-/// - Only files from this repository's GitHub releases are accepted.
-/// - The release must carry GitHub's SHA-256 for the file, and the download must match it and its
-///   size; a missing or malformed checksum stops the update.
-/// - The download is staged and verified next to the exe before anything is replaced, and every
-///   failure puts the previous version back, so the app is never left without a working exe.
-#[tauri::command]
-pub async fn cmd_install_update(app: tauri::AppHandle, version: Option<String>) -> Result<(), String> {
-    let test_mode = test_release_url().is_some();
-    let r = fetch_release()?;
-    let current = env!("CARGO_PKG_VERSION");
-    if !is_newer(&r.tag, current) {
-        return Err("There is no newer version to install.".into());
-    }
-    if let Some(v) = &version {
-        if parse_version(v) != parse_version(&r.tag) {
-            return Err("The release changed while you were deciding. Check for updates again.".into());
-        }
-    }
-    let asset_url = r.asset_url.ok_or("This release has no Windows download attached.")?;
-    if !asset_url_trusted(&asset_url, test_mode) {
-        return Err("Refusing to download an update from outside the notepad.md releases on GitHub.".into());
-    }
-    let expected_hash = sha256_of_digest(r.digest.as_deref())
-        .ok_or("This release has no checksum to verify the download against, so it was not installed. Download it from the releases page instead.")?;
-    let expected_size = r.asset_size.ok_or("This release does not state the download's size, so it was not installed.")?;
-
-    let exe = exe_path()?;
-    let staged = exe.with_extension("exe.download");
-    let old = exe.with_extension("old");
-    remove_quietly(&staged);
-    let staged_s = staged.to_string_lossy().to_string();
-    let protos = if test_mode { "=https,file" } else { "=https" };
-    if let Err(e) = curl(&["-sSL", "--fail", "--proto", protos, "--proto-redir", "=https", "--max-time", "600", "-H", USER_AGENT, "-o", &staged_s, &asset_url]) {
-        remove_quietly(&staged);
-        if !exe.parent().map(|d| d.exists()).unwrap_or(false) || std::fs::metadata(exe.parent().unwrap()).map(|m| m.permissions().readonly()).unwrap_or(false) {
-            return Err(format!("Could not write to {}. Move notepad.md to a folder you can change, or download the update from the releases page.", exe.parent().unwrap().display()));
-        }
-        return Err(e);
-    }
-    let verify = || -> Result<(), String> {
-        let bytes = err(std::fs::read(&staged))?;
-        if bytes.len() < 500_000 || !bytes.starts_with(b"MZ") {
-            return Err("The download is not a valid Windows program.".into());
-        }
-        if bytes.len() as u64 != expected_size {
-            return Err("The download is incomplete (size does not match the release).".into());
-        }
-        if !sha256_file(&staged_s)?.eq_ignore_ascii_case(&expected_hash) {
-            return Err("The download failed its checksum test, so it was not installed.".into());
-        }
-        Ok(())
-    };
-    if let Err(e) = verify() {
-        remove_quietly(&staged);
-        return Err(e);
-    }
-
-    // Swap: running exe -> .old, verified download -> exe. Undo on any failure.
-    remove_quietly(&old);
-    if let Err(e) = std::fs::rename(&exe, &old) {
-        remove_quietly(&staged);
-        return Err(format!("Could not replace {} ({}). Nothing was changed.", exe.display(), e));
-    }
-    if let Err(e) = std::fs::rename(&staged, &exe) {
-        let _ = std::fs::rename(&old, &exe);
-        remove_quietly(&staged);
-        return Err(format!("Could not install the update ({}). Your current version was kept.", e));
-    }
-    if let Err(e) = Command::new(&exe).arg("--after-update").spawn() {
-        // The new exe won't start: put the previous version back.
-        remove_quietly(&exe);
-        let _ = std::fs::rename(&old, &exe);
-        return Err(format!("The new version could not start ({}). Your current version was kept.", e));
-    }
-    // Give the reply a moment to reach the page, then quit; the new version takes over.
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        app.exit(0);
-    });
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn versions() {
-        assert!(is_newer("v1.0.1", "1.0.0"));
-        assert!(is_newer("1.10.0", "1.9.9"));
-        assert!(!is_newer("v1.0.0", "1.0.0"));
-        assert!(!is_newer("0.9", "1.0.0"));
-        assert!(is_newer("2", "1.9.9"));
-    }
-
     #[test]
     fn owner_of_commands() {
         let me = "C:\\Apps\\notepad-md.exe";
@@ -856,33 +617,5 @@ mod tests {
 
         drop(root);
         hkcu.delete_subkey_all(&test_root).unwrap();
-    }
-
-    #[test]
-    fn checksum_must_be_present_and_well_formed() {
-        let good = format!("sha256:{}", "A".repeat(64));
-        assert_eq!(sha256_of_digest(Some(&good)), Some("a".repeat(64)));
-        assert_eq!(sha256_of_digest(None), None);
-        assert_eq!(sha256_of_digest(Some("")), None);
-        assert_eq!(sha256_of_digest(Some(&"a".repeat(64))), None, "no sha256: prefix");
-        assert_eq!(sha256_of_digest(Some(&format!("sha256:{}", "a".repeat(63)))), None, "too short");
-        assert_eq!(sha256_of_digest(Some(&format!("sha256:{}", "g".repeat(64)))), None, "not hex");
-        assert_eq!(sha256_of_digest(Some(&format!("md5:{}", "a".repeat(64)))), None);
-    }
-
-    #[test]
-    fn only_this_repositorys_releases_are_trusted() {
-        assert!(asset_url_trusted("https://github.com/mccabedd/notepad.md/releases/download/v1.3.0/notepad.md-v1.3.0-win-x64.exe", false));
-        assert!(!asset_url_trusted("https://github.com/someone-else/notepad-md/releases/download/v1/x.exe", false));
-        assert!(!asset_url_trusted("https://evil.example/NotepadMD.exe", false));
-        assert!(!asset_url_trusted("http://github.com/mccabedd/notepad.md/releases/download/v1/x.exe", false));
-        assert!(!asset_url_trusted("https://github.com/mccabedd/notepad.md/releases/download/../../x/x.exe", false));
-        assert!(!asset_url_trusted("https://github.com/mccabedd/notepad.md.evil.example/releases/download/v1/x.exe", false));
-        assert!(!asset_url_trusted("https://github.com/mccabedd/notepad-md/releases/download/v1.2.0/NotePad-MD-v1.2.0-win-x64.exe", false), "the old repository name is no longer trusted");
-        for bad in ["v1/x%2e%2e/y.exe", "v1/..%2fx.exe", "v1\\x.exe", "v1/x.exe?y=1", "v1/x.exe#y", "v1/sub/x.exe", "v1/", "/x.exe", "v1/x .exe", "v1/x.exe@evil.example"] {
-            assert!(!asset_url_trusted(&format!("https://github.com/mccabedd/notepad.md/releases/download/{}", bad), false), "{}", bad);
-        }
-        assert!(!asset_url_trusted("file:///C:/x.exe", false), "local files only in test mode");
-        assert!(asset_url_trusted("file:///C:/x.exe", true));
     }
 }

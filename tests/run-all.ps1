@@ -14,6 +14,7 @@ if ($Only) { $suites = @($suites) + @('test-round8', 'test-round10', 'test-round
 $summary = "$sp\results\summary.txt"
 "Run started $(Get-Date -Format s) with $Exe" | Set-Content $summary
 $script:notPassed = @()
+$script:partial = @()
 foreach ($t in $suites) {
     $log = "$sp\results\$t.txt"
     Remove-Item $log -ErrorAction SilentlyContinue   # never read an old run's log as this run's result
@@ -36,7 +37,9 @@ foreach ($t in $suites) {
         # that check without any FAIL line, so the suite would look fully passed. Never count that as a pass.
         elseif ($out -match 'FullyQualifiedErrorId') { "NOT PASSED ($(([regex]::Matches($out, 'FullyQualifiedErrorId')).Count) PowerShell error(s) in the log: a check may not have run)" }
         else { 'passed' }
+    # Checks a suite could not run (for example the update test builds are missing) are named, never hidden.
     if ($verdict -ne 'passed') { $script:notPassed += , $t }
+    elseif ($sum -match 'NOT RUN: ([1-9]\d*)') { $verdict = "passed, $($Matches[1]) check(s) NOT RUN"; $script:partial += , $t }
     $lines = @("== $t  $($sum -replace '\s+$','')  [$verdict]") + @($out -split "`n" | Where-Object { $_ -match '\sFAIL\s' } | ForEach-Object { "   " + $_.Trim().Substring(0, [Math]::Min(220, $_.Trim().Length)) })
     $lines | Add-Content $summary
     $lines
@@ -44,6 +47,7 @@ foreach ($t in $suites) {
 # Say plainly what was not covered, so a short run is never mistaken for a full one.
 $tail = @()
 if (-not $Interactive -and -not $Only) { $tail += "NOT RUN (interactive: real keyboard/mouse; use -Interactive on an idle, unlocked PC): test-round8, test-round10, test-round12, test-layout" }
+if ($script:partial.Count) { $tail += "SOME CHECKS NOT RUN in: " + ($script:partial -join ', ') + " (see their logs)" }
 $tail += $(if ($script:notPassed.Count) { "OVERALL: NOT PASSED - " + ($script:notPassed -join ', ') } else { "OVERALL: all $(@($suites).Count) suites run passed" })
 $tail | Add-Content $summary
 $tail

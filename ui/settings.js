@@ -48,11 +48,6 @@ const DEFAULT_SETTINGS = {
   validateTooltips: true,
   validateFixes: true,
   logLayouts: [], // your own log layouts (Advanced Find > Layout > New layout...), see log-layouts.js
-  // Automatic update checks (not shown in Settings). Times are Date.now() milliseconds.
-  lastUpdateCheck: 0, // when the last check that reached GitHub finished
-  updateLatest: '', // the newest version that check found ('' = none newer)
-  updateDismissed: 0, // the lastUpdateCheck whose banner was closed with X (it returns after the next check)
-  updateFailedAt: 0, // the last automatic check that failed (0 = none since the last success); kept so a restart does not retry at once
   // The left panel (vault.js). `outline` above stays the switch for "the panel shows the Outline".
   navOpen: false, // the left panel is shown
   navView: 'vault', // 'vault' or 'outline'
@@ -65,7 +60,7 @@ const DEFAULT_SETTINGS = {
 };
 
 /** Settings > Reset leaves these alone: they are data and state, not preferences. */
-const SETTINGS_KEPT_ON_RESET = ['logLayouts', 'lastUpdateCheck', 'updateLatest', 'updateDismissed', 'updateFailedAt', 'navWidth', 'vaultRoot', 'vaultExpanded', 'vaultBookmarks'];
+const SETTINGS_KEPT_ON_RESET = ['logLayouts', 'navWidth', 'vaultRoot', 'vaultExpanded', 'vaultBookmarks'];
 
 let settings = { ...DEFAULT_SETTINGS };
 let appliedOutline = null; // settings.outline when the left panel was last laid out (see applyOutlineVisibility)
@@ -431,53 +426,76 @@ function hideAbout() {
 }
 
 /*
- * One update workflow, used by About > Check for Updates and by the automatic check:
- *   checkForUpdateAvailability() -> what GitHub has (one request at a time, the result is remembered)
- *   showUpdateReleaseDialog(u)   -> the release dialog: versions, full notes, Update now / Later
- *   installConfirmedUpdate(u)    -> save the session, then the Rust side re-fetches, verifies the
- *                                   SHA-256 and swaps the exe (cmd_install_update; nothing here skips it)
- *   showUpdateBanner(u)          -> the yellow strip under the toolbar
- * The automatic check runs a few seconds after start-up and then at most once every 24 hours
- * (the time of the last check is kept in the session). Its failures (offline, DNS, timeouts, rate
- * limits, odd answers) stay quiet; only the manual check reports them.
+ * Updates. The Rust side (updater.rs) makes the one decision: it asks GitHub afresh every time and
+ * says whether there is a newer stable release with a usable, verifiable Windows x64 download.
+ *   freshUpdateCheck()           -> that decision; callers share one request in flight
+ *   showUpdateReleaseDialog(u)   -> versions, full notes (as plain text), Update now / Later
+ *   installConfirmedUpdate(u)    -> save the session; Rust looks the release up again, refuses it if
+ *                                   anything differs from what was confirmed, verifies and swaps the exe
+ *   showUpdateBanner(u)          -> the strip under the tabs
+ *
+ * Automatic schedule (v2.1.7): every launch checks once, a few seconds after the window is usable;
+ * after that, 24 hours after the latest check finished, whether it was automatic or manual, and
+ * whether it worked or failed (v2.1.6 retried failures after an hour; that is gone). Nothing about
+ * updates is kept between launches, so an old answer, dismissal or timestamp can't hide or show the
+ * banner. A check is due when 24 hours have passed by the clock or by elapsed running time, so a
+ * clock set back can't delay it for long and a clock set forward causes one check, not several.
+ * After sleep the next tick (at most UPDATE_TICK_MS) runs one overdue check; there is no catch-up.
+ * Automatic failures stay quiet and hide the banner; About and the banner report them.
  */
 const UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000;
-const UPDATE_RETRY_MS = 60 * 60 * 1000; // after a failed automatic check: try again in an hour, not sooner
-const UPDATE_TICK_MS = 30 * 60 * 1000; // how often the scheduler looks whether a check is due
+const UPDATE_TICK_MS = 5 * 60 * 1000; // the longest the scheduler sleeps before looking again
 const UPDATE_FIRST_DELAY_MS = 4000; // after start-up, once the window is usable
+/** Clocks, replaceable by tests: wall = Date.now(), mono = time since the page loaded (not set by the user). */
+const updateClock = { wall: () => Date.now(), mono: () => performance.now() };
 const updateState = {
-  inFlight: null, // the running check's promise: callers share it instead of asking GitHub twice
-  info: null, // the last answer from cmd_check_update (this run of the app)
-  infoAt: 0,
-  timer: 0,
-  closing: false,
+  started: false, // the scheduler runs (once per main window)
+  closing: false, // the window is closing: no new checks, late answers ignored
   installing: false,
+  confirming: false, // the release dialog is open (at most one)
+  inFlight: null, // the running check: callers share it instead of asking GitHub twice
+  timer: 0,
+  lastDoneWall: null, // when the latest check (any kind, any outcome) finished
+  lastDoneMono: null,
+  requests: 0, // checks started this run (for tests)
+  info: null, // the latest successful answer (this run only)
 };
 const updateBanner = document.getElementById('update-banner');
 
-/** Asks GitHub (through the Rust side) for the latest release. `maxAgeMs`: reuse an answer this recent. */
-function checkForUpdateAvailability({ maxAgeMs = 0 } = {}) {
-  if (updateState.info && maxAgeMs > 0 && Date.now() - updateState.infoAt < maxAgeMs) return Promise.resolve(updateState.info);
+function updateErrorText(e) {
+  return String(e && e.message ? e.message : e || 'Unknown error.');
+}
+
+/** Asks the Rust side for a fresh decision. One request at a time: a second caller gets the same answer. */
+function freshUpdateCheck() {
   if (updateState.inFlight) return updateState.inFlight;
+  updateState.requests++;
   const run = invoke('cmd_check_update')
     .then((u) => {
-      if (!u || typeof u !== 'object' || typeof u.newer !== 'boolean') throw new Error('Unexpected answer from the update check.');
+      if (!u || typeof u !== 'object' || typeof u.newer !== 'boolean' || typeof u.installable !== 'boolean') throw new Error('The update check gave an unexpected answer.');
       updateState.info = u;
-      updateState.infoAt = Date.now();
-      settings.lastUpdateCheck = updateState.infoAt;
-      settings.updateLatest = u.newer && u.asset_url ? String(u.latest || '') : '';
-      settings.updateFailedAt = 0; // any successful check (automatic or About) ends the backoff
-      scheduleSessionSave();
       return u;
     })
     .finally(() => {
+      updateState.lastDoneWall = updateClock.wall();
+      updateState.lastDoneMono = updateClock.mono();
       updateState.inFlight = null;
     });
   updateState.inFlight = run;
   return run;
 }
 
-/** The release dialog (the same one About uses). Resolves true when the user chose Update now. */
+/** Milliseconds until the next automatic check is due (0 = due now). */
+function updateDueIn() {
+  if (updateState.lastDoneWall === null) return 0;
+  const byMono = UPDATE_INTERVAL_MS - (updateClock.mono() - updateState.lastDoneMono);
+  const wallElapsed = updateClock.wall() - updateState.lastDoneWall;
+  // A clock set back (negative) is ignored; elapsed running time still makes the check due.
+  const byWall = wallElapsed >= 0 ? UPDATE_INTERVAL_MS - wallElapsed : Infinity;
+  return Math.max(0, Math.min(byMono, byWall));
+}
+
+/** The release dialog (About and the banner). Resolves true for Update now. */
 function showUpdateReleaseDialog(u) {
   return dialogApi.ask('Version ' + u.latest + ' is available (you have ' + u.current + ').', {
     title: 'Update available',
@@ -489,21 +507,37 @@ function showUpdateReleaseDialog(u) {
   });
 }
 
+/** Opens the release dialog unless one is already open. null = another dialog is open. */
+async function confirmUpdate(u) {
+  if (updateState.confirming) return null;
+  updateState.confirming = true;
+  try {
+    return await showUpdateReleaseDialog(u);
+  } finally {
+    updateState.confirming = false;
+  }
+}
+
 /** After the user said yes: keep the tabs, then download + verify + replace + restart (all in Rust). */
 async function installConfirmedUpdate(u) {
+  if (updateState.installing) throw new Error('An update is already being installed.');
   updateState.installing = true;
   try {
     saveDocView(getActive());
     await saveSessionNow(); // the new version reopens every tab from this
-    // The Rust side looks the release up again and verifies it; it only needs to know which version was agreed to.
-    await invoke('cmd_install_update', { version: u.latest });
+    // Rust installs only this exact release: same version, file name, size and SHA-256.
+    await invoke('cmd_install_update', { confirmed: { version: u.latest, asset_name: u.asset_name, asset_size: u.asset_size, digest: u.digest } });
   } finally {
     updateState.installing = false;
   }
 }
 
+function canInstall(u) {
+  return !!(u && u.newer && u.installable);
+}
+
 function showUpdateBanner(u) {
-  if (!u || !u.newer || !u.asset_url) return hideUpdateBanner();
+  if (!canInstall(u)) return hideUpdateBanner();
   updateBanner.dataset.version = u.latest || '';
   updateBanner.classList.remove('hidden');
 }
@@ -512,138 +546,151 @@ function hideUpdateBanner() {
   updateBanner.classList.add('hidden');
 }
 
-/** Check -> confirm -> download + verify -> replace the exe -> restart (tabs come back via the session). */
+function notInstallableText(u) {
+  return 'Version ' + u.latest + ' is available, but it can’t be installed automatically: ' + (u.problem || 'the release has no usable download') + '. Download it from ' + u.page_url;
+}
+
+/** About > Check for Updates: always asks GitHub now, whatever the schedule says. */
 async function checkForUpdates() {
+  if (updateState.installing) return;
   aboutUpdateBtn.disabled = true;
   aboutStatus.classList.remove('error');
   aboutStatus.textContent = 'Checking GitHub for a newer version...';
   try {
-    const u = await checkForUpdateAvailability();
+    let u;
+    try {
+      u = await freshUpdateCheck();
+    } catch (e) {
+      hideUpdateBanner();
+      aboutStatus.textContent = 'Could not check for updates: ' + updateErrorText(e);
+      aboutStatus.classList.add('error');
+      return;
+    }
+    scheduleUpdatePoll(); // the 24 hours now count from this check
     if (!u.newer) {
       hideUpdateBanner();
       aboutStatus.textContent = '✓ You have the latest version (v' + u.current + ').';
       return;
     }
-    if (!u.asset_url) {
-      aboutStatus.textContent = 'Version ' + u.latest + ' is available, but it has no Windows download attached. See ' + u.page_url;
+    if (!u.installable) {
+      hideUpdateBanner();
+      aboutStatus.textContent = notInstallableText(u);
       return;
     }
-    if (!(await showUpdateReleaseDialog(u))) {
+    showUpdateBanner(u);
+    const yes = await confirmUpdate(u);
+    if (yes === null) {
+      aboutStatus.textContent = 'Version ' + u.latest + ' is available. The update dialog is already open.';
+      return;
+    }
+    if (!yes) {
       aboutStatus.textContent = 'Update postponed. Version ' + u.latest + ' is available.';
       return;
     }
+    hideUpdateBanner();
     aboutStatus.textContent = 'Downloading ' + (u.asset_name || 'the update') + (u.asset_size ? ' (' + (u.asset_size / 1048576).toFixed(1) + ' MB)' : '') + '...';
     await installConfirmedUpdate(u);
     aboutStatus.textContent = 'Installed. Restarting...';
   } catch (e) {
-    aboutStatus.textContent = String(e && e.message ? e.message : e);
+    aboutStatus.textContent = updateErrorText(e);
     aboutStatus.classList.add('error');
   } finally {
     aboutUpdateBtn.disabled = false;
   }
 }
 
-/** Banner clicked: the same release dialog, with this run's answer if there is one (else ask GitHub). */
+/** Banner clicked: ask GitHub again before showing anything, then the same steps as About. */
 async function openUpdateFromBanner() {
-  if (updateState.installing) return;
+  if (updateState.installing || updateState.confirming || updateState.closing) return;
   let u;
   try {
-    u = await checkForUpdateAvailability({ maxAgeMs: UPDATE_INTERVAL_MS });
+    u = await freshUpdateCheck();
   } catch (e) {
-    await dialogApi.message('Could not check for updates:\n' + (e && e.message ? e.message : e), { title: 'Update', kind: 'error' });
+    hideUpdateBanner();
+    await dialogApi.message('Could not check for updates: ' + updateErrorText(e), { title: 'Update', kind: 'error' });
     return;
   }
-  if (!u.newer || !u.asset_url) {
+  scheduleUpdatePoll();
+  if (updateState.closing) return;
+  if (!u.newer) {
     hideUpdateBanner();
     await dialogApi.message('You have the latest version (v' + u.current + ').', { title: 'Update' });
     return;
   }
-  if (!(await showUpdateReleaseDialog(u))) return; // Later: the banner stays
+  if (!u.installable) {
+    hideUpdateBanner();
+    await dialogApi.message(notInstallableText(u), { title: 'Update' });
+    return;
+  }
+  showUpdateBanner(u);
+  const yes = await confirmUpdate(u);
+  if (!yes) return; // Later (or a dialog was already open): the banner stays
   hideUpdateBanner();
   try {
     showToast('Downloading ' + (u.asset_name || 'the update') + '...', 4000);
     await installConfirmedUpdate(u);
   } catch (e) {
-    await dialogApi.message(String(e && e.message ? e.message : e), { title: 'Update', kind: 'error' });
+    await dialogApi.message(updateErrorText(e), { title: 'Update', kind: 'error' });
     showUpdateBanner(u);
   }
 }
 
-/** Closing the banner hides it until the next check (24 h later) finds the update again. */
+/** X: hides this result only. Nothing is remembered; the next check that finds an update shows it again. */
 function dismissUpdateBanner() {
   hideUpdateBanner();
-  settings.updateDismissed = settings.lastUpdateCheck;
-  scheduleSessionSave();
 }
 
-/** Compares "1.2.10" with "1.2.9" (a leading v is ignored). */
-function compareVersions(a, b) {
-  const pa = String(a || '').replace(/^v/i, '').split(/[.+-]/).map((x) => parseInt(x, 10) || 0);
-  const pb = String(b || '').replace(/^v/i, '').split(/[.+-]/).map((x) => parseInt(x, 10) || 0);
-  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
-  return 0;
-}
-
-let appVersion = '';
-
-/** One automatic poll: checks GitHub if 24 h have passed (or `force`), then shows or hides the banner. */
+/** One automatic poll: asks GitHub if a check is due (or `force`), then shows or hides the banner. */
 async function runUpdatePoll({ force = false } = {}) {
   if (updateState.closing || updateState.installing) return 'skipped';
-  const now = Date.now();
-  const due = force || !settings.lastUpdateCheck || now - settings.lastUpdateCheck >= UPDATE_INTERVAL_MS || settings.lastUpdateCheck > now; // a clock set back counts as due
-  if (!due) {
-    // Not time to ask GitHub again: the last check's answer still stands (also after a restart).
-    const latest = settings.updateLatest;
-    if (latest && appVersion && compareVersions(latest, appVersion) > 0 && settings.updateDismissed !== settings.lastUpdateCheck) {
-      showUpdateBanner({ newer: true, asset_url: true, latest });
-    } else if (!latest || (appVersion && compareVersions(latest, appVersion) <= 0)) hideUpdateBanner();
-    return 'not-due';
-  }
-  // Backoff after a failed automatic check, kept in the session so a restart does not retry at once.
-  // A failure time in the future (the clock was set back) or not a number is ignored, so a clock
-  // change can never block checks; the retry wait is at most UPDATE_RETRY_MS of real waiting.
-  const failedAt = Number(settings.updateFailedAt) || 0;
-  if (failedAt > now || failedAt < 0) settings.updateFailedAt = 0;
-  else if (!force && failedAt && now - failedAt < UPDATE_RETRY_MS) return 'backoff';
+  if (!force && !updateState.inFlight && updateDueIn() > 0) return 'not-due';
+  let u;
   try {
-    const u = await checkForUpdateAvailability();
-    settings.updateFailedAt = 0;
-    if (updateState.closing) return 'skipped';
-    if (u.newer && u.asset_url) showUpdateBanner(u);
-    else hideUpdateBanner();
-    return u.newer ? 'newer' : 'latest';
+    u = await freshUpdateCheck();
   } catch (e) {
-    // Offline, DNS, timeout, rate limit, malformed answer: no alert, no tight retry loop.
-    settings.updateFailedAt = Date.now();
-    scheduleSessionSave();
+    // Offline, DNS, timeout, rate limit, odd answer: no message, no banner, next try in 24 hours.
+    if (!updateState.closing) hideUpdateBanner();
     console.warn('Automatic update check failed:', e);
     return 'failed';
   }
+  if (updateState.closing) return 'skipped';
+  if (updateState.confirming || updateState.installing) return 'busy'; // a dialog owns the banner now
+  showUpdateBanner(u);
+  return !u.newer ? 'latest' : u.installable ? 'newer' : 'unusable';
 }
 
+/** (Re)arms the scheduler: wakes when the next check is due, and at least every UPDATE_TICK_MS. */
 function scheduleUpdatePoll(delay) {
   clearTimeout(updateState.timer);
-  if (updateState.closing) return;
+  updateState.timer = 0;
+  if (updateState.closing || !updateState.started) return;
+  const wait = delay !== undefined ? delay : Math.min(UPDATE_TICK_MS, Math.max(1000, updateDueIn()));
   updateState.timer = setTimeout(async () => {
+    updateState.timer = 0;
     await runUpdatePoll();
-    scheduleUpdatePoll(UPDATE_TICK_MS);
-  }, delay);
+    if (!updateState.timer) scheduleUpdatePoll();
+  }, wait);
 }
 
-/** Called once from init(), after the window is shown. Never blocks start-up. */
-async function startUpdatePolling() {
-  try {
-    appVersion = (await invoke('cmd_app_info')).version || '';
-  } catch (e) {
-    /* compare without it: the cached answer is then only used when GitHub is asked again */
-  }
+/** Called once from init() of the main window, after it is shown. Never blocks start-up. */
+function startUpdatePolling() {
+  if (updateState.started) return;
+  updateState.started = true;
   scheduleUpdatePoll(UPDATE_FIRST_DELAY_MS);
 }
 
-/** The window is closing: no more checks. */
+/** The window is closing: no more checks, and answers still on the way are ignored. */
 function stopUpdatePolling() {
   updateState.closing = true;
   clearTimeout(updateState.timer);
+  updateState.timer = 0;
+}
+
+/** The close did not happen after all: checks continue on the same schedule. */
+function resumeUpdatePolling() {
+  if (!updateState.closing) return;
+  updateState.closing = false;
+  scheduleUpdatePoll();
 }
 
 function wireAbout() {

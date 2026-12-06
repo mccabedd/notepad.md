@@ -141,12 +141,18 @@ T 'Changed on disk between check and write: user is asked, nothing overwritten' 
 J "dialogApi.ask = async () => true; return 1" | Out-Null
 Stop-App
 
-# ---------- Updater refusals (run against a copy of the app) ----------
+# ---------- Updater refusals (run against a copy of the update test build A) ----------
+# Release files (file:///) are read only by test builds (cargo feature update-fixture; see
+# build-update-fixture.ps1). A distribution build ignores them, which test-updatebanner.ps1 checks.
+$fixtureA = $(if ($env:NOTEPADMD_FIXTURE_A) { $env:NOTEPADMD_FIXTURE_A } else { 'F:\nmd-fixture\A\notepad.md.exe' })
+if (-not (Test-Path $fixtureA)) {
+  [void]$results.Add([pscustomobject]@{ Test = 'Updater refusals'; Result = 'NOT RUN'; Actual = "test build A missing: $fixtureA" })
+} else {
 $appDir = "$sp\update-hardening"; Remove-Item $appDir -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $appDir | Out-Null
-Copy-Item $Exe "$appDir\notepad.md.exe"
+Copy-Item $fixtureA "$appDir\notepad.md.exe"
 $origHash = (Get-FileHash "$appDir\notepad.md.exe").Hash
 $rel = "$sp\update-hardening-rel"; Remove-Item $rel -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $rel | Out-Null
-$newBytes = [IO.File]::ReadAllBytes($Exe) + [Text.Encoding]::ASCII.GetBytes('NEW-VERSION')
+$newBytes = [IO.File]::ReadAllBytes($fixtureA) + [Text.Encoding]::ASCII.GetBytes('NEW-VERSION')
 [IO.File]::WriteAllBytes("$rel\new.exe", $newBytes)
 $goodHash = (Get-FileHash "$rel\new.exe" -Algorithm SHA256).Hash.ToLower()
 $fileUrl = 'file:///' + ("$rel\new.exe").Replace('\', '/')
@@ -156,26 +162,38 @@ function Write-Release([string]$url, $digest, $size) {
 }
 $env:NOTEPADMD_UPDATE_URL = 'file:///' + ("$rel\release.json").Replace('\', '/')
 Start-App "$appDir\notepad.md.exe" $null
+# Refused when the release is read (About explains, no install is offered) ...
 $cases = @(
-  @('No checksum on the release', $fileUrl, $null, $newBytes.Length, 'no checksum'),
-  @('Malformed checksum', $fileUrl, 'sha256:1234', $newBytes.Length, 'no checksum'),
-  @('Wrong checksum (tampered download)', $fileUrl, ('sha256:' + ('0' * 64)), $newBytes.Length, 'checksum test'),
-  @('Wrong size', $fileUrl, "sha256:$goodHash", 12345, 'incomplete'),
-  @('Download from outside the project releases', 'https://example.com/NotepadMD.exe', "sha256:$goodHash", $newBytes.Length, 'outside the notepad.md releases')
+  @('No checksum on the release', $fileUrl, $null, $newBytes.Length, 'valid SHA-256 checksum'),
+  @('Malformed checksum', $fileUrl, 'sha256:1234', $newBytes.Length, 'valid SHA-256 checksum'),
+  @('Download from outside the project releases', 'https://example.com/NotepadMD.exe', "sha256:$goodHash", $newBytes.Length, 'not this release on the notepad.md GitHub page')
 )
 foreach ($c in $cases) {
   Write-Release $c[1] $c[2] $c[3]
+  $r = J "await showAbout(); await checkForUpdates(); return aboutStatus.textContent + '|' + document.getElementById('save-ask').classList.contains('hidden')"
+  $staged = Test-Path "$appDir\notepad.md.exe.download"
+  $same = (Get-FileHash "$appDir\notepad.md.exe").Hash -eq $origHash
+  T "Update refused: $($c[0])" "$r staged=$staged unchanged=$same" ($r -like "*can*t be installed automatically*$($c[4])*|true" -and -not $staged -and $same -and -not $script:proc.HasExited)
+}
+# ... or when the download does not match what the release promised.
+$cases = @(
+  @('Wrong checksum (tampered download)', ('sha256:' + ('0' * 64)), $newBytes.Length, 'checksum test'),
+  @('Wrong size', "sha256:$goodHash", 12345, 'incomplete')
+)
+foreach ($c in $cases) {
+  Write-Release $fileUrl $c[1] $c[2]
   $r = J "dialogApi.ask = async () => true; await showAbout(); await checkForUpdates(); return aboutStatus.textContent + '|' + aboutStatus.classList.contains('error')"
   $staged = Test-Path "$appDir\notepad.md.exe.download"
   $same = (Get-FileHash "$appDir\notepad.md.exe").Hash -eq $origHash
-  T "Update refused: $($c[0])" "$r staged=$staged unchanged=$same" ($r -like "*$($c[4])*|true" -and -not $staged -and $same -and -not $script:proc.HasExited)
+  T "Update refused: $($c[0])" "$r staged=$staged unchanged=$same" ($r -like "*$($c[3])*|true" -and -not $staged -and $same -and -not $script:proc.HasExited)
 }
 # The page can no longer hand the installer its own download address.
-Write-Release $fileUrl $null $newBytes.Length
+Write-Release $fileUrl "sha256:$goodHash" $newBytes.Length
 $r = J "try { await invoke('cmd_install_update', { assetUrl: 'https://example.com/evil.exe', digest: null, size: null }); return 'installed?'; } catch (e) { return String(e); }"
-T 'Installer ignores addresses passed from the page' $r ($r -like '*no checksum*' -and (Get-FileHash "$appDir\notepad.md.exe").Hash -eq $origHash)
+T 'Installer ignores addresses passed from the page' $r ($r -eq 'Confirm the update first.' -and (Get-FileHash "$appDir\notepad.md.exe").Hash -eq $origHash)
 Stop-App
 Remove-Item Env:NOTEPADMD_UPDATE_URL
+}
 
 $results | Format-Table -AutoSize -Wrap | Out-String -Width 220
-"PASS: $(@($results | Where-Object Result -eq 'PASS').Count)  FAIL: $(@($results | Where-Object Result -eq 'FAIL').Count)"
+"PASS: $(@($results | Where-Object Result -eq 'PASS').Count)  FAIL: $(@($results | Where-Object Result -eq 'FAIL').Count)  NOT RUN: $(@($results | Where-Object Result -eq 'NOT RUN').Count)"

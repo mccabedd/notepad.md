@@ -7,6 +7,7 @@ mod printpdf;
 mod savedialog;
 mod system;
 mod translate;
+mod updater;
 mod vault;
 
 use std::fs;
@@ -526,8 +527,8 @@ fn main() {
             system::cmd_context_menu_status,
             system::cmd_download_url,
             savedialog::cmd_save_dialog,
-            system::cmd_check_update,
-            system::cmd_install_update,
+            updater::cmd_check_update,
+            updater::cmd_install_update,
             vault::cmd_vault_list,
             vault::cmd_vault_kinds,
             vault::cmd_vault_create_note,

@@ -3504,8 +3504,13 @@ async function handleCloseRequested() {
     }
   }
   stopUpdatePolling(); // no update checks while the window is closing
-  await saveSessionNow();
-  await invoke('cmd_force_close');
+  try {
+    await saveSessionNow();
+    await invoke('cmd_force_close');
+  } catch (e) {
+    resumeUpdatePolling(); // the window stays open, so checks go on
+    throw e;
+  }
 }
 
 /* ---------- file operations ---------- */

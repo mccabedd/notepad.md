@@ -22,6 +22,11 @@ webview2-com = "0.39"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Security", "Win32_Security_Cryptography", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
 windows-core = "0.62"
 
+[features]
+# Test builds only: read release metadata and the update download from a local fixture
+# (NOTEPADMD_UPDATE_URL=file:///...) and log each request. Never enabled for distribution.
+update-fixture = []
+
 [[bin]]
 name = "notepad-md"
 path = "src/main.rs"
