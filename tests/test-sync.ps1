@@ -38,8 +38,10 @@ Safe **bold**, a [link](https://example.com) and ![img](https://example.com/a.pn
 '@
 $r = J "const d = getActive(); setLayoutMode('preview-only'); setDocLanguage('markdown'); editor.value = $(Lit $attacks); syncFromEditor(); renderPreview(d); await new Promise(r => setTimeout(r, 600)); const bad = [...preview.querySelectorAll('*')].filter(el => [...el.attributes].some(a => /^on/i.test(a.name) || /^\s*(javascript|data:text)/i.test(a.value.replace(/[\s\u0000-\u001f]/g, '')) && /href|src|data|action/.test(a.name))).map(el => el.outerHTML.slice(0, 60)); const banned = preview.querySelectorAll('script, iframe, object, embed, form, animate, set, foreignObject, style, base, meta, link').length; return JSON.stringify([window.__alert, bad, banned, typeof settings.newTabView, editor.id, document.getElementById('preview') === preview, !!preview.querySelector('strong'), !!preview.querySelector('a[href=`"https://example.com`"]')])"
 T 'Sanitiser: no attack runs, no handler, script URL, frame, object or style survives; ids not clobbered' $r ($r -eq '[0,[],0,"string","editor",true,true,true]')
-$r = J "const before = editor.value; const d = getActive(); preview.focus(); const p = preview.querySelector('p'); const range = document.createRange(); range.selectNodeContents(p); range.collapse(false); getSelection().removeAllRanges(); getSelection().addRange(range); document.execCommand('insertText', false, ' more'); await new Promise(r => setTimeout(r, 300)); return JSON.stringify([d.content.includes('<script>window.__alert++</script>'), d.content.includes('<img src=' + String.fromCharCode(34) + 'x' + String.fromCharCode(34) + ' onerror='), d.content.includes('more'), window.__alert])"
-T 'Editing the preview keeps the blocked HTML (and the cleaned <img>) unchanged in the source; nothing runs' $r ($r -eq '[true,true,true,0]')
+$r = J "const before = editor.value; const d = getActive(); preview.focus(); const p = preview.querySelector('p'); const range = document.createRange(); range.selectNodeContents(p); range.collapse(false); getSelection().removeAllRanges(); getSelection().addRange(range); document.execCommand('insertText', false, ' more'); await new Promise(r => setTimeout(r, 300)); const tail = (s) => s.slice(s.indexOf(String.fromCharCode(10))); return JSON.stringify([d.content.includes('<script>window.__alert++</script>'), tail(d.content) === tail(before), d.content.includes('more'), window.__alert])"
+# v2.1.6: the preview edit is written back only for the paragraph typed in, so every byte of the HTML
+# below it is unchanged (v2.1.5 re-serialised it, quoting src=x).
+T 'Editing the preview keeps the blocked HTML (and the cleaned <img>) unchanged in the source, byte for byte; nothing runs' $r ($r -eq '[true,true,true,0]')
 $r = J "renderPreview(getActive()); await new Promise(r => setTimeout(r, 300)); return JSON.stringify([window.__alert, preview.querySelectorAll('script, iframe').length])"
 T 'Rendered again after the round trip: still nothing runs' $r ($r -eq '[0,0]')
 
@@ -49,7 +51,7 @@ function Paste([string]$plain, [string]$html, [string]$setup) {
 }
 J "setDocLanguage('markdown'); return 1" | Out-Null
 $r = Paste 'https://ffmpeg.org/ffmpeg.html' '' 'See '
-T 'Paste a URL into the Markdown preview: a link at once' $r (L $r '["See*https://ffmpeg.org/ffmpeg.html",1,0]')
+T 'Paste a URL into the Markdown preview: a link at once' $r (L $r '["See*https://ffmpeg.org/ffmpeg.html*",1,0]')   # v2.1.6 keeps the source's own trailing space
 $r = Paste 'Docs at https://example.com/a and www.example.org.' '' 'Text'
 T 'Paste text with URLs: they become links (end punctuation left out)' $r (L $r '["Text*https://example.com/a*www.example.org.",2,0]')
 $r = Paste 'x' '<b>bold</b><img src=x onerror="window.__alert++"><script>window.__alert++</script><a href="javascript:alert(1)">bad</a>' 'Start'
