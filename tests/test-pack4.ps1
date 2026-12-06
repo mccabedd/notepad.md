@@ -439,6 +439,9 @@ Stop-App
 # The junction is removed with rmdir (never a recursive delete through it); the rest is left in
 # the disposable test folder.
 cmd /c rmdir "$V\Out" | Out-Null
+# The owner's private note must not linger: delete only this run's copies of it (inside $fxRoot).
+Get-ChildItem -LiteralPath $fxRoot -Recurse -File -Filter '*private-nul*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+if (Get-ChildItem -LiteralPath $fxRoot -Recurse -File -Filter '*private-nul*' -ErrorAction SilentlyContinue) { [void]$notRun.Add('cleanup: a copy of the private note could not be deleted from ' + $fxRoot) }
 
 $results | Format-Table -AutoSize -Wrap | Out-String -Width 220
 foreach ($n in $notRun) { "NOT RUN: $n" }
