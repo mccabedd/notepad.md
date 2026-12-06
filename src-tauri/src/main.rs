@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod fileio;
+mod help;
 mod instance;
 mod linkmenu;
 mod printpdf;
@@ -330,6 +331,22 @@ fn build_main_window(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Every app command checks which window called it, at the command boundary: only the main window
+/// and its Advanced Find pop-outs, never the Help window. (Tauri's own and plugin commands are held
+/// to "main" by capabilities/default.json.)
+fn only_app_windows<F>(handler: F) -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static
+where
+    F: Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static,
+{
+    move |invoke| {
+        if !help::invoke_allowed(invoke.message.webview_ref().label()) {
+            invoke.resolver.reject("This window can't use the app's commands.");
+            return true;
+        }
+        handler(invoke)
+    }
+}
+
 fn close_popouts(app: &tauri::AppHandle) {
     for (label, w) in app.webview_windows() {
         if label.starts_with(POPOUT_PREFIX) {
@@ -488,7 +505,7 @@ fn main() {
             close_acked: AtomicBool::new(false),
             menu_peek: AtomicBool::new(false),
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(only_app_windows(tauri::generate_handler![
             cmd_read_file,
             cmd_write_file,
             cmd_get_initial_files,
@@ -546,7 +563,9 @@ fn main() {
             vault::wikilink::cmd_vault_resolve_wikilink,
             cmd_vault_open_note,
             vault::cmd_vault_test_faults,
-        ])
+            help::cmd_help_open,
+            help::cmd_help_theme,
+        ]))
         .setup(|app| {
             build_main_window(app)?;
             instance::listen(app.handle().clone());
@@ -836,7 +855,11 @@ fn main() {
                 app,
                 "About",
                 true,
-                &[&MenuItem::with_id(app, "about", "About notepad.md...", true, None::<&str>)?],
+                &[
+                    &MenuItem::with_id(app, "help", "Help", true, None::<&str>)?,
+                    &PredefinedMenuItem::separator(app)?,
+                    &MenuItem::with_id(app, "about", "About notepad.md...", true, None::<&str>)?,
+                ],
             )?;
 
             app.manage(MenuChecks(Mutex::new(checks)));
@@ -881,11 +904,18 @@ fn main() {
         .on_window_event(|window, event| {
             // A pop-out window just closes (the page puts its contents back). When the main window
             // goes, its pop-outs go with it, so the app never stays running without it.
+            if window.label() == help::HELP_LABEL {
+                if let WindowEvent::Destroyed = event {
+                    help::closed(window.app_handle());
+                }
+                return;
+            }
             if window.label() != "main" {
                 return;
             }
             if let WindowEvent::Destroyed = event {
                 close_popouts(window.app_handle());
+                help::close(window.app_handle());
                 return;
             }
             if let WindowEvent::CloseRequested { api, .. } = event {

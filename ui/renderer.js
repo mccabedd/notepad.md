@@ -38,6 +38,7 @@ let layoutMode = 'preview-only'; // mirrors the active document's own layoutMode
 let lineNumbersVisible = false;
 let splitRatio = 0.5;
 let themeOverride = null;
+let helpThemeSent = null; // the theme last given to the Help window
 let lastFocused = 'preview';
 let previewStale = false; // preview not re-rendered while hidden (edit-only mode)
 let sessionReady = false; // no session writes until the previous session has been restored
@@ -565,6 +566,18 @@ function applyTheme() {
   const mode = themeOverride || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
   document.documentElement.setAttribute('data-theme', mode);
   statusTheme.textContent = mode === 'dark' ? 'Dark' : 'Light';
+  // An open Help window follows the theme (nothing happens when it isn't open).
+  if (helpThemeSent !== mode) {
+    helpThemeSent = mode;
+    invoke('cmd_help_theme', { theme: mode }).catch(() => {});
+  }
+}
+
+/** About > Help: the offline manual in its own window (one window; a second request focuses it). */
+function openHelp() {
+  const theme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+  helpThemeSent = theme;
+  invoke('cmd_help_open', { theme }).catch((e) => showToast('Could not open Help: ' + e));
 }
 
 const lastActionAt = {};
@@ -4629,6 +4642,7 @@ function wireMenuListeners() {
   listen('menu-word-wrap', () => toggleWordWrap());
   listen('menu-settings', () => openSettings());
   listen('menu-about', () => showAbout());
+  listen('menu-help', () => openHelp());
   listen('menu-preview-markdown', () => setPreviewMode('markdown'));
   listen('menu-preview-bbcode', () => setPreviewMode('bbcode'));
   listen('menu-language-menu', () => showLanguageMenu(settings.statusBar ? statusLang : null));

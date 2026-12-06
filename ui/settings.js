@@ -710,6 +710,10 @@ function wireAbout() {
     dismissUpdateBanner();
   });
   document.getElementById('about-close').addEventListener('click', hideAbout);
+  document.getElementById('about-help').addEventListener('click', () => {
+    hideAbout();
+    openHelp();
+  });
   document.getElementById('about-link').addEventListener('click', (e) => {
     e.preventDefault();
     invoke('cmd_open_url', { url: 'https://github.com/mccabedd/notepad.md' });

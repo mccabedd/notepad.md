@@ -2035,6 +2035,13 @@ body.adv-popout-body .adv-pane {
   padding: 6px 16px !important;
 }
 
+.about-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
 .about-status {
   min-height: 1.4em;
   color: var(--fg-muted);

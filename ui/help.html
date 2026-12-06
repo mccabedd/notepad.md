@@ -1,0 +1,772 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>notepad.md Help</title>
+    <link rel="stylesheet" href="help.css" />
+    <script src="help.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#start">Skip to the manual</a>
+    <header>
+      <img src="app-icon.png" alt="" />
+      <h1>notepad.md Help</h1>
+      <span class="hint">Works offline. <kbd>Esc</kbd> closes this window.</span>
+    </header>
+
+    <nav aria-label="Contents">
+      <h2>Getting started</h2>
+      <ul>
+        <li><a href="#start">Starting notepad.md</a></li>
+        <li><a href="#files">Files and tabs</a></li>
+        <li><a href="#session">Session restore</a></li>
+      </ul>
+      <h2>Working with text</h2>
+      <ul>
+        <li><a href="#views">Source, preview and split</a></li>
+        <li><a href="#engine">Editor engine</a></li>
+        <li><a href="#editing">Editing</a></li>
+        <li><a href="#export">Print and export</a></li>
+        <li><a href="#encodings">Encodings and line endings</a></li>
+      </ul>
+      <h2>Notes</h2>
+      <ul>
+        <li><a href="#properties">Properties</a></li>
+        <li><a href="#outline">Outline</a></li>
+        <li><a href="#wiki">Wiki links</a></li>
+        <li><a href="#vault">The Vault</a></li>
+        <li><a href="#property-search">Property search</a></li>
+        <li><a href="#vault-safety">Vault safety</a></li>
+      </ul>
+      <h2>Finding</h2>
+      <ul>
+        <li><a href="#find">Find and Replace</a></li>
+        <li><a href="#advanced">Advanced Find and logs</a></li>
+        <li><a href="#bookmarks">Bookmarks</a></li>
+        <li><a href="#validation">Syntax validation</a></li>
+      </ul>
+      <h2>The app</h2>
+      <ul>
+        <li><a href="#settings">Settings</a></li>
+        <li><a href="#registration">File types and Explorer</a></li>
+        <li><a href="#updates">Updates</a></li>
+        <li><a href="#network">What uses the network</a></li>
+        <li><a href="#menus">Menu reference</a></li>
+        <li><a href="#keys">Keyboard shortcuts</a></li>
+        <li><a href="#help-window">About this window</a></li>
+      </ul>
+    </nav>
+
+    <main id="manual">
+      <section id="start">
+        <h2 tabindex="-1">Starting notepad.md</h2>
+        <p>
+          notepad.md is a single program file, <code>notepad.md.exe</code>. It needs nothing else: Windows
+          10 and 11 already have the WebView2 component it uses to draw its window. You can keep the exe in
+          any folder you can write to and start it from there.
+        </p>
+        <ul>
+          <li>
+            <strong>Opening files at start</strong>: double-click a file registered with notepad.md, use
+            <em>Open with</em>, drag files onto the exe, or pass them on the command line.
+          </li>
+          <li>
+            <strong>One window</strong>: opening a file while notepad.md is already running opens it as a
+            tab in the running window instead of starting a second copy.
+          </li>
+          <li>
+            <strong>Where your data lives</strong>: tabs, unsaved text and settings are kept in
+            <code>%APPDATA%\com.notepadmd.app</code> (<code>session.json</code>, plus
+            <code>instance.json</code>, which lets a second launch find the running window). Moving the exe
+            to another folder or another PC does not take them along; use
+            <a href="#settings">Settings &gt; Import / Export</a> for settings.
+          </li>
+          <li>
+            <strong>Not a portable app in the strict sense</strong>: the exe itself is portable, but it
+            always uses the app data folder above. File type registrations and the Explorer menu item point
+            at the exe you registered from; after moving it, use <strong>Use this copy</strong> (see
+            <a href="#registration">File types</a>).
+          </li>
+        </ul>
+      </section>
+
+      <section id="files">
+        <h2 tabindex="-1">Files and tabs</h2>
+        <ul>
+          <li>
+            <strong>File</strong> menu: New, Open (several files at once), Save, Save As, Save All, Save to
+            Vault, Reload from Disk, Delete File, Recent Files (the last 10) and Reopen Closed Tab
+            (<kbd>Ctrl+Shift+T</kbd>, including unsaved text).
+          </li>
+          <li>
+            Files up to 100 MB open. Files over 5 MB open in Edit Only without spell checking. Above about
+            300,000 characters (up to 4 MB) the text is coloured in the background after you pause; above
+            4 MB it is shown plainly. Files that look like binary data are refused.
+          </li>
+          <li>
+            <strong>Tabs</strong>: unsaved tabs show <code>*</code>; the active tab has a red bar.
+            <kbd>Ctrl+Tab</kbd> / <kbd>Ctrl+Shift+Tab</kbd> cycle, <kbd>Ctrl+W</kbd> or middle-click
+            closes, the <strong>+</strong> tab or a double-click on the empty tab bar makes a new one. Drag
+            tabs to reorder; double-click a name to rename (a saved file is renamed on disk, never over
+            another file). Right-click a tab for Save, Save As, Save All, Reload, Pin/Unpin, Close, Close
+            Others, Close All, Reopen Closed Tab and Copy Full Path.
+          </li>
+          <li>
+            <strong>Changed by another program</strong>: a tab without unsaved edits reloads; one with
+            unsaved edits shows a bar asking whether to reload or keep your version. Save asks before
+            overwriting a file that changed on disk.
+          </li>
+          <li>
+            <strong>Safe saving</strong>: a save writes a temporary file next to the document and swaps it
+            in, so a crash or full disk never leaves a half-written file. In a folder that does not allow new
+            files the save is refused and the original is left alone; use Save As.
+          </li>
+          <li>
+            <strong>Follow File (Tail)</strong> (View menu): for logs; new lines appear as the file grows.
+            Click <em>Following</em> in the status bar to stop.
+          </li>
+        </ul>
+      </section>
+
+      <section id="session">
+        <h2 tabindex="-1">Session restore</h2>
+        <p>
+          Closing the app never prompts: every tab, including unsaved edits, untitled documents, pins,
+          bookmarks and each tab's view and font size, comes back next time. Files on disk only change when
+          you save. Window size, theme, bars, find options and settings are remembered too.
+        </p>
+        <p>
+          Turn this off in Settings (<em>reopen tabs on start</em>). Closing then offers to save unsaved
+          changes: Yes, No or Cancel. Closing a single tab with unsaved changes always asks the same.
+        </p>
+      </section>
+
+      <section id="views">
+        <h2 tabindex="-1">Source, preview and split</h2>
+        <p>Each tab has its own layout, from the View menu, the right-hand sidebar or the keyboard:</p>
+        <table>
+          <thead>
+            <tr><th scope="col">Layout</th><th scope="col">Keys</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Edit Only (source)</td><td><kbd>Ctrl+Alt+1</kbd></td></tr>
+            <tr><td>Preview Only</td><td><kbd>Ctrl+Alt+2</kbd></td></tr>
+            <tr><td>Edit Left / Preview Right</td><td><kbd>Ctrl+Alt+3</kbd></td></tr>
+            <tr><td>Preview Left / Edit Right</td><td><kbd>Ctrl+Alt+4</kbd></td></tr>
+          </tbody>
+        </table>
+        <ul>
+          <li>
+            Switching layouts keeps your place: the same part of the document shows and the caret moves to
+            the matching place. In split view, scrolling is synchronised paragraph by paragraph (Settings
+            &gt; General).
+          </li>
+          <li>
+            <strong>Preview as Markdown</strong> (<kbd>Ctrl+Alt+M</kbd>) or <strong>BBCode</strong>
+            (<kbd>Ctrl+Alt+B</kbd>), or the <code>MD</code> / <code>BB</code> sidebar button.
+          </li>
+          <li>
+            <strong>View &gt; Language</strong> colours a tab as any supported language, grouped as Web and
+            Data, Scripts, Configuration, Programming, and Certificates and Keys, or goes back to
+            <em>Auto-detect from File Name</em>. Clicking the language in the status bar does the same. Code
+            files show a read-only coloured view in the preview pane.
+          </li>
+          <li>
+            Word Wrap (<kbd>Alt+Z</kbd>), Line Numbers (<kbd>Ctrl+Shift+L</kbd>), Show Hidden Characters
+            (<kbd>Ctrl+Shift+H</kbd>), font size (<kbd>Ctrl++</kbd>, <kbd>Ctrl+-</kbd>, <kbd>Ctrl+0</kbd>
+            or <kbd>Ctrl</kbd>+wheel), Dark Theme (<kbd>Ctrl+Shift+D</kbd>).
+          </li>
+          <li>
+            Toolbar (<kbd>Ctrl+T</kbd>), Sidebar (<kbd>Ctrl+Shift+E</kbd>), Menu Bar and Status Bar can be
+            hidden. While the menu bar is hidden, tap <kbd>Alt</kbd> to show it until you pick a command.
+          </li>
+          <li>
+            <strong>Safe preview</strong>: HTML in a Markdown document is shown, but scripts, frames, forms,
+            event attributes and <code>javascript:</code> links are left out of the preview (they stay in
+            your source).
+          </li>
+        </ul>
+      </section>
+
+      <section id="engine">
+        <h2 tabindex="-1">Editor engine</h2>
+        <p>
+          The source editor is CodeMirror 6. The earlier, simpler editor is still built in: start
+          notepad.md with the environment variable <code>NOTEPADMD_EDITOR</code> set to
+          <code>textarea</code> to use it (for example
+          <code>cmd /c "set NOTEPADMD_EDITOR=textarea&amp;&amp; start notepad.md.exe"</code>). Set it to
+          <code>codemirror</code>, or leave it unset, for the normal editor. Your files and session are the
+          same with either.
+        </p>
+      </section>
+
+      <section id="editing">
+        <h2 tabindex="-1">Editing</h2>
+        <ul>
+          <li>
+            <strong>Edit in the preview</strong>: changes go back to the Markdown source, and only the part
+            you edit changes. An edit that cannot be matched to the source exactly is not written (you get
+            <strong>Edit in Source</strong>). Tables, code blocks, HTML and nested lists in notes with
+            properties or wiki links are edited in the source (double-click them). Notes over 1 MB have a
+            read-only preview.
+          </li>
+          <li>
+            <strong>Bold</strong> <kbd>Ctrl+B</kbd> and <strong>Italic</strong> <kbd>Ctrl+I</kbd> wrap the
+            selection (in BBCode tabs as <code>[b]</code> / <code>[i]</code>); press again to remove. They
+            work in the preview too.
+          </li>
+          <li>
+            <kbd>Tab</kbd> inserts a tab; with several lines selected <kbd>Tab</kbd> /
+            <kbd>Shift+Tab</kbd> indent and outdent. In a preview list they nest and un-nest the item; in a
+            preview table they move between cells.
+          </li>
+          <li><kbd>Insert</kbd> switches Overtype on and off (the status bar shows <em>Overtype</em>).</li>
+          <li>
+            Auto-closing brackets and quotes (can be turned off in Settings). Links in the editor open with a
+            double-click or <kbd>Ctrl</kbd>+click; right-click a link for Open link in new window, Save link
+            as and Copy link.
+          </li>
+          <li>
+            <strong>Toolbar</strong> (off by default): undo/redo, headings, bold, italic, strike, underline,
+            clipboard, table, code block, checklist, lists, Insert Properties, indent, font size, Translate
+            to English, Find, Advanced Find and Delete File.
+          </li>
+          <li>
+            <strong>Spell checking</strong> in English (UK) or English (US): <kbd>F7</kbd> toggles it;
+            right-click a red-underlined word for suggestions, <em>Add to dictionary</em> or
+            <em>Ignore</em>. Log files are checked only if Settings allows it.
+          </li>
+          <li>
+            <strong>Translate</strong> (right-click &gt; Translate, or the toolbar) sends text to Google; see
+            <a href="#network">What uses the network</a>. <kbd>Ctrl+Z</kbd> undoes a translation.
+          </li>
+          <li><strong>Go to Line</strong>: <kbd>Ctrl+G</kbd>.</li>
+        </ul>
+      </section>
+
+      <section id="export">
+        <h2 tabindex="-1">Print and export</h2>
+        <p>
+          <strong>Print</strong> (<kbd>Ctrl+P</kbd>), <strong>Export as PDF</strong> and <strong>Export as
+          HTML</strong> (File menu) produce the rendered Markdown or BBCode, or coloured code, on a clean
+          white page. Exported HTML is one file with its styles built in.
+        </p>
+      </section>
+
+      <section id="encodings">
+        <h2 tabindex="-1">Encodings and line endings</h2>
+        <ul>
+          <li>
+            Files keep their encoding (UTF-8, UTF-8 with BOM, UTF-16, ANSI / Windows-1252) and line endings
+            (CRLF or LF) when saved. The status bar shows both.
+          </li>
+          <li>
+            If you type something an ANSI file cannot store, the file is saved as UTF-8 instead and the
+            status bar tells you.
+          </li>
+          <li>
+            In a file with mixed line endings, lines you add take the ending of the first line.
+          </li>
+          <li>
+            <strong>Show Hidden Characters</strong> (<kbd>Ctrl+Shift+H</kbd>) shows spaces, tabs, each line's
+            ending, a BOM marker and invisible characters such as zero-width spaces, and reports them in the
+            status bar.
+          </li>
+        </ul>
+      </section>
+
+      <section id="properties">
+        <h2 tabindex="-1">Properties</h2>
+        <p>
+          Properties are the <code>---</code> block (YAML front matter) at the top of a Markdown note, for
+          example:
+        </p>
+        <pre><code>---
+type: ""
+status: ""
+tags: []
+---</code></pre>
+        <ul>
+          <li>
+            <strong>Insert Properties</strong> (toolbar, Markdown tabs) adds the block from the names in
+            <strong>Settings &gt; Properties</strong> and puts the cursor in the first value. It is one undo
+            step; the rest of the file keeps its exact bytes, encoding and line endings.
+          </li>
+          <li>
+            If the note already starts with Properties, or with something that might be their start (a lone
+            <code>---</code>), nothing changes. Values are always left empty.
+          </li>
+          <li>
+            <strong>Settings &gt; Properties</strong> holds up to 6 names. Each starts with a letter, then
+            letters, digits, <code>-</code> or <code>_</code>, at most 64 characters; upper case becomes
+            lower case; no name twice. An empty list turns the toolbar button off.
+          </li>
+          <li>To find notes by their properties, see <a href="#property-search">Property search</a>.</li>
+        </ul>
+      </section>
+
+      <section id="outline">
+        <h2 tabindex="-1">Outline</h2>
+        <p>
+          <strong>View &gt; Outline</strong> (<kbd>Ctrl+Shift+O</kbd>) shows the Outline tab of the left
+          panel, listing the headings of a Markdown document. Click one to jump to it. It follows your
+          typing and highlights the section you are in.
+        </p>
+      </section>
+
+      <section id="wiki">
+        <h2 tabindex="-1">Wiki links</h2>
+        <p>In the Markdown preview, wiki links open other notes in your Vault:</p>
+        <table>
+          <thead>
+            <tr><th scope="col">Write</th><th scope="col">Opens</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>[[Note]]</code></td><td>the note called Note</td></tr>
+            <tr><td><code>[[Note|Label]]</code></td><td>the same note, shown as Label</td></tr>
+            <tr><td><code>[[Note#Heading]]</code></td><td>the note, at that heading</td></tr>
+            <tr><td><code>[[#Heading]]</code></td><td>a heading in this note</td></tr>
+          </tbody>
+        </table>
+        <ul>
+          <li>Click a link, or focus it and press <kbd>Enter</kbd> or <kbd>Space</kbd>.</li>
+          <li>Wiki links need a Vault folder (other than <code>[[#Heading]]</code>).</li>
+          <li>
+            If several notes match, or the search of the Vault was incomplete, a chooser lists them. A
+            missing note gets a <em>Note not found</em> dialog: <strong>a note is never created</strong>.
+          </li>
+          <li>When a heading appears twice, the first one is used.</li>
+          <li>Block links (<code>[[Note#^block]]</code>) are not supported.</li>
+        </ul>
+      </section>
+
+      <section id="vault">
+        <h2 tabindex="-1">The Vault</h2>
+        <p>
+          The Vault is an ordinary folder of notes shown in the left panel (<kbd>Ctrl+Shift+J</kbd>, View
+          &gt; Vault). notepad.md adds no hidden files, index or settings to it.
+        </p>
+        <ul>
+          <li>
+            <strong>Choose Vault Folder</strong> picks it. Click a file to open it. Keys: arrows,
+            <kbd>Home</kbd> / <kbd>End</kbd>, <kbd>Enter</kbd>, <kbd>F2</kbd> rename, <kbd>Delete</kbd>.
+            <strong>Refresh</strong> (⟳) shows changes made by other programs.
+          </li>
+          <li>
+            <strong>Search</strong>: <em>Names</em> filters as you type; <em>Contents</em> (press
+            <kbd>Enter</kbd>) lists matching lines. Binary files and files over 20 MB are skipped. When a
+            limit is reached the status line says <strong>Incomplete</strong> and why; "No matches" means a
+            complete search found nothing.
+          </li>
+          <li>
+            Right-click a file or folder for open, copy, move, merge, bookmark, copy path, show in Explorer,
+            rename and delete. Drag files and folders onto folders to move them.
+          </li>
+          <li>
+            <strong>File &gt; Save to Vault…</strong> saves the current tab into the Vault folder.
+          </li>
+        </ul>
+      </section>
+
+      <section id="property-search">
+        <h2 tabindex="-1">Property search</h2>
+        <p>
+          Type filters in the Vault search box and press <kbd>Enter</kbd>, for example
+          <code>tags:handbrake status:"in progress"</code>. It finds saved Markdown notes whose Properties
+          have those values.
+        </p>
+        <ul>
+          <li>
+            Every filter must match. A value matches the whole value, or one whole item of a list, ignoring
+            case. Quote values with spaces.
+          </li>
+          <li>
+            At most one phrase can go with the filters. In <em>Names</em> it must be in the file name; in
+            <em>Contents</em> it is searched in the text below the Properties, with the file's real line
+            numbers.
+          </li>
+          <li>
+            To search for a colon as plain text, quote the whole search (<code>"tags: handbrake"</code>) or
+            write <code>\:</code>. Drive paths (<code>C:\notes</code>), web addresses and times
+            (<code>12:30</code>) are plain text already.
+          </li>
+          <li>
+            These are refused with an explanation: a colon followed by a space (<code>TODO: fix</code>), a
+            filter with no value (<code>tags:</code>), an empty search (<code>""</code>), and searches over
+            1024 characters.
+          </li>
+          <li>
+            Notes whose Properties cannot be read are counted and named in the status line, never searched
+            as raw text. Only saved files are searched; unsaved edits in open tabs are not.
+          </li>
+        </ul>
+      </section>
+
+      <section id="vault-safety">
+        <h2 tabindex="-1">Vault safety</h2>
+        <ul>
+          <li>
+            <strong>Nothing is overwritten</strong>: if a name is taken you can keep both ("name copy") or
+            cancel.
+          </li>
+          <li>
+            Deleting goes to the Recycle Bin. On drives without one (network shares), you are asked before
+            anything is deleted for good.
+          </li>
+          <li>
+            Links (junctions, symbolic links) show a link badge and are never followed: they are not listed
+            through, opened, copied or searched, and deleting one removes only the link.
+          </li>
+          <li>
+            Moves to another drive are copied, checked byte for byte, and only then is the original
+            removed. Anything that cannot be carried exactly stops the move before anything is written.
+          </li>
+          <li>
+            <strong>Saved and unsaved notes</strong>: Vault searches, moves and copies work on the files on
+            disk. Open tabs follow renamed and moved files and keep their unsaved text, but that text is not
+            on disk until you save, so a search or a copy does not see it. A tab with unsaved changes is
+            never closed without asking.
+          </li>
+          <li>Every search has fixed limits (files, results, text read, time) and says when it stopped early.</li>
+        </ul>
+      </section>
+
+      <section id="find">
+        <h2 tabindex="-1">Find and Replace</h2>
+        <ul>
+          <li>
+            <kbd>Ctrl+F</kbd> opens the find bar: the match count, previous / next (<kbd>Shift+F3</kbd> /
+            <kbd>F3</kbd>), Clear, Match case (<strong>Aa</strong>), Whole word (<strong>ab</strong>),
+            Regular expression (<strong>.*</strong>), In selection, Replace, Replace All and Bookmark All.
+          </li>
+          <li>
+            <strong>▾</strong> in the boxes lists your last 20 searches and replacements.
+          </li>
+          <li>
+            Each tab has its own find bar and text; the options, size and recent searches are shared.
+          </li>
+        </ul>
+      </section>
+
+      <section id="advanced">
+        <h2 tabindex="-1">Advanced Find and logs</h2>
+        <ul>
+          <li>
+            <kbd>Ctrl+Shift+F</kbd> opens the Advanced pane: a list of matching lines with
+            <strong>Find</strong> (comma-separated terms), <strong>Hide</strong>, <strong>From / To</strong>
+            (line numbers or times), Match case, Whole word, Regex or Wildcard, and <em>This tab</em> /
+            <em>All open tabs</em>.
+          </li>
+          <li>
+            Click a row to jump to its line. Right-click for bookmarks, copy, filter and go to line. In the
+            pane, <kbd>Ctrl+Shift+B</kbd> bookmarks, <kbd>Delete</kbd> removes from the list,
+            <kbd>Ctrl+C</kbd> / <kbd>Ctrl+Shift+C</kbd> copy lines / line numbers, <kbd>Ctrl+A</kbd> selects
+            all.
+          </li>
+          <li>
+            The pane can pop out into its own window or sit side by side with the editor; the same button
+            puts it back.
+          </li>
+          <li>
+            <strong>Log view</strong> for <code>.log</code> files and <code>.txt</code> files with "log" or
+            "logs" as a word of the name: levels, readable times, and layouts (recording, application,
+            syslog, web access, JSON lines, IIS / W3C, CSV). <strong>Layout &gt; New layout…</strong> defines
+            your own; layouts can be exported and imported.
+          </li>
+        </ul>
+      </section>
+
+      <section id="bookmarks">
+        <h2 tabindex="-1">Bookmarks</h2>
+        <ul>
+          <li>
+            Click the margin beside a line number, or <kbd>Ctrl+F2</kbd>, to toggle a bookmark;
+            <kbd>F2</kbd> / <kbd>Shift+F2</kbd> go to the next / previous one. Shift+click marks a range;
+            right-click the margin to choose Green, Orange or Red.
+          </li>
+          <li>
+            <strong>Search &gt; Bookmark</strong> also has Clear All, Bookmark Colour, Cut / Copy Bookmarked
+            Lines, Paste to (Replace) Bookmarked Lines, Remove Bookmarked Lines, Remove Non-Bookmarked Lines
+            and Inverse Bookmarks. Each change is one undo step.
+          </li>
+          <li>Bookmarks follow their text and are saved with the session.</li>
+        </ul>
+      </section>
+
+      <section id="validation">
+        <h2 tabindex="-1">Syntax validation</h2>
+        <ul>
+          <li>
+            Full checks for JSON, JSON with Comments, JSON5, JSON Lines, YAML, TOML, XML and JavaScript.
+            Format checks for Docker Compose, Dockerfile, <code>.env</code>, systemd units, INI and desktop
+            entries. Structure checks (labelled as such) for Python, shell, PowerShell, CSS, NGINX, HCL and
+            <code>.htaccess</code>.
+          </li>
+          <li>
+            Problems show as red or amber markers and wavy underlines. <kbd>F8</kbd> /
+            <kbd>Shift+F8</kbd> go to the next / previous problem. Some have a suggested fix; nothing changes
+            until you click <strong>Apply fix</strong>.
+          </li>
+          <li>
+            Files up to 1 MB are checked as you type; 1–5 MB only if Settings allows; larger files only with
+            <strong>Search &gt; Check Syntax Now</strong>. Files are only read: nothing is run or fetched.
+          </li>
+        </ul>
+      </section>
+
+      <section id="settings">
+        <h2 tabindex="-1">Settings</h2>
+        <p>
+          <kbd>Ctrl+,</kbd> or File &gt; Settings. Pages: <strong>General</strong>, <strong>File
+          Types</strong>, <strong>Syntax Validation</strong> and <strong>Properties</strong> (arrow keys
+          switch pages).
+        </p>
+        <ul>
+          <li>
+            General: theme and Windows accent colour, reopen tabs on start, bars and panels, fonts and
+            colours for the editor and preview, tab width, word wrap, auto-close, default format and view for
+            new tabs, synchronised scrolling, spelling.
+          </li>
+          <li>
+            <strong>Import / Export</strong> saves all settings, your log layouts and your spelling
+            dictionary to a <code>.json</code> file.
+          </li>
+          <li>Translate: the target language and an optional Google Cloud Translation key.</li>
+        </ul>
+      </section>
+
+      <section id="registration">
+        <h2 tabindex="-1">File types and Explorer</h2>
+        <ul>
+          <li>
+            <strong>Settings &gt; File Types</strong>: ticking an extension adds notepad.md to its Windows
+            <em>Open with</em> list (per user, no admin rights). It never changes a default app.
+          </li>
+          <li>
+            <strong>Edit in notepad.md</strong> adds an Explorer right-click item for every file (on Windows
+            11, under <em>Show more options</em>).
+          </li>
+          <li>
+            After moving or replacing the exe, <strong>Use this copy</strong> points the registrations at the
+            exe you are running. <strong>Open Windows Default Apps</strong> is where you choose the default
+            app yourself.
+          </li>
+        </ul>
+      </section>
+
+      <section id="updates">
+        <h2 tabindex="-1">Updates</h2>
+        <ul>
+          <li>
+            <strong>About &gt; About notepad.md… &gt; Check for Updates</strong> asks GitHub for the latest
+            release. A few seconds after start, and then every 24 hours, notepad.md also checks by itself; a
+            yellow bar under the tabs says when an update is available.
+          </li>
+          <li>
+            Nothing is downloaded until you agree. The release notes are shown first, as plain text.
+          </li>
+          <li>
+            The download must be a valid program with the expected size and SHA-256 checksum, and the release
+            is looked up again before downloading; if anything changed, the update stops.
+          </li>
+          <li>
+            The new exe then replaces the running one, the app restarts and every tab comes back. If the
+            exe's folder is not writable, you are told and the download is left in
+            <code>%TEMP%\notepadmd-update</code>.
+          </li>
+          <li>Without network access, the check simply finds nothing and nothing else is affected.</li>
+        </ul>
+      </section>
+
+      <section id="network">
+        <h2 tabindex="-1">What uses the network</h2>
+        <p>
+          notepad.md works offline. These features use the network, and only when you use them (or, for
+          updates, by themselves as described):
+        </p>
+        <table>
+          <thead>
+            <tr><th scope="col">Feature</th><th scope="col">What is sent, and where</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Update checks</td>
+              <td>A request to GitHub (api.github.com) for the latest release, and the download from GitHub after you agree.</td>
+            </tr>
+            <tr>
+              <td>Translate</td>
+              <td>
+                The text being translated, to Google: the free Google Translate service by default, or Google
+                Cloud Translation with your own key (which may cost money). With a key, you are asked before
+                more than 20,000 characters are sent.
+              </td>
+            </tr>
+            <tr>
+              <td>Opening links</td>
+              <td>Links open in your default browser, not in notepad.md.</td>
+            </tr>
+            <tr>
+              <td>Save link as</td>
+              <td>Downloads the linked file from its address, when you choose it.</td>
+            </tr>
+            <tr>
+              <td>Images in the preview</td>
+              <td>An image written with an <code>https://</code> address is loaded from that address when the preview shows it. Local images are not.</td>
+            </tr>
+          </tbody>
+        </table>
+        <p>
+          Everything else, including spell checking, syntax checks, search, the Vault and this Help window,
+          works without the network. Syntax checks never fetch DTDs or other external files.
+        </p>
+      </section>
+
+      <section id="menus">
+        <h2 tabindex="-1">Menu reference</h2>
+
+        <h3 id="menu-file" tabindex="-1">File</h3>
+        <table>
+          <tbody>
+            <tr><td>New</td><td><kbd>Ctrl+N</kbd></td></tr>
+            <tr><td>Open…</td><td><kbd>Ctrl+O</kbd></td></tr>
+            <tr><td>Recent Files</td><td>the last 10 files; Clear Recent Files</td></tr>
+            <tr><td>Reopen Closed Tab</td><td><kbd>Ctrl+Shift+T</kbd></td></tr>
+            <tr><td>Reload from Disk</td><td></td></tr>
+            <tr><td>Save</td><td><kbd>Ctrl+S</kbd></td></tr>
+            <tr><td>Save As…</td><td><kbd>Ctrl+Shift+S</kbd></td></tr>
+            <tr><td>Save to Vault…</td><td></td></tr>
+            <tr><td>Save All</td><td><kbd>Ctrl+Alt+S</kbd></td></tr>
+            <tr><td>Print…</td><td><kbd>Ctrl+P</kbd></td></tr>
+            <tr><td>Export as PDF…</td><td></td></tr>
+            <tr><td>Export as HTML…</td><td></td></tr>
+            <tr><td>Close Tab</td><td><kbd>Ctrl+W</kbd></td></tr>
+            <tr><td>Delete File</td><td>to the Recycle Bin</td></tr>
+            <tr><td>Settings…</td><td><kbd>Ctrl+,</kbd></td></tr>
+            <tr><td>Exit</td><td><kbd>Alt+F4</kbd></td></tr>
+          </tbody>
+        </table>
+
+        <h3 id="menu-edit" tabindex="-1">Edit</h3>
+        <table>
+          <tbody>
+            <tr><td>Undo / Redo</td><td><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Y</kbd></td></tr>
+            <tr><td>Cut / Copy / Paste</td><td><kbd>Ctrl+X</kbd> / <kbd>Ctrl+C</kbd> / <kbd>Ctrl+V</kbd></td></tr>
+            <tr><td>Select All</td><td><kbd>Ctrl+A</kbd></td></tr>
+            <tr><td>Go to Line…</td><td><kbd>Ctrl+G</kbd></td></tr>
+            <tr><td>Bold</td><td><kbd>Ctrl+B</kbd></td></tr>
+            <tr><td>Italic</td><td><kbd>Ctrl+I</kbd></td></tr>
+          </tbody>
+        </table>
+
+        <h3 id="menu-view" tabindex="-1">View</h3>
+        <table>
+          <tbody>
+            <tr><td>Toolbar</td><td><kbd>Ctrl+T</kbd></td></tr>
+            <tr><td>Sidebar</td><td><kbd>Ctrl+Shift+E</kbd></td></tr>
+            <tr><td>Menu Bar</td><td>tap <kbd>Alt</kbd> while hidden</td></tr>
+            <tr><td>Status Bar</td><td></td></tr>
+            <tr><td>Vault</td><td><kbd>Ctrl+Shift+J</kbd></td></tr>
+            <tr><td>Outline</td><td><kbd>Ctrl+Shift+O</kbd></td></tr>
+            <tr><td>Word Wrap</td><td><kbd>Alt+Z</kbd></td></tr>
+            <tr><td>Line Numbers</td><td><kbd>Ctrl+Shift+L</kbd></td></tr>
+            <tr><td>Show Hidden Characters</td><td><kbd>Ctrl+Shift+H</kbd></td></tr>
+            <tr><td>Follow File (Tail)</td><td></td></tr>
+            <tr><td>Edit Only</td><td><kbd>Ctrl+Alt+1</kbd></td></tr>
+            <tr><td>Preview Only</td><td><kbd>Ctrl+Alt+2</kbd></td></tr>
+            <tr><td>Edit Left / Preview Right</td><td><kbd>Ctrl+Alt+3</kbd></td></tr>
+            <tr><td>Preview Left / Edit Right</td><td><kbd>Ctrl+Alt+4</kbd></td></tr>
+            <tr><td>Preview as Markdown</td><td><kbd>Ctrl+Alt+M</kbd></td></tr>
+            <tr><td>Preview as BBCode</td><td><kbd>Ctrl+Alt+B</kbd></td></tr>
+            <tr>
+              <td>Language</td>
+              <td>Auto-detect from File Name, Markdown, Plain Text, BBCode, Log File; Web and Data, Scripts, Configuration, Programming, Certificates and Keys</td>
+            </tr>
+            <tr><td>Spelling: Spell Check</td><td><kbd>F7</kbd></td></tr>
+            <tr><td>Spelling: English (UK) / English (US)</td><td></td></tr>
+            <tr><td>Increase Font Size</td><td><kbd>Ctrl++</kbd></td></tr>
+            <tr><td>Decrease Font Size</td><td><kbd>Ctrl+-</kbd></td></tr>
+            <tr><td>Reset Font Size</td><td><kbd>Ctrl+0</kbd></td></tr>
+            <tr><td>Dark Theme</td><td><kbd>Ctrl+Shift+D</kbd></td></tr>
+          </tbody>
+        </table>
+
+        <h3 id="menu-search" tabindex="-1">Search</h3>
+        <table>
+          <tbody>
+            <tr><td>Find &amp; Replace…</td><td><kbd>Ctrl+F</kbd></td></tr>
+            <tr><td>Advanced Find…</td><td><kbd>Ctrl+Shift+F</kbd></td></tr>
+            <tr><td>Find Next</td><td><kbd>F3</kbd></td></tr>
+            <tr><td>Find Previous</td><td><kbd>Shift+F3</kbd></td></tr>
+            <tr><td>Next Problem</td><td><kbd>F8</kbd></td></tr>
+            <tr><td>Previous Problem</td><td><kbd>Shift+F8</kbd></td></tr>
+            <tr><td>Check Syntax Now</td><td></td></tr>
+            <tr><td>Bookmark: Toggle Bookmark</td><td><kbd>Ctrl+F2</kbd></td></tr>
+            <tr><td>Bookmark: Next Bookmark</td><td><kbd>F2</kbd></td></tr>
+            <tr><td>Bookmark: Previous Bookmark</td><td><kbd>Shift+F2</kbd></td></tr>
+            <tr><td>Bookmark: Clear All Bookmarks…</td><td></td></tr>
+            <tr><td>Bookmark: Bookmark Colour</td><td>Green, Orange, Red</td></tr>
+            <tr><td>Bookmark: Cut Bookmarked Lines</td><td></td></tr>
+            <tr><td>Bookmark: Copy Bookmarked Lines</td><td></td></tr>
+            <tr><td>Bookmark: Paste to (Replace) Bookmarked Lines</td><td></td></tr>
+            <tr><td>Bookmark: Remove Bookmarked Lines</td><td></td></tr>
+            <tr><td>Bookmark: Remove Non-Bookmarked Lines</td><td></td></tr>
+            <tr><td>Bookmark: Inverse Bookmarks</td><td></td></tr>
+          </tbody>
+        </table>
+
+        <h3 id="menu-about" tabindex="-1">About</h3>
+        <table>
+          <tbody>
+            <tr><td>Help</td><td>this window</td></tr>
+            <tr><td>About notepad.md…</td><td>version, author, Help and Check for Updates</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="keys">
+        <h2 tabindex="-1">Keyboard shortcuts</h2>
+        <p>Besides the menu shortcuts above:</p>
+        <table>
+          <thead>
+            <tr><th scope="col">Keys</th><th scope="col">Does</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><kbd>Ctrl+Tab</kbd> / <kbd>Ctrl+Shift+Tab</kbd></td><td>next / previous tab</td></tr>
+            <tr><td><kbd>Insert</kbd></td><td>Overtype on / off</td></tr>
+            <tr><td><kbd>Tab</kbd> / <kbd>Shift+Tab</kbd></td><td>indent / outdent selected lines; nest a preview list item; move between preview table cells</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+wheel</td><td>font size of this tab</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+click, double-click on a link</td><td>open it in your browser</td></tr>
+            <tr><td><kbd>Alt</kbd></td><td>show a hidden menu bar</td></tr>
+            <tr><td><kbd>Esc</kbd></td><td>close a menu or dialog</td></tr>
+            <tr><td><kbd>Ctrl+Shift+B</kbd></td><td>bookmark the selected rows (Advanced pane)</td></tr>
+            <tr><td><kbd>F2</kbd></td><td>rename (Vault panel)</td></tr>
+            <tr><td><kbd>Enter</kbd> / <kbd>Space</kbd></td><td>follow a focused wiki link (preview)</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="help-window">
+        <h2 tabindex="-1">About this window</h2>
+        <ul>
+          <li>
+            Open it from <strong>About &gt; Help</strong> or the <strong>Help</strong> button in About. There
+            is only ever one Help window; opening it again brings it to the front.
+          </li>
+          <li>
+            It is part of the app and works offline. It cannot open, read or change your notes, the
+            clipboard history, files or other programs, and it does not load anything from the internet.
+          </li>
+          <li>
+            <kbd>Esc</kbd> closes it. <kbd>Tab</kbd> moves through the contents; a contents link takes you
+            to its section. Text can be selected and copied with <kbd>Ctrl+C</kbd>.
+          </li>
+          <li>
+            Find-in-page, printing and the right-click menu are not available in this window.
+          </li>
+        </ul>
+      </section>
+    </main>
+  </body>
+</html>
