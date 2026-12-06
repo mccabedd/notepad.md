@@ -688,6 +688,12 @@ function renderProperties(doc) {
     return;
   }
   box.classList.remove('hidden');
+  body.replaceChildren(...propertiesNodes(doc, fm));
+}
+
+/** The rows (or the reason they cannot be shown) of a metadata block, as DOM nodes: used by the
+ * Outline's Properties and by the Properties section at the top of the Markdown preview. */
+function propertiesNodes(doc, fm) {
   const kids = [];
   const note = (text, pos) => {
     const d = document.createElement('div');
@@ -753,7 +759,7 @@ function renderProperties(doc) {
       kids.push(d);
     }
   }
-  body.replaceChildren(...kids);
+  return kids;
 }
 
 function scheduleOutline() {

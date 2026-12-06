@@ -57,6 +57,7 @@ const DEFAULT_SETTINGS = {
   navOpen: false, // the left panel is shown
   navView: 'vault', // 'vault' or 'outline'
   navWidth: 240, // px, the width last set by dragging its edge (the window may show it narrower for now)
+  previewProps: true, // the Properties section at the top of the Markdown preview is expanded
   vaultRoot: '', // the Vault folder ('' = none chosen)
   vaultExpanded: [], // open folders in the tree (paths, at most VAULT_MAX_EXPANDED)
   vaultBookmarks: [], // [{ path, dir }]
@@ -109,6 +110,7 @@ function loadSettings(saved) {
   // The left panel and the Vault.
   if (!['vault', 'outline'].includes(settings.navView)) settings.navView = 'vault';
   if (!['names', 'contents'].includes(settings.vaultSearchMode)) settings.vaultSearchMode = 'names';
+  settings.previewProps = settings.previewProps !== false;
   settings.navWidth = Number.isFinite(settings.navWidth) ? Math.min(2000, Math.max(180, Math.round(settings.navWidth))) : 240;
   settings.vaultExpanded = Array.isArray(settings.vaultExpanded) ? settings.vaultExpanded.filter((p) => typeof p === 'string' && p).slice(0, 500) : [];
   settings.vaultBookmarks = Array.isArray(settings.vaultBookmarks)
