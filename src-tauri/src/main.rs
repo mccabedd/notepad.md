@@ -105,6 +105,22 @@ async fn cmd_read_file(path: String) -> Result<FileData, String> {
     read_file_data(&path)
 }
 
+/// Opens a note a wiki link resolved to. Unlike cmd_read_file (File > Open, any path the user
+/// picked), this only reads a text file inside the Vault reached without links, checked again now
+/// and read through the checked handle (vault::wikilink::read_note).
+#[tauri::command]
+async fn cmd_vault_open_note(root: String, path: String) -> Result<FileData, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let v = vault::Vault::open(std::path::Path::new(&root))?;
+        let bytes = vault::wikilink::read_note(&v, std::path::Path::new(&path), MAX_FILE_BYTES)?;
+        let (content, encoding) = fileio::decode(&bytes)?;
+        let st = stat_of(&path).unwrap_or(FileStat { mtime: 0, size: bytes.len() as u64 });
+        Ok(FileData { path, content, encoding: encoding.to_string(), mtime: st.mtime, size: st.size })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Returned when the file changed on disk between the page's check and the write.
 const CHANGED_ON_DISK: &str = "CHANGED_ON_DISK";
 
@@ -525,6 +541,8 @@ fn main() {
             vault::cmd_vault_search,
             vault::cmd_vault_search_cancel,
             vault::cmd_vault_search_stats,
+            vault::wikilink::cmd_vault_resolve_wikilink,
+            cmd_vault_open_note,
             vault::cmd_vault_test_faults,
         ])
         .setup(|app| {

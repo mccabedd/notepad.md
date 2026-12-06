@@ -1920,5 +1920,7 @@ pub fn cmd_vault_search_stats(reset: bool) -> (usize, usize) {
     (running, peak)
 }
 
+pub mod wikilink;
+
 #[cfg(test)]
 mod tests;

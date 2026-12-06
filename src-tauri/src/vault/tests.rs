@@ -694,3 +694,213 @@ fn bench_search() {
     }
     println!("overlapping searches: peak workers {} (limit {MAX_SEARCH_WORKERS})", cmd_vault_search_stats(false).1);
 }
+
+/* ---------------- wiki links ---------------- */
+
+mod wiki {
+    use super::*;
+    use crate::vault::wikilink::{read_note, resolve};
+
+    fn res(v: &Vault, src: Option<&Path>, t: &str) -> crate::vault::wikilink::WikiResolution {
+        resolve(v, src, t, Limits::default())
+    }
+
+    fn sample(t: &TempDir) -> PathBuf {
+        t.file("Home.md", "# Home\n[[Plan]]");
+        t.file("Projects/Plan.md", "# Plan\n## Steps\n## Steps\n");
+        t.file("Projects/Sub/Deep.md", "deep");
+        t.file("Projects/Twin.md", "a");
+        t.file("Archive/Twin.md", "b");
+        t.file("Archive/Old.markdown", "old");
+        t.file("Notes/Café ünï 😀.md", "uni");
+        t.file("Notes/log.txt", "log");
+        t.file("Notes/Plan.v2.md", "dotted");
+        t.0.join("Home.md")
+    }
+
+    #[test]
+    fn plain_names_resolve_uniquely_or_say_why_not() {
+        let t = TempDir::new("wl-basic");
+        let home = sample(&t);
+        let v = t.vault();
+        let r = res(&v, Some(&home), "Plan");
+        assert_eq!(r.status, "resolved", "{r:?}");
+        assert!(r.path.unwrap().ends_with("Projects\\Plan.md"));
+        // Case is ignored, the real name is returned.
+        let r = res(&v, Some(&home), "pLAN");
+        assert_eq!(r.status, "resolved");
+        assert!(r.path.unwrap().ends_with("Projects\\Plan.md"), "real casing");
+        // .markdown is tried after .md.
+        assert_eq!(res(&v, Some(&home), "Old").status, "resolved");
+        // Explicit extension, not doubled.
+        assert!(res(&v, Some(&home), "Plan.md").path.unwrap().ends_with("Projects\\Plan.md"));
+        // A dot that is not a text extension: .md is appended.
+        assert!(res(&v, Some(&home), "Plan.v2").path.unwrap().ends_with("Notes\\Plan.v2.md"));
+        // .txt only when written.
+        assert_eq!(res(&v, Some(&home), "log").status, "missing");
+        assert_eq!(res(&v, Some(&home), "log.txt").status, "resolved");
+        // Non-ASCII names.
+        assert_eq!(res(&v, Some(&home), "café ÜNÏ 😀").status, "resolved");
+        // NFD spelling of the same name is a different name on NTFS: reported missing, not guessed.
+        assert_eq!(res(&v, Some(&home), "Cafe\u{301} ünï 😀").status, "missing");
+        // Duplicates: never chosen silently.
+        let r = res(&v, Some(&home), "Twin");
+        assert_eq!(r.status, "ambiguous");
+        assert_eq!(r.candidates.len(), 2);
+        assert!(r.candidates[0].contains("Archive") && r.candidates[1].contains("Projects"), "tree order: {:?}", r.candidates);
+        assert!(r.path.is_none());
+        // Same folder wins over a duplicate elsewhere.
+        let twin_src = t.0.join("Projects/Plan.md");
+        assert!(res(&v, Some(&twin_src), "Twin").path.unwrap().contains("Projects"));
+        assert_eq!(res(&v, Some(&home), "Nope").status, "missing");
+        // A folder is not a note.
+        fs::create_dir_all(t.0.join("Folder.md")).unwrap();
+        assert_eq!(res(&v, Some(&home), "Folder").status, "missing");
+    }
+
+    #[test]
+    fn paths_headings_and_blocks() {
+        let t = TempDir::new("wl-paths");
+        let home = sample(&t);
+        let v = t.vault();
+        assert!(res(&v, Some(&home), "Projects/Sub/Deep").path.unwrap().ends_with("Sub\\Deep.md"));
+        assert!(res(&v, Some(&home), "Projects\\Sub\\Deep.md").path.unwrap().ends_with("Sub\\Deep.md"));
+        // Relative to the note's own folder when not found from the Vault folder.
+        let plan = t.0.join("Projects/Plan.md");
+        assert!(res(&v, Some(&plan), "Sub/Deep").path.unwrap().ends_with("Sub\\Deep.md"));
+        // A path is never searched for elsewhere.
+        assert_eq!(res(&v, Some(&home), "Elsewhere/Plan").status, "missing");
+        let r = res(&v, Some(&home), "Plan#Steps");
+        assert_eq!((r.status, r.heading.as_deref(), r.block), ("resolved", Some("Steps"), false));
+        let r = res(&v, Some(&home), "Plan#^abc123");
+        assert_eq!((r.status, r.block), ("resolved", true));
+        assert_eq!(res(&v, Some(&home), "#Steps").status, "unsupported", "local headings are the page's job");
+    }
+
+    #[test]
+    fn escapes_are_refused_even_when_called_directly() {
+        let t = TempDir::new("wl-attack");
+        let home = sample(&t);
+        let outside = TempDir::new("wl-outside");
+        outside.file("Secret.md", "secret");
+        outside.file("Plan.md", "outside plan");
+        let v = t.vault();
+        let out = outside.0.to_string_lossy().into_owned();
+        for bad in [
+            "../Secret".to_string(),
+            "Projects/../../Secret".into(),
+            "..\\Secret".into(),
+            format!("{out}\\Secret"),
+            format!("{}/Secret", out.replace('\\', "/")),
+            "C:\\Windows\\win.ini".into(),
+            "C:Secret".into(),
+            "\\\\server\\share\\Secret".into(),
+            "//server/share/Secret".into(),
+            "\\\\?\\C:\\Windows\\win.ini".into(),
+            "\\\\.\\PhysicalDrive0".into(),
+            "https://example.com/x".into(),
+            "file:///C:/Windows/win.ini".into(),
+            "javascript:alert(1)".into(),
+            "NUL".into(),
+            "Projects/CON".into(),
+            "com1.md".into(),
+            "Plan.md:stream".into(),
+            "Pl\u{0}an".into(),
+            "Plan\u{1b}[31m".into(),
+            "./Plan".into(),
+            "Projects//Plan".into(),
+            "Plan.".into(),
+            "Pl*n".into(),
+            "".into(),
+            "   ".into(),
+        ] {
+            let r = res(&v, Some(&home), &bad);
+            assert_eq!(r.status, "unsupported", "{bad:?} -> {r:?}");
+            assert!(r.path.is_none() && r.candidates.is_empty(), "{bad:?}");
+        }
+        // A source outside the Vault gives no extra authority (only Vault-relative lookups).
+        let osrc = outside.0.join("Secret.md");
+        let r = res(&v, Some(&osrc), "Plan");
+        assert!(r.path.unwrap().starts_with(&*t.0.to_string_lossy()), "never the outside Plan.md");
+        // read_note refuses anything outside the Vault or not a text note.
+        assert_eq!(read_note(&v, &outside.0.join("Secret.md"), 1 << 20).unwrap_err(), OUTSIDE_MSG);
+        assert_eq!(read_note(&v, &t.0.join("Projects/../../x/Secret.md"), 1 << 20).unwrap_err(), OUTSIDE_MSG);
+        assert!(read_note(&v, &t.0, 1 << 20).is_err(), "the Vault folder itself");
+        t.file("tool.exe", "MZ");
+        assert!(read_note(&v, &t.0.join("tool.exe"), 1 << 20).unwrap_err().contains("text"));
+        fs::create_dir_all(t.0.join("Dir.md")).unwrap();
+        assert!(read_note(&v, &t.0.join("Dir.md"), 1 << 20).is_err());
+        assert_eq!(read_note(&v, &t.0.join("Projects/Plan.md"), 1 << 20).unwrap(), b"# Plan\n## Steps\n## Steps\n");
+        assert!(read_note(&v, &t.0.join("Projects/Plan.md"), 4).unwrap_err().contains("too large"));
+    }
+
+    #[test]
+    fn links_inside_the_vault_are_never_followed() {
+        let t = TempDir::new("wl-links");
+        let home = sample(&t);
+        let outside = TempDir::new("wl-links-out");
+        outside.file("Secret.md", "secret");
+        junction(&t.0.join("Out"), &outside.0);
+        junction(&t.0.join("In"), &t.0.join("Projects"));
+        let v = t.vault();
+        // Through a junction to outside: refused as a link, not opened.
+        let r = res(&v, Some(&home), "Out/Secret");
+        assert_eq!(r.status, "inaccessible", "{r:?}");
+        assert!(r.message.contains("link"));
+        // Even a junction to a folder inside the Vault is not followed.
+        assert_eq!(res(&v, Some(&home), "In/Plan").status, "inaccessible");
+        // The walk does not enter junctions: Secret is not found by name.
+        assert_eq!(res(&v, Some(&home), "Secret").status, "missing");
+        // Plan is found once (not again through In).
+        assert_eq!(res(&v, Some(&home), "Plan").status, "resolved");
+        assert_eq!(read_note(&v, &t.0.join("Out/Secret.md"), 1 << 20).unwrap_err(), LINK_MSG);
+    }
+
+    #[test]
+    fn a_note_swapped_after_resolving_is_caught_when_opened() {
+        let t = TempDir::new("wl-swap");
+        let home = sample(&t);
+        let outside = TempDir::new("wl-swap-out");
+        outside.file("Plan.md", "outside");
+        let v = t.vault();
+        let p = PathBuf::from(res(&v, Some(&home), "Projects/Plan").path.unwrap());
+        // The folder is replaced by a junction to outside between resolve and open.
+        fs::remove_dir_all(t.0.join("Projects")).unwrap();
+        junction(&t.0.join("Projects"), &outside.0);
+        assert_eq!(read_note(&v, &p, 1 << 20).unwrap_err(), LINK_MSG);
+        // Simulated replacement during the read: the checked handle denies delete, the bytes read
+        // are the checked file's.
+        fs::remove_dir(t.0.join("Projects")).unwrap();
+        t.file("Projects/Plan.md", "inside");
+        set_faults("wiki-swap");
+        assert_eq!(read_note(&v, &p, 1 << 20).unwrap(), b"inside");
+        set_faults("");
+        assert!(p.exists(), "the held file could not be deleted");
+    }
+
+    #[test]
+    fn limits_make_the_answer_incomplete_not_missing() {
+        let t = TempDir::new("wl-limits");
+        let home = sample(&t);
+        for i in 0..30 {
+            t.file(&format!("Many/n{i}.md"), "x");
+        }
+        let v = t.vault();
+        let lim = Limits { visit: 10, ..Limits::default() };
+        let r = resolve(&v, Some(&home), "Nothing", lim);
+        assert_eq!(r.status, "incomplete", "{r:?}");
+        let r = resolve(&v, Some(&home), "Deep", Limits { list: 3, ..Limits::default() });
+        assert_eq!(r.status, "incomplete");
+        // No Vault-wide walk needed when the note is in the same folder.
+        let r = resolve(&v, Some(&home), "Home", lim);
+        assert_eq!(r.status, "resolved");
+        // A large Vault, complete: timing for the report.
+        for i in 0..2000 {
+            t.file(&format!("Big/d{}/n{i}.md", i % 50), "x");
+        }
+        let start = Instant::now();
+        let r = resolve(&v, Some(&home), "Deep", Limits::default());
+        eprintln!("wiki lookup over {} entries: {:?}", r.visited, start.elapsed());
+        assert_eq!(r.status, "resolved");
+    }
+}
