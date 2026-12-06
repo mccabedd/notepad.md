@@ -4462,7 +4462,7 @@ function wireDomEvents() {
     } else if (e.code === 'KeyE' && e.shiftKey) {
       e.preventDefault();
       toggleSidebar();
-    } else if (e.code === 'KeyA' && e.shiftKey) {
+    } else if (e.code === 'KeyJ' && e.shiftKey) {
       e.preventDefault();
       toggleVaultPanel();
     } else if (e.code === 'KeyT' && e.shiftKey) {

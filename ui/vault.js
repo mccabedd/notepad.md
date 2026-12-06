@@ -139,7 +139,7 @@ function setNav(open, view) {
 }
 
 /**
- * Ctrl+Shift+A and View > Vault: closed -> open on the Vault; showing the Vault -> close; showing
+ * Ctrl+Shift+J and View > Vault: closed -> open on the Vault; showing the Vault -> close; showing
  * the Outline -> switch to the Vault. The width, the tree and the open document are not touched.
  */
 function toggleVaultPanel() {
@@ -495,7 +495,7 @@ function renderVault() {
   const body = document.getElementById('vault-body');
   const q = document.getElementById('vault-query');
   q.disabled = vault.state !== 'ok';
-  document.getElementById('nav-tab-vault').title = (settings.vaultRoot ? 'Vault: ' + settings.vaultRoot : 'Vault: choose a folder of notes') + ' (Ctrl+Shift+A)';
+  document.getElementById('nav-tab-vault').title = (settings.vaultRoot ? 'Vault: ' + settings.vaultRoot : 'Vault: choose a folder of notes') + ' (Ctrl+Shift+J)';
   if (vault.state !== 'ok') {
     vaultRenderState(body);
     vaultRenderBookmarks();

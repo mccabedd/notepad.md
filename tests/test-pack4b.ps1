@@ -1,6 +1,6 @@
 param([string]$Exe)
 # Pack #4, owner refinements (2026-12-06):
-#   A  Ctrl+Shift+A / View > Vault toggles the Vault side panel (VA01-VA08)
+#   A  Ctrl+Shift+J / View > Vault toggles the Vault side panel (VA01-VA08)
 #   B  the read-only Properties section at the top of the Markdown preview (PP01-PP10)
 #   C  source-aware editing of the preview: block-local write-back, byte oracles (BE01-BE20)
 # Every fixture is written fresh into a disposable folder of the test directory; nothing else is
@@ -51,11 +51,11 @@ function J([string]$js) {
     Eval "(async () => { const run = (async () => { try { $body } catch (e) { return 'EXC ' + e.message; } })(); return await Promise.race([run, new Promise(r => setTimeout(() => r('TIMEOUT 20s'), 20000))]); })()"
 }
 # Ctrl+Shift+<letter> through the DevTools protocol (a trusted key event to the focused element).
-function CdpKey([string]$letter, [int]$mods = 10) {
+function CdpKey([string]$letter, [int]$mods = 10, [switch]$NoWait) {
     $vk = [int][char]$letter.ToUpper()
     [void](Cdp 'Input.dispatchKeyEvent' @{ type = 'rawKeyDown'; modifiers = $mods; key = $letter.ToUpper(); code = "Key$($letter.ToUpper())"; windowsVirtualKeyCode = $vk; nativeVirtualKeyCode = $vk })
     [void](Cdp 'Input.dispatchKeyEvent' @{ type = 'keyUp'; modifiers = $mods; key = $letter.ToUpper(); code = "Key$($letter.ToUpper())"; windowsVirtualKeyCode = $vk; nativeVirtualKeyCode = $vk })
-    Start-Sleep -Milliseconds 350   # past the 250 ms repeat guard of the toggle
+    if (-not $NoWait) { Start-Sleep -Milliseconds 350 }   # past the 250 ms repeat guard of the toggle
 }
 
 # ---------------- fixtures ----------------
@@ -79,42 +79,62 @@ Remove-Item Env:NOTEPADMD_TEST_HOOKS
 $engine = if (IsCM) { 'codemirror' } else { 'textarea' }
 T 'Engine is CodeMirror' $engine ($engine -eq 'codemirror')
 
-# ================= A: Ctrl+Shift+A =================
+# ================= A: Ctrl+Shift+J =================
 $r = J @'
 const a = await openFx('pin-one.md'); const b = await openFx('pin-two.md'); togglePin(a.id); setActiveTab(b.id); await sleep(150);
 setNav(false); await sleep(150); editor.focus(); return JSON.stringify([settings.navOpen, activeId === b.id]);
 '@
 T 'VA00 setup: two notes, one pinned, side panel closed' $r ($r -eq '[false,true]')
 $before = J "return JSON.stringify([activeId, docs.map(d => d.pinned), layoutMode, settings.navWidth])"
-CdpKey 'a'
+CdpKey 'j'
 $r = J "return JSON.stringify([settings.navOpen, settings.navView, !document.getElementById('nav').classList.contains('hidden') && document.getElementById('nav').getBoundingClientRect().width > 0, currentMenuChecks().vault])"
-T 'VA01 closed -> Ctrl+Shift+A opens the side panel on the Vault; View > Vault ticked' $r ($r -eq '[true,"vault",true,true]')
+T 'VA01 closed -> Ctrl+Shift+J opens the side panel on the Vault; View > Vault ticked' $r ($r -eq '[true,"vault",true,true]')
 $w1 = J "return String(Math.round(document.getElementById('nav').getBoundingClientRect().width))"
-CdpKey 'a'
+CdpKey 'j'
 $r = J "return JSON.stringify([settings.navOpen, currentMenuChecks().vault])"
-T 'VA02 Vault shown -> Ctrl+Shift+A closes the side panel; View > Vault unticked' $r ($r -eq '[false,false]')
+T 'VA02 Vault shown -> Ctrl+Shift+J closes the side panel; View > Vault unticked' $r ($r -eq '[false,false]')
 [void](J "setNav(true, 'outline'); await sleep(150); editor.focus(); return 1")
-CdpKey 'a'
+CdpKey 'j'
 $r = J "return JSON.stringify([settings.navOpen, settings.navView, settings.outline, currentMenuChecks().vault])"
-T 'VA03 Outline shown -> Ctrl+Shift+A switches the panel to the Vault' $r ($r -eq '[true,"vault",false,true]')
+T 'VA03 Outline shown -> Ctrl+Shift+J switches the panel to the Vault' $r ($r -eq '[true,"vault",false,true]')
 $w2 = J "return String(Math.round(document.getElementById('nav').getBoundingClientRect().width))"
 T 'VA04 panel width the same each time it opens' "$w1 / $w2" ($w1 -eq $w2 -and [int]$w1 -gt 0)
 $after = J "return JSON.stringify([activeId, docs.map(d => d.pinned), layoutMode, settings.navWidth])"
 T 'VA05 active note, pinned tabs, layout and saved width unchanged' "$before / $after" ($before -eq $after)
 # With the preview focused, and with the editor focused: the shortcut does not edit the text.
 $r = J "const d = getActive(); const c = d.content; setNav(false); setLayoutMode('split-ep'); await sleep(200); preview.focus(); window.__c = c; return 1"
-CdpKey 'a'
+CdpKey 'j'
 $r = J "const d = getActive(); const ok = d.content === window.__c && settings.navOpen && settings.navView === 'vault'; setNav(false); await sleep(150); editor.focus(); return JSON.stringify([ok, d.dirty])"
-CdpKey 'a'
+CdpKey 'j'
 $r2 = J "const d = getActive(); return JSON.stringify([d.content === window.__c, settings.navOpen, d.dirty, editor.selectionStart === editor.selectionEnd])"
 T 'VA06 no conflict: from the preview and from the editor it only toggles the panel (text, selection unchanged)' "$r / $r2" ($r -eq '[true,false]' -and $r2 -eq '[true,true,false,true]')
 $r = J "return document.getElementById('nav-tab-vault').title"
-T 'VA07 Vault tab tooltip names the shortcut' $r ($r -like '*(Ctrl+Shift+A)')
+T 'VA07 Vault tab tooltip names the shortcut' $r ($r -like '*(Ctrl+Shift+J)')
 $src = Get-Content -Raw "$PSScriptRoot\..\src-tauri\src\main.rs"
-$hits = ([regex]::Matches($src, 'CmdOrCtrl\+Shift\+A"')).Count
+$hits = ([regex]::Matches($src, 'CmdOrCtrl\+Shift\+J"')).Count
 $js = (Get-ChildItem "$PSScriptRoot\..\ui\*.js" | ForEach-Object { Get-Content -Raw $_.FullName }) -join "`n"
-$jsHits = ([regex]::Matches($js, "code === 'KeyA' && e\.shiftKey")).Count
-T 'VA08 [INSPECTION] one menu accelerator (View > Vault) and one key handler use Ctrl+Shift+A' "$hits / $jsHits" ($hits -eq 1 -and $jsHits -eq 1)
+$jsHits = ([regex]::Matches($js, "code === 'KeyJ' && e\.shiftKey")).Count
+T 'VA08 [INSPECTION] one menu accelerator (View > Vault) and one key handler use Ctrl+Shift+J' "$hits / $jsHits" ($hits -eq 1 -and $jsHits -eq 1)
+# View > Vault (the native menu's event) does exactly what the key does.
+$r = J @'
+setNav(false); await sleep(300); const out = [];
+await window.__TAURI__.event.emit('menu-vault'); await sleep(350); out.push(settings.navOpen && settings.navView === 'vault');
+await window.__TAURI__.event.emit('menu-vault'); await sleep(350); out.push(settings.navOpen);
+setNav(true, 'outline'); await sleep(300);
+await window.__TAURI__.event.emit('menu-vault'); await sleep(350); out.push(settings.navOpen && settings.navView === 'vault');
+setNav(false); await sleep(300); return JSON.stringify(out);
+'@
+T 'VA09 View > Vault (menu event) gives the same three results as the key: open, close, Outline -> Vault' $r ($r -eq '[true,false,true]')
+# One keypress delivered twice (native menu accelerator and page key handler) toggles once.
+CdpKey 'j' 10 -NoWait
+$r = J "await window.__TAURI__.event.emit('menu-vault'); await sleep(350); const open = settings.navOpen; setNav(false); await sleep(300); return JSON.stringify([open])"
+T 'VA10 a keypress that reaches both the menu and the page toggles the panel once' $r ($r -eq '[true]')
+# The layer where the reported failure happened: Windows gives a system-wide hotkey to the program
+# that registered it, before any window sees the key. Probe (register, then release at once).
+Add-Type -Namespace NpHk -Name W -MemberDefinition '[DllImport("user32.dll", SetLastError=true)] public static extern bool RegisterHotKey(IntPtr h, int id, uint mod, uint vk); [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr h, int id);'
+function HotkeyFree([char]$k) { $ok = [NpHk.W]::RegisterHotKey([IntPtr]::Zero, 0x4E50, 0x4006, [uint32]$k); if ($ok) { [void][NpHk.W]::UnregisterHotKey([IntPtr]::Zero, 0x4E50) }; return $ok }
+$jFree = HotkeyFree 'J'; $aFree = HotkeyFree 'A'
+T 'VA11 [OS] Ctrl+Shift+J is not held as a system-wide hotkey by another program in this session' "J free=$jFree (for the record: A free=$aFree)" $jFree
 [void](J "setNav(false); for (const d of [...docs]) if (/pin-(one|two)/.test(d.path || '')) { if (d.pinned) togglePin(d.id); await closeNoSave(d); } return 1")
 
 # ================= B: Properties section =================
@@ -306,6 +326,13 @@ if ($engine -eq 'textarea') {
         $s = Same $copy (Expected-After $orig[$k] 'T')
         T "BE16 [textarea][bytes] $name preview edit" "$r / $s" ($r -eq 'saved' -and $s -eq 'same')
     }
+    # The Vault shortcut with the textarea focused: toggles the panel, text and caret untouched.
+    $r = J "const d = await openFx('pin-one.md'); setNav(false); await sleep(300); editor.focus(); editor.setSelectionRange(1, 1); window.__c = d.content; return 1"
+    CdpKey 'j'
+    $r1 = J "return JSON.stringify([settings.navOpen && settings.navView === 'vault', getActive().content === window.__c, editor.selectionStart])"
+    CdpKey 'j'
+    $r2 = J "const d = getActive(); const r = JSON.stringify([settings.navOpen, d.content === window.__c, d.dirty]); await closeNoSave(d); return r"
+    T 'VA12 [textarea] Ctrl+Shift+J opens then closes the Vault; text and caret unchanged' "$r1 / $r2" ($r1 -eq '[true,true,1]' -and $r2 -eq '[false,true,false]')
 } else { [void]$notRun.Add('textarea pass: engine could not be switched') }
 [void](J "localStorage.removeItem('notepadmd.editor'); return 1")
 Stop-App

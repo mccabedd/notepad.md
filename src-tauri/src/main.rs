@@ -791,7 +791,7 @@ fn main() {
                     // While it is switched off, Alt shows it until a command is picked.
                     &check("menu_bar", "Menu Bar", None)?,
                     &check("status_bar", "Status Bar", None)?,
-                    &check("vault", "Vault", Some("CmdOrCtrl+Shift+A"))?,
+                    &check("vault", "Vault", Some("CmdOrCtrl+Shift+J"))?,
                     &check("outline", "Outline", Some("CmdOrCtrl+Shift+O"))?,
                     &check("word_wrap", "Word Wrap", Some("Alt+Z"))?,
                     &check("toggle_line_numbers", "Line Numbers", Some("CmdOrCtrl+Shift+L"))?,
