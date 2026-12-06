@@ -51,7 +51,7 @@ function Paste([string]$plain, [string]$html, [string]$setup) {
 }
 J "setDocLanguage('markdown'); return 1" | Out-Null
 $r = Paste 'https://ffmpeg.org/ffmpeg.html' '' 'See '
-T 'Paste a URL into the Markdown preview: a link at once' $r (L $r '["See*https://ffmpeg.org/ffmpeg.html*",1,0]')   # v2.1.6 keeps the source's own trailing space
+T 'Paste a URL into the Markdown preview: a link at once' $r (L $r '["See*https://ffmpeg.org/ffmpeg.html",1,0]')
 $r = Paste 'Docs at https://example.com/a and www.example.org.' '' 'Text'
 T 'Paste text with URLs: they become links (end punctuation left out)' $r (L $r '["Text*https://example.com/a*www.example.org.",2,0]')
 $r = Paste 'x' '<b>bold</b><img src=x onerror="window.__alert++"><script>window.__alert++</script><a href="javascript:alert(1)">bad</a>' 'Start'
