@@ -1981,24 +1981,29 @@ body.adv-popout-body .adv-pane {
   color: var(--danger);
 }
 
-/* Settings > Properties: the ordered list of template names */
-.props-list {
+/* Settings > Properties: the ordered list of template names. Its own class:
+   .props-list is the preview's Properties panel (a two-column grid). */
+.props-names {
   margin: 8px 0 4px;
   padding-left: 22px;
 }
-.props-list li {
+.props-names li {
   margin: 0 0 4px;
 }
-.props-list .props-row {
+.props-names .props-row {
   display: flex;
   gap: 6px;
   align-items: center;
 }
-.props-list input[type='text'] {
+.props-names input[type='text'] {
   flex: 1 1 auto;
-  min-width: 0;
+  min-width: 4em;
 }
-.props-list input[aria-invalid='true'] {
+.props-names button {
+  flex: none;
+  white-space: nowrap;
+}
+.props-names input[aria-invalid='true'] {
   border-color: var(--danger);
   outline-color: var(--danger);
 }
