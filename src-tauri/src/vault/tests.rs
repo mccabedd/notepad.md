@@ -498,13 +498,17 @@ fn property_search_catches_a_folder_swapped_before_the_read() {
         if t.0.join("Notes-moved").exists() {
             fs::rename(t.0.join("Notes-moved"), t.0.join("Notes")).unwrap();
         }
-        set_faults("search-delay=1500");
+        // The junction is made beforehand under another name (mklink is slow to start), so the swap
+        // itself is two renames, done long before the held-back read.
+        let staged = TempDir::new("propswap-stage");
+        junction(&staged.0.join("J"), &outside.0);
+        set_faults("search-delay=2000");
         let root = t.0.clone();
-        let out = outside.0.clone();
+        let j = staged.0.join("J");
         let swapper = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
             fs::rename(root.join("Notes"), root.join("Notes-moved")).unwrap();
-            junction(&root.join("Notes"), &out);
+            fs::rename(&j, root.join("Notes")).unwrap();
         });
         let (hits, d) = run_search(&v, &t.0, q, contents);
         swapper.join().unwrap();
