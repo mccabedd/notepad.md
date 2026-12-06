@@ -131,7 +131,7 @@ T 'OL02 Outline uses the wiki-link label' $r ($r -eq '["Display"]')
 $r = J "const html = buildExportHtml(getActive()); return JSON.stringify([(html.match(/class=`"wikilink`"/g)||[]).length, /<a [^>]*>(Display|Topic|Missing)/.test(html)])"
 T 'WL02 exported wiki links are inert spans' $r ($r -eq '[7,false]')
 $r = J "return JSON.stringify(['[[a|b|c]]','[[../x]]','[[C:/x]]','[[http://x]]','[[a#b]]','[[a\\b]]','[[]]','[[a\nb]]'].map(s => !!scanWikiLink(s)))"
-T 'WL01 unsafe or malformed wiki targets are not links' $r ($r -eq '[false,false,false,false,false,false,false,false]')
+T 'WL01 unsafe or malformed wiki targets are not links ([[a#b]] is a heading link since v2.1.6)' $r ($r -eq '[false,false,false,false,true,false,false,false]')
 
 $r = J "const d = await openPath('$w/fm-synthetic-33-nul.md'); await new Promise(r=>setTimeout(r,600)); const p = propertiesOf(frontmatterOf(d.content)); return JSON.stringify([p.ok && p.rows.map(x => x.key + '=' + (x.items ? x.items.join('|') : x.value)), headingsOf(d.content).map(h=>h.level+h.text), preview.dataset.guard || ''])"
 T 'IO02/FM synthetic 33-NUL note: properties, Outline, guarded preview' $r ($r -eq '[["type=note","status=active","tags=fixture|bytes"],["1Install notes","2Update guide"],"metadata"]')
