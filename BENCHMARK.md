@@ -101,6 +101,27 @@ Since v2.1.4 your own layouts' patterns run in the background so a bad pattern c
 window. The price is that a log read with your own layout is read twice the first time Advanced Find
 opens on it (about 0.3 s more at 10 MB). Everything after that is as fast as before.
 
+### Opening Advanced Find: v2.1.5 and the next version
+
+The next version reads the rows once, not twice, when Find opens with Advanced turned on (the first
+read was always thrown away). Measured with `tests/bench-pack4.ps1 -NoTrace` on generated syslog-style
+logs, v2.1.5 and the new build started fresh for every run, taking turns; median of 7 runs at 10 MB and
+3 runs at the other sizes:
+
+| Log | Layout | Rows first shown, v2.1.5 | next version | Finished, v2.1.5 | next version |
+|---|---|---:|---:|---:|---:|
+| 1 MB | built-in | 135 ms | 111 ms | 188 ms | 156 ms |
+| 10 MB | built-in | 431 ms | 372 ms | 472 ms | 416 ms |
+| 10 MB | your own layout | 403 ms | 357 ms | 934 ms | 897 ms |
+| 25 MB | built-in | 883 ms | 752 ms | 927 ms | 806 ms |
+| 50 MB | built-in | 1.81 s | 1.46 s | 1.85 s | 1.52 s |
+| 50 MB | your own layout | 1.69 s | 1.52 s | 4.20 s | 3.95 s |
+
+Closing and reopening Find, switching layouts, and memory use did not change beyond run-to-run noise.
+A log read with your own layout still takes longer than a built-in one (about 0.5 s more at 10 MB):
+the rows are shown once straight away and again when your layout's fields arrive from the background
+worker. Your own patterns still run only in that worker, with the same time limits.
+
 ## How it was measured
 
 - **Start-up:** the program was started with the file on its command line; the time is until a visible window of that program has the file's name (or "Untitled" / "new 1") in its title. Each window was closed 2 seconds later.
