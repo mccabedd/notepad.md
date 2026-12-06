@@ -151,7 +151,7 @@ function pbStart(doc, att, strict) {
   const observer = new MutationObserver((recs) => {
     if (pb && pb.observer === observer) pb.pending.push(...recs);
   });
-  observer.observe(preview, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['href', 'src', 'data-md-src', 'alt', 'start', 'checked', 'data-np-raw'] });
+  observer.observe(preview, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['href', 'src', 'data-md-src', 'alt', 'start', 'checked', 'align', 'data-np-raw'] });
   pb = { docId: doc.id, content: doc.content, strict, blocks: att.blocks, blockOf: att.blockOf, observer, pending: [], touched: new Set() };
   pbStats.renders++;
   pbStats.lastMs = performance.now() - t0;
@@ -173,7 +173,7 @@ function pbResume(old, doc) {
   const observer = new MutationObserver((recs) => {
     if (pb && pb.observer === observer) pb.pending.push(...recs);
   });
-  observer.observe(preview, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['href', 'src', 'data-md-src', 'alt', 'start', 'checked', 'data-np-raw'] });
+  observer.observe(preview, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['href', 'src', 'data-md-src', 'alt', 'start', 'checked', 'align', 'data-np-raw'] });
   pb = { ...old, observer, pending: [], touched: new Set() };
 }
 
