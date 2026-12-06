@@ -540,6 +540,7 @@ fn main() {
             vault::cmd_vault_delete,
             vault::cmd_vault_reveal,
             vault::cmd_vault_search,
+            vault::cmd_vault_parse_query,
             vault::cmd_vault_search_cancel,
             vault::cmd_vault_search_stats,
             vault::wikilink::cmd_vault_resolve_wikilink,

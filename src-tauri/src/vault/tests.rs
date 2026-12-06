@@ -509,6 +509,93 @@ fn search_says_why_it_is_incomplete() {
     assert!(!d.truncated && d.too_big == 0 && d.errors == 0);
 }
 
+fn sorted_names(h: &[SearchHit]) -> Vec<String> {
+    let mut n: Vec<String> = h.iter().map(|x| x.name.clone()).collect();
+    n.sort();
+    n
+}
+
+#[test]
+fn property_queries_match_saved_markdown_properties_only() {
+    let _turn = SEARCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let t = TempDir::new("props");
+    t.file("Car/brakes.md", "---\ntype: guide\ntags:\n  - Handbrake\n  - car\n---\nCheck the handbrake cable.\nhandbrake again\n");
+    t.file("Car/brakes-crlf.markdown", "---\r\nType: Guide\r\ntags: [handbrake]\r\n---\r\n\r\nthe handbrake\r\n");
+    t.file("Car/notes.md", "tags: handbrake\nno Properties here, only text\n");
+    t.file("Car/other.md", "---\ntype: note\ntags: [handbrake-cable]\n---\nhandbrake\n");
+    t.file("Car/handbrake.txt", "---\ntags: [handbrake]\n---\n"); // not Markdown
+    t.file("Car/broken.md", "---\ntags: [handbrake\n---\nhandbrake\n");
+    t.file("Car/unclosed.md", "---\ntags: [handbrake]\nhandbrake\n");
+    t.file("Car/handbrake folder/x.txt", "x");
+    let bom = [&b"\xEF\xBB\xBF"[..], b"---\ntags: handbrake\n---\nbody\n"].concat();
+    fs::write(t.0.join("Car/bom.md"), bom).unwrap();
+    let v = t.vault();
+
+    // Names: a whole tag (case-insensitive), never "handbrake-cable", never raw text or folders.
+    let (h, d) = run_search(&v, &t.0, "tags:handbrake", false);
+    assert_eq!(sorted_names(&h), ["bom.md", "brakes-crlf.markdown", "brakes.md"], "{d:?}");
+    assert!(d.props && !d.truncated && h.iter().all(|x| x.lines.is_empty()), "{d:?}");
+    assert_eq!(d.meta_invalid, 2, "{d:?}");
+    assert!(d.meta_first.as_deref().is_some_and(|m| m.contains("broken.md") || m.contains("unclosed.md")), "{d:?}");
+
+    // AND across filters; keys and values ignore case.
+    let (h, _) = run_search(&v, &t.0, "TAGS:handbrake type:GUIDE", false);
+    assert_eq!(sorted_names(&h), ["brakes-crlf.markdown", "brakes.md"]);
+    let (h, _) = run_search(&v, &t.0, "tags:handbrake type:note", false);
+    assert!(h.is_empty());
+
+    // Names with a phrase: the phrase must be in the file name.
+    let (h, _) = run_search(&v, &t.0, "tags:handbrake crlf", false);
+    assert_eq!(sorted_names(&h), ["brakes-crlf.markdown"]);
+
+    // Contents with a phrase: lines from the body only, numbered as in the file.
+    let (mut h, _) = run_search(&v, &t.0, "tags:handbrake handbrake", true);
+    h.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(h.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["brakes-crlf.markdown", "brakes.md"]);
+    assert_eq!(h[0].lines.iter().map(|l| l.line).collect::<Vec<_>>(), [6]);
+    assert_eq!((h[1].count, h[1].lines[0].line, h[1].lines[1].line), (2, 7, 8));
+    // Contents without a phrase: the notes, no lines.
+    let (h, _) = run_search(&v, &t.0, "type:guide", true);
+    assert_eq!(sorted_names(&h), ["brakes-crlf.markdown", "brakes.md"]);
+    assert!(h.iter().all(|x| x.lines.is_empty()));
+
+    // Plain queries are unchanged: a literal search that finds the text in notes.md too.
+    for q in ["\"tags: handbrake\"", "tags\\: handbrake"] {
+        let (h, d) = run_search(&v, &t.0, q, true);
+        assert!(!d.props && h.iter().any(|x| x.name == "notes.md"), "{q} {d:?}");
+    }
+    let (h, d) = run_search(&v, &t.0, "brake pads", true);
+    assert!(!d.props && !d.query_error && h.is_empty(), "{d:?}");
+    // "key: value" with a space is not a filter and not silently a text search: it says how to write it.
+    let (h, d) = run_search(&v, &t.0, "tags: handbrake", true);
+    assert!(h.is_empty() && d.query_error, "{d:?}");
+    let (h, d) = run_search(&v, &t.0, "\"tags:handbrake\"", true);
+    assert!(!d.props && h.is_empty(), "{d:?}");
+
+    // A bad query searches nothing and says why.
+    let (h, d) = run_search(&v, &t.0, "tags:", true);
+    assert!(h.is_empty() && d.query_error && d.error.is_some() && d.searched == 0, "{d:?}");
+}
+
+#[test]
+fn property_search_has_aggregate_limits() {
+    let _turn = SEARCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let t = TempDir::new("propslimits");
+    for i in 0..5 {
+        t.file(&format!("n{i}.md"), "---\ntags: [x]\n---\nbody\n");
+    }
+    let v = t.vault();
+    set_faults("limit-prop-bytes=60");
+    let (h, d) = run_search(&v, &t.0, "tags:x", false);
+    assert!(d.truncated && d.prop_stop.as_deref() == Some("bytes") && h.len() < 5, "{d:?}");
+    set_faults("limit-prop-ms=0");
+    let (_, d) = run_search(&v, &t.0, "tags:x", false);
+    assert!(d.truncated && d.prop_stop.as_deref() == Some("time"), "{d:?}");
+    set_faults("");
+    let (h, d) = run_search(&v, &t.0, "tags:x", false);
+    assert!(h.len() == 5 && !d.truncated && d.prop_stop.is_none(), "{d:?}");
+}
+
 #[test]
 fn a_cancelled_search_stops() {
     let _turn = SEARCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());

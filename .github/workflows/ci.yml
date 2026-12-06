@@ -45,6 +45,9 @@ jobs:
           }
           if ($bad) { throw "$bad file(s) with syntax errors" }
 
+      - name: Properties block contract (preview side; the Rust side runs in cargo test)
+        run: node tests/check-frontmatter-contract.js
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy

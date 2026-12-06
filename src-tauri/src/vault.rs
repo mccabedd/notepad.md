@@ -441,11 +441,27 @@ pub struct Limits {
     names: usize,
     files: usize,
     file_bytes: u64,
+    /// A property search reads every Markdown note in scope: at most this much in all...
+    prop_bytes: u64,
+    /// ...and for at most this long (ms).
+    prop_ms: u64,
 }
+
+/// Property searches: the most note text read in all, and the longest one may run.
+const MAX_PROP_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_PROP_MS: u64 = 60_000;
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { list: MAX_LIST, visit: MAX_VISIT, names: MAX_NAME_RESULTS, files: MAX_CONTENT_FILES, file_bytes: MAX_SEARCH_FILE_BYTES }
+        Limits {
+            list: MAX_LIST,
+            visit: MAX_VISIT,
+            names: MAX_NAME_RESULTS,
+            files: MAX_CONTENT_FILES,
+            file_bytes: MAX_SEARCH_FILE_BYTES,
+            prop_bytes: MAX_PROP_BYTES,
+            prop_ms: MAX_PROP_MS,
+        }
     }
 }
 
@@ -467,6 +483,12 @@ fn limits() -> Limits {
     }
     if let Some(v) = num("limit-file-bytes") {
         l.file_bytes = v;
+    }
+    if let Some(v) = num("limit-prop-bytes") {
+        l.prop_bytes = v;
+    }
+    if let Some(v) = num("limit-prop-ms") {
+        l.prop_ms = v;
     }
     l
 }
@@ -1544,6 +1566,17 @@ pub struct SearchDone {
     /// The limits that applied (so the page can name them).
     limit_list: usize,
     limit_file_bytes: u64,
+    /// A property query (key:value filters): only saved Markdown notes' Properties were checked.
+    props: bool,
+    /// The query itself could not be used (`error` says why); nothing was searched.
+    query_error: bool,
+    /// Markdown notes whose Properties could not be read (left out, never searched as text).
+    meta_invalid: usize,
+    meta_first: Option<String>,
+    /// A property search stopped early: "bytes" (read too much in all) or "time".
+    prop_stop: Option<String>,
+    limit_prop_bytes: u64,
+    limit_prop_ms: u64,
 }
 
 fn is_text_file(name: &str) -> bool {
@@ -1667,43 +1700,54 @@ enum FileResult {
     Error(String),
 }
 
-/// Looks for `q` (lower case) in one text file, reading at most `budget` bytes.
-fn search_file(path: &Path, expected: &str, q: &[char], budget: u64, token: &AtomicBool) -> FileResult {
+/// Reads and decodes one text file (BOM removed), at most `budget` bytes, after checking that it
+/// is still the file the listing saw (reached without links). Err: why it was left out.
+fn read_text(path: &Path, expected: &str, budget: u64, token: &AtomicBool) -> Result<String, FileResult> {
     if let Some(ms) = fault("search-delay").and_then(|v| v.parse::<u64>().ok()) {
         std::thread::sleep(Duration::from_millis(ms)); // simulated slow disk: one uninterruptible read
     }
     let mut f = match open_raw(path, win::GENERIC_READ, win::SHARE_READ | win::SHARE_WRITE | win::SHARE_DELETE, 0) {
         Ok(f) => f,
-        Err(e) => return FileResult::Error(friendly_error(&e)),
+        Err(e) => return Err(FileResult::Error(friendly_error(&e))),
     };
     match final_key(&f) {
         Ok(k) if k == expected => {}
-        Ok(_) => return FileResult::Link,
-        Err(e) => return FileResult::Error(friendly_error(&e)),
+        Ok(_) => return Err(FileResult::Link),
+        Err(e) => return Err(FileResult::Error(friendly_error(&e))),
     }
     let mut bytes = Vec::new();
     let mut chunk = vec![0u8; 64 * 1024];
     loop {
         if token.load(Ordering::Relaxed) {
-            return FileResult::Cancelled;
+            return Err(FileResult::Cancelled);
         }
         match f.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
                 if bytes.len() as u64 + n as u64 > budget {
-                    return FileResult::TooBig;
+                    return Err(FileResult::TooBig);
                 }
                 bytes.extend_from_slice(&chunk[..n]);
             }
-            Err(e) => return FileResult::Error(friendly_error(&e)),
+            Err(e) => return Err(FileResult::Error(friendly_error(&e))),
         }
     }
     drop(f);
     if token.load(Ordering::Relaxed) {
-        return FileResult::Cancelled;
+        return Err(FileResult::Cancelled);
     }
-    let Ok((text, _)) = crate::fileio::decode(&bytes) else { return FileResult::NotText }; // binary or broken
-    drop(bytes);
+    match crate::fileio::decode(&bytes) {
+        Ok((text, _)) => Ok(text),
+        Err(_) => Err(FileResult::NotText), // binary or broken
+    }
+}
+
+/// Looks for `q` (lower case) in one text file, reading at most `budget` bytes.
+fn search_file(path: &Path, expected: &str, q: &[char], budget: u64, token: &AtomicBool) -> FileResult {
+    let text = match read_text(path, expected, budget, token) {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
     match search_text(&text, q, token) {
         Err(Cancelled) => FileResult::Cancelled,
         Ok((_, 0)) => FileResult::NoMatch,
@@ -1714,11 +1758,29 @@ fn search_file(path: &Path, expected: &str, q: &[char], budget: u64, token: &Ato
 /// Walks `scope` (links not followed, hidden items skipped, folders in Explorer order) and reports
 /// matches through `emit` in batches. Stops as soon as `token` is set.
 pub fn search(v: &Vault, scope: &Path, query: &str, contents: bool, token: &AtomicBool, lim: Limits, mut emit: impl FnMut(Vec<SearchHit>)) -> SearchDone {
-    let mut done = SearchDone { limit_list: lim.list, limit_file_bytes: lim.file_bytes, ..Default::default() };
-    let q = lower_chars(query.trim());
-    if q.is_empty() {
+    let mut done = SearchDone {
+        limit_list: lim.list,
+        limit_file_bytes: lim.file_bytes,
+        limit_prop_bytes: lim.prop_bytes,
+        limit_prop_ms: lim.prop_ms,
+        ..Default::default()
+    };
+    // The query is understood before anything is read: a bad one searches nothing.
+    let (q, filters) = match props::parse_query(query) {
+        Ok(props::Query::Plain(s)) => (lower_chars(&s), None),
+        Ok(props::Query::Props { filters, phrase }) => (phrase.as_deref().map(lower_chars).unwrap_or_default(), Some(filters)),
+        Err(e) => {
+            done.query_error = true;
+            done.error = Some(e);
+            return done;
+        }
+    };
+    done.props = filters.is_some();
+    if q.is_empty() && filters.is_none() {
         return done;
     }
+    let started = Instant::now();
+    let mut prop_read: u64 = 0;
     let Some(scope_key) = v.expected(scope) else {
         done.error = Some(OUTSIDE_MSG.into());
         return done;
@@ -1780,7 +1842,68 @@ pub fn search(v: &Vault, scope: &Path, query: &str, contents: bool, token: &Atom
             } else if e.dir {
                 subdirs.push((PathBuf::from(&e.path), ekey.clone()));
             }
-            if !contents {
+            if let Some(filters) = &filters {
+                // Property query: only saved Markdown notes, matched on their Properties.
+                if e.dir || e.link || !props::is_markdown(&e.name) {
+                    // not a note
+                } else if !contents && !q.is_empty() && !lower_chars(&e.name).windows(q.len()).any(|w| w == q.as_slice()) {
+                    // Names: the phrase must be in the name (checked before reading)
+                } else if e.size > lim.file_bytes {
+                    done.too_big += 1;
+                } else if prop_read.saturating_add(e.size) > lim.prop_bytes || started.elapsed() > Duration::from_millis(lim.prop_ms) {
+                    done.prop_stop = Some(if started.elapsed() > Duration::from_millis(lim.prop_ms) { "time" } else { "bytes" }.into());
+                    done.truncated = true;
+                    break 'walk;
+                } else {
+                    prop_read += e.size;
+                    done.searched += 1;
+                    match read_text(Path::new(&e.path), &ekey, lim.file_bytes, token) {
+                        Ok(text) => {
+                            let text = props::normalize_eol(&text);
+                            match props::note_meta(&text) {
+                                props::NoteMeta::None => {}
+                                props::NoteMeta::Invalid(why) => {
+                                    done.meta_invalid += 1;
+                                    done.meta_first.get_or_insert(format!("{}: {}", e.path, why));
+                                }
+                                props::NoteMeta::Props { props: p, body, body_line } => {
+                                    if props::matches(&p, filters) {
+                                        if contents && !q.is_empty() {
+                                            // The phrase in the body only (never the Properties), lines as in the file.
+                                            match search_text(body, &q, token) {
+                                                Err(Cancelled) => break 'walk,
+                                                Ok((_, 0)) => {}
+                                                Ok((mut lines, count)) => {
+                                                    for l in &mut lines {
+                                                        l.line += body_line;
+                                                    }
+                                                    batch.push(SearchHit { path: e.path, name: e.name, dir: false, link: false, lines, count });
+                                                    found += 1;
+                                                }
+                                            }
+                                        } else {
+                                            batch.push(SearchHit { path: e.path, name: e.name, dir: false, link: false, lines: vec![], count: 0 });
+                                            found += 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Err(FileResult::Cancelled) => break 'walk,
+                        Err(FileResult::NotText) => done.not_text += 1,
+                        Err(FileResult::TooBig) => {
+                            done.searched -= 1;
+                            done.too_big += 1;
+                        }
+                        Err(FileResult::Link) => done.links += 1,
+                        Err(FileResult::Error(err)) => {
+                            done.errors += 1;
+                            done.first_error.get_or_insert(format!("{}: {}", e.path, err));
+                        }
+                        Err(_) => {}
+                    }
+                }
+            } else if !contents {
                 if lower_chars(&e.name).windows(q.len()).any(|w| w == q.as_slice()) {
                     batch.push(SearchHit { path: e.path, name: e.name, dir: e.dir, link: e.link, lines: vec![], count: 0 });
                     found += 1;
@@ -1882,6 +2005,10 @@ fn with_worker<T>(token: &AtomicBool, f: impl FnOnce() -> T) -> Option<T> {
 /// ({gen, hits}); the returned summary says when it is complete and whether it is complete.
 #[tauri::command]
 pub async fn cmd_vault_search(app: tauri::AppHandle, root: String, scope: String, query: String, mode: String, gen: u64) -> Result<SearchDone, String> {
+    // A query that can't be used is reported before the Vault is even opened (nothing is read).
+    if let Err(e) = props::parse_query(&query) {
+        return Ok(SearchDone { gen, query_error: true, error: Some(e), ..Default::default() });
+    }
     let token = begin_search(gen);
     let t2 = token.clone();
     let r = blocking(move || {
@@ -1902,6 +2029,29 @@ pub async fn cmd_vault_search(app: tauri::AppHandle, root: String, scope: String
     })
 }
 
+#[derive(serde::Serialize)]
+pub struct ParsedQuery {
+    /// "empty", "plain", "props" or "error".
+    kind: &'static str,
+    message: Option<String>,
+    filters: Vec<(String, String)>,
+    phrase: Option<String>,
+}
+
+/// How the search box's text is understood (the page asks before it searches, so it can say
+/// whether this is a property query; the search itself parses it again).
+#[tauri::command]
+pub fn cmd_vault_parse_query(query: String) -> ParsedQuery {
+    match props::parse_query(&query) {
+        Ok(props::Query::Plain(s)) if s.trim().is_empty() => ParsedQuery { kind: "empty", message: None, filters: vec![], phrase: None },
+        Ok(props::Query::Plain(s)) => ParsedQuery { kind: "plain", message: None, filters: vec![], phrase: Some(s) },
+        Ok(props::Query::Props { filters, phrase }) => {
+            ParsedQuery { kind: "props", message: None, filters: filters.into_iter().map(|f| (f.key, f.value)).collect(), phrase }
+        }
+        Err(e) => ParsedQuery { kind: "error", message: Some(e), filters: vec![], phrase: None },
+    }
+}
+
 /// Stops one search (the one with this number); newer searches are not touched.
 #[tauri::command]
 pub fn cmd_vault_search_cancel(gen: u64) {
@@ -1920,6 +2070,7 @@ pub fn cmd_vault_search_stats(reset: bool) -> (usize, usize) {
     (running, peak)
 }
 
+pub mod props;
 pub mod wikilink;
 
 #[cfg(test)]

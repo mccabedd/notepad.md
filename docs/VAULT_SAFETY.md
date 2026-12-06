@@ -92,6 +92,8 @@ The Vault never follows a link. The rule is enforced in the Rust back end, not j
 | Matching lines shown per file | 5 (the total is still counted) |
 | Largest file searched inside | 20 MB (bigger files still open normally) |
 | Searches reading the disk at once | 2 (a new search stops the older ones first) |
+| Text read by one property search | 512 MB in all |
+| Time one property search runs | 60 seconds |
 
 A very long line is searched in 64 KB pieces with an overlap, so one huge line never needs much memory,
 and the columns reported are still exact.
@@ -109,6 +111,35 @@ says **Incomplete** and why, for example:
 
 "No matches" is only shown when the search was complete; otherwise it says "No matches in what was
 searched".
+
+### Property searches
+A search with `key:value` filters (`tags:handbrake status:"in progress"`) looks at the properties
+block at the top of saved `.md` / `.markdown` notes. What a search means is decided in one place, the
+program itself (the page asks it and never parses a query on its own); the same rules for finding the
+block are shared with the preview and checked by `tests/fixtures/frontmatter-contract.json`.
+
+- **Only on Enter.** Typing a property search never starts it: the panel says what will be searched
+  and waits for `Enter` or **Search**, in Names and Contents alike.
+- **Syntax.** A filter is a key (a word starting with a letter, or quoted text) and a colon straight
+  after it at the start of a word. The value is the rest of the word or quoted text; an empty value is
+  `key:""`. All filters must match (AND), up to 16 of them, and the whole search may be at most 1,024
+  characters. At most one phrase goes with them.
+- **Plain text stays plain.** A search with no filters is the same literal search as before. A fully
+  quoted search, or `\:`, searches for a colon as text; drive paths, URLs and `12:30` are never filters.
+- **Refused, not guessed.** `tags:` with no value, `TODO: fix` (a space after the colon), `""`, too
+  many filters or a search that is too long is not run; the panel says why and how to write it.
+- **Matching.** A value matches the whole value or one whole item of a list, ignoring case (Unicode
+  lower case, no locale). Values are compared as written: dates and numbers are not converted. A missing
+  key, a key with no value (or `null` / `~`) and an empty list never match.
+- **What is read.** Saved Markdown notes only: other files, folders, links and unsaved tabs are not
+  looked at. A `---` block that is never closed is not a properties block.
+- **Unreadable properties.** Nested maps, anchors, aliases, duplicate keys and similar make a note's
+  properties invalid. Such notes are counted, the first one is named, and the search is reported
+  **Incomplete**; their properties are never searched as raw text.
+- **Contents.** The phrase is searched only in the text below the properties, and the line numbers
+  are the file's own.
+- **Bounded.** Besides the usual limits, one property search reads at most 512 MB of text and runs at
+  most 60 seconds; reaching either stops it and the status line says **Incomplete** and which.
 
 ### Results in tabs with unsaved edits
 Contents search reads the files on disk. If you open a result in a tab with unsaved edits that moved

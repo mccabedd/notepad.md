@@ -33,6 +33,9 @@ const vault = {
   bmCollapsed: false,
   scope: null, // { path, name } for "Search in folder"
   search: { gen: 0, active: false, running: false, query: '', mode: 'names', hits: [], done: null, error: '' },
+  qkind: null, // { q, r }: what the search box holds (cmd_vault_parse_query), for the last text checked
+  qseq: 0, // bumped by each query change and each search, so a late answer never undoes a newer step
+  pendingNote: null, // { text, isError, title }: "press Enter" / why the query can't run
   drag: null,
   extTarget: null,
 };
@@ -1604,7 +1607,98 @@ function vaultUpdateModeButtons() {
   }
   const contents = settings.vaultSearchMode === 'contents';
   document.getElementById('vault-query').placeholder = contents ? 'Search inside notes (Enter)...' : 'Search notes...';
-  document.getElementById('vault-search-go').classList.toggle('hidden', !contents);
+  vaultUpdateGoButton();
+}
+
+/** The Search button: shown in Contents, and in Names while the box holds a property query. */
+function vaultUpdateGoButton() {
+  const k = vault.qkind && vault.qkind.q === document.getElementById('vault-query').value.trim() ? vault.qkind.r.kind : 'plain';
+  const propsQuery = k === 'props' || k === 'error';
+  const go = document.getElementById('vault-search-go');
+  go.classList.toggle('hidden', settings.vaultSearchMode !== 'contents' && !propsQuery);
+  go.title = propsQuery ? 'Search saved Markdown properties (Enter)' : 'Search inside the files (Enter)';
+}
+
+const VAULT_PROPS_HELP =
+  'Property search: key:value finds Markdown notes (.md, .markdown) whose saved Properties have that value, ignoring case. ' +
+  'A list matches when one item is the value. Several filters must all match. Quote values with spaces: status:"in progress". ' +
+  'Words beside the filters are a phrase: in Names it must be in the file name, in Contents in the note text below the Properties. ' +
+  'To search for text with a colon, put it in quotes or write \\: (for example "tags: x"). Property searches run only on Enter.';
+
+/**
+ * What the search box holds: { kind: 'empty' | 'plain' | 'props' | 'error', message?, filters?, phrase? }.
+ * The Rust side decides (the same parser the search uses; it reads nothing). A query with no colon or
+ * quote can only be plain text, so it is answered here without asking.
+ */
+function vaultClassifyNow(q) {
+  if (!q) return { kind: 'empty' };
+  if (!/[:"]/.test(q) && q.length <= 1000) return { kind: 'plain' };
+  if (vault.qkind && vault.qkind.q === q) return vault.qkind.r;
+  return null;
+}
+
+async function vaultClassify(q) {
+  const now = vaultClassifyNow(q);
+  if (now) return now;
+  let r;
+  try {
+    r = await invoke('cmd_vault_parse_query', { query: q });
+  } catch (e) {
+    r = { kind: 'error', message: String(e) };
+  }
+  vault.qkind = { q, r };
+  return r;
+}
+
+/** A note about the text in the box (press Enter / why it can't run). Late redraws of the previous
+ *  results keep it until a search runs or the box is cleared. */
+function vaultPendingNote(text, isError, title) {
+  vault.pendingNote = { text, isError: !!isError, title: title || '' };
+  vaultStatus(text, isError);
+  document.getElementById('vault-status').title = title || '';
+}
+
+function vaultDescribeFilters(r) {
+  return (r.filters || []).map(([k, v]) => k + ' = ' + (v === '' ? '(empty)' : v)).join(', ');
+}
+
+/**
+ * Called when the query, the folder or the mode changes (not Enter): plain text searches as before
+ * (Names as you type, Contents on Enter); a property query or a bad one never runs by itself.
+ */
+async function vaultQueryChanged(immediate) {
+  const box = document.getElementById('vault-query');
+  const q = box.value.trim();
+  const seq = ++vault.qseq;
+  // Plain text is answered at once (the old order of events); only a colon or quote asks Rust.
+  let r = vaultClassifyNow(q);
+  if (!r) {
+    r = await vaultClassify(q);
+    // Typed on, changed again or a search started meanwhile: that newer step wins.
+    if (seq !== vault.qseq || box.value.trim() !== q) return;
+  }
+  vault.qkind = { q, r };
+  vaultUpdateGoButton();
+  clearTimeout(vault.searchTimer);
+  vault.searchTimer = null;
+  if (r.kind === 'props' || r.kind === 'error') {
+    vaultStopSearch();
+    if (vault.search.active && vault.search.done) vault.search.stale = true;
+    if (r.kind === 'error') vaultPendingNote(r.message || 'This search can’t be run.', true, VAULT_PROPS_HELP);
+    else {
+      const ph = r.phrase ? (settings.vaultSearchMode === 'contents' ? ', with “' + r.phrase + '” in the note text' : ', with “' + r.phrase + '” in the file name') : '';
+      vaultPendingNote('Press Enter to search saved Markdown properties (' + (settings.vaultSearchMode === 'contents' ? 'Contents' : 'Names') + '): ' + vaultDescribeFilters(r) + ph, false, VAULT_PROPS_HELP);
+    }
+    return;
+  }
+  vault.pendingNote = null;
+  document.getElementById('vault-status').title = '';
+  if (settings.vaultSearchMode === 'contents') vaultContentsPending();
+  else if (r.kind === 'empty' || immediate) vaultRunSearch();
+  else
+    vault.searchTimer = setTimeout(() => {
+      if (box.value.trim() === q) vaultRunSearch();
+    }, VAULT_SEARCH_DELAY);
 }
 
 function vaultUpdateScope() {
@@ -1620,8 +1714,7 @@ function vaultSetScope(scope) {
   vault.scope = scope;
   vaultUpdateScope();
   if (!document.getElementById('vault-query').value.trim()) return;
-  if (settings.vaultSearchMode === 'contents') vaultContentsPending();
-  else vaultRunSearch();
+  vaultQueryChanged(true);
 }
 
 function vaultSearchIn(n) {
@@ -1637,6 +1730,7 @@ function vaultClearSearch() {
   document.getElementById('vault-query-clear').classList.add('hidden');
   clearTimeout(vault.searchTimer);
   vaultStopSearch();
+  vault.pendingNote = null;
   vault.search.active = false;
   vault.search.hits = [];
   document.getElementById('vault-results').classList.add('hidden');
@@ -1658,12 +1752,13 @@ function vaultContentsPending() {
   const q = document.getElementById('vault-query').value.trim();
   vaultStopSearch();
   if (!q) {
+    vault.pendingNote = null;
     if (vault.search.active) vaultClearSearch();
     else vaultStatus('');
     return;
   }
   if (vault.search.active && vault.search.done) vault.search.stale = true;
-  vaultStatus('Press Enter to search inside the files for “' + q + '”');
+  vaultPendingNote('Press Enter to search inside the files for “' + q + '”');
 }
 
 async function vaultRunSearch() {
@@ -1676,6 +1771,8 @@ async function vaultRunSearch() {
     return;
   }
   const gen = vault.search.gen;
+  vault.pendingNote = null;
+  vault.qseq++; // a query check still waiting for its answer must not stop this search
   const mode = settings.vaultSearchMode === 'contents' ? 'contents' : 'names';
   Object.assign(vault.search, { active: true, running: true, query, mode, hits: [], done: null, error: '', sel: null, stale: false });
   document.getElementById('vault-body').classList.add('hidden');
@@ -1687,6 +1784,7 @@ async function vaultRunSearch() {
     const done = await vinvoke('cmd_vault_search', { scope, query, mode, gen });
     if (gen !== vault.search.gen) return;
     vault.search.done = done;
+    if (done && done.query_error) vault.search.error = done.error || 'This search can’t be run.';
   } catch (e) {
     if (gen !== vault.search.gen) return;
     vault.search.error = String(e);
@@ -1719,6 +1817,9 @@ function vaultSearchGaps(d, mode) {
   if (d.links) out.push(many(d.links, 'link was', 'links were') + ' not followed');
   if (d.bad_names) out.push(many(d.bad_names, 'name', 'names') + ' could not be read and ' + (d.bad_names === 1 ? 'was' : 'were') + ' left out');
   if (d.errors) out.push(many(d.errors, 'item', 'items') + ' could not be read' + (d.first_error ? ' (' + d.first_error + ')' : ''));
+  if (d.meta_invalid) out.push(many(d.meta_invalid, 'note has', 'notes have') + ' Properties that could not be read and ' + (d.meta_invalid === 1 ? 'was' : 'were') + ' left out' + (d.meta_first ? ' (' + d.meta_first + ')' : ''));
+  if (d.prop_stop === 'time') out.push('stopped after ' + Math.round((d.limit_prop_ms || 60000) / 1000) + ' seconds (the longest one property search runs)');
+  else if (d.prop_stop === 'bytes') out.push('stopped after reading ' + Math.round((d.limit_prop_bytes || 536870912) / 1048576) + ' MB of notes (the most one property search reads)');
   return out;
 }
 
@@ -1848,13 +1949,43 @@ function vaultRenderResults() {
   if (s.sel != null) vaultSelectResult(s.sel, false);
   // The line under the search box: progress, then what was found and what was left out.
   const st = document.getElementById('vault-status');
+  const pn = vault.pendingNote;
+  if (pn) {
+    vaultStatus(pn.text, pn.isError);
+    st.title = pn.title;
+    return;
+  }
   st.title = '';
-  if (s.error) return vaultStatus(s.error.replace(/^LINKROOT:/, ''), true);
+  if (s.error) {
+    vaultStatus(s.error.replace(/^LINKROOT:/, ''), true);
+    if (s.done && s.done.query_error) st.title = VAULT_PROPS_HELP;
+    return;
+  }
   if (s.running) return vaultStatus('Searching... ' + (s.hits.length ? s.hits.length + (s.mode === 'contents' ? ' files' : ' found') : ''));
   const d = s.done || {};
   const n = s.hits.length;
   const gaps = vaultSearchGaps(d, s.mode);
-  const incomplete = !!(d.truncated || d.result_limited || d.visit_limited || d.dir_limited || d.too_big || d.not_text || d.links || d.bad_names || d.errors || d.cancelled);
+  const incomplete = !!(d.truncated || d.result_limited || d.visit_limited || d.dir_limited || d.too_big || d.not_text || d.links || d.bad_names || d.errors || d.cancelled || d.meta_invalid || d.prop_stop);
+  if (d.props) {
+    // A property query: say what was searched (saved Markdown Properties, in which mode) and never
+    // "every file" unless nothing was left out.
+    const r = vault.qkind && vault.qkind.q === s.query && vault.qkind.r.kind === 'props' ? vault.qkind.r : null;
+    const where = vault.scope ? 'the folder' : 'the Vault';
+    let what = 'saved Markdown properties' + (r ? ' (' + vaultDescribeFilters(r) + ')' : '');
+    if (r && r.phrase) what += s.mode === 'contents' ? ' with “' + r.phrase + '” in the note text' : ' with “' + r.phrase + '” in the file name';
+    let t;
+    if (d.cancelled) t = 'Search stopped.';
+    else if (n) t = n + (n === 1 ? ' note' : ' notes');
+    else t = incomplete ? 'No matching notes in what was searched.' : 'No matching notes.';
+    t += ' · ' + (s.mode === 'contents' ? 'Contents' : 'Names') + ': ' + what;
+    if (d.searched != null) t += ' · ' + d.searched.toLocaleString() + (d.searched === 1 ? ' note' : ' notes') + ' read';
+    if (gaps.length) t += ' · Incomplete: ' + gaps.join('; ') + '.';
+    else if (!d.cancelled) t += ' · Every Markdown note in ' + where + (s.mode === 'contents' || !(r && r.phrase) ? '' : ' with the phrase in its name') + ' was checked.';
+    vaultStatus(t, false);
+    st.classList.toggle('incomplete', gaps.length > 0);
+    st.title = VAULT_PROPS_HELP + ' Up to ' + Math.round((d.limit_prop_bytes || 536870912) / 1048576) + ' MB of notes and ' + Math.round((d.limit_prop_ms || 60000) / 1000) + ' seconds per search; links are not followed.';
+    return;
+  }
   let text;
   if (d.cancelled) text = 'Search stopped.';
   else if (n) text = s.mode === 'contents' ? n + (n === 1 ? ' file' : ' files') + ' with matches' : n + (n === 1 ? ' match' : ' matches');
@@ -1929,9 +2060,8 @@ function wireVaultSearch() {
     clear.classList.toggle('hidden', !q.value);
     clearTimeout(vault.searchTimer);
     vault.searchTimer = null;
-    // Names: as you type (debounced). Contents: only on Enter or the Search button.
-    if (settings.vaultSearchMode === 'contents') vaultContentsPending();
-    else vault.searchTimer = setTimeout(vaultRunSearch, VAULT_SEARCH_DELAY);
+    // Names: as you type (debounced). Contents and property queries: only on Enter or the Search button.
+    vaultQueryChanged(false);
   });
   q.addEventListener('keydown', (e) => {
     const results = document.getElementById('vault-results');
@@ -1976,8 +2106,7 @@ function wireVaultSearch() {
       scheduleSessionSave();
       vaultUpdateModeButtons();
       if (!q.value.trim()) return;
-      if (b.dataset.mode === 'contents') vaultContentsPending();
-      else vaultRunSearch();
+      vaultQueryChanged(true);
     });
   }
   document.getElementById('vault-scope-clear').addEventListener('click', () => vaultSetScope(null));
