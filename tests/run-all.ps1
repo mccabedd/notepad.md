@@ -32,6 +32,9 @@ foreach ($t in $suites) {
         elseif ($sum -match 'TIMED OUT') { 'NOT PASSED (timed out)' }
         elseif (-not $sum) { 'NOT PASSED (no summary line: crashed or empty output)' }
         elseif ($sum -match 'FAIL: [1-9]' -or $out -match '\sFAIL\s') { 'FAILED' }
+        # A PowerShell error inside a suite (for example a check whose arguments failed to bind) can skip
+        # that check without any FAIL line, so the suite would look fully passed. Never count that as a pass.
+        elseif ($out -match 'FullyQualifiedErrorId') { "NOT PASSED ($(([regex]::Matches($out, 'FullyQualifiedErrorId')).Count) PowerShell error(s) in the log: a check may not have run)" }
         else { 'passed' }
     if ($verdict -ne 'passed') { $script:notPassed += , $t }
     $lines = @("== $t  $($sum -replace '\s+$','')  [$verdict]") + @($out -split "`n" | Where-Object { $_ -match '\sFAIL\s' } | ForEach-Object { "   " + $_.Trim().Substring(0, [Math]::Min(220, $_.Trim().Length)) })

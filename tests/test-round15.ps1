@@ -21,7 +21,7 @@ $w = $work.Replace('\', '/')
 
 Start-App $Exe $null
 $r = J "const d = await openPath('$w/LOG.TXT'); setLayoutMode('split-ep'); return JSON.stringify([d.lang, editor.value.length])"
-T 'A 3.2 MB LOG.TXT opens as a Log File' $r ($r -like '["log",3*')
+T 'A 3.2 MB LOG.TXT opens as a Log File' $r ($r -like '`["log",3*')
 if (IsCM) {
 # CodeMirror draws only the lines in view, so "coloured" means the lines on screen are coloured.
 $q = "const q = (c) => edLayer().querySelectorAll('.hljs-' + c).length;"

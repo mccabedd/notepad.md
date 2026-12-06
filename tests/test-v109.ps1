@@ -27,7 +27,7 @@ $o = $r | ConvertFrom-Json
 T '[+] button sits right after the last tab' $r ($o.visible -and $o.gap -ge 0 -and $o.gap -le 8)
 Click $o.x $o.y
 $r = J "return JSON.stringify([docs.length, !getActive().path, document.querySelector('.tab.active .tab-title').textContent])"
-T 'Clicking [+] opens a new, active, untitled tab' $r ($r -like "[$($o.n + 1),true,*Untitled*")
+T 'Clicking [+] opens a new, active, untitled tab' $r ($r -like "``[$($o.n + 1),true,*Untitled*")
 # Fill the bar until the tabs overflow
 J "for (let i=0;i<25;i++) addDocAndActivate(newUntitledDoc()); await new Promise(r=>setTimeout(r,500)); setActiveTab(docs[0].id); await new Promise(r=>setTimeout(r,500)); return 1" | Out-Null
 $r = J "const b = document.getElementById('tab-new').getBoundingClientRect(); return JSON.stringify({x: b.left + b.width/2, y: b.top + b.height/2, inWindow: b.right <= window.innerWidth && b.left >= 0, arrows: !tabScrollEl.classList.contains('hidden'), overflow: tabbarEl.scrollWidth > tabbarEl.clientWidth, n: docs.length})"
