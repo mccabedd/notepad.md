@@ -60,7 +60,7 @@ return JSON.stringify({ render: Math.round(med(rt)), sync: st.length ? +med(st).
 $lines += ''
 foreach ($g in ($rows | Group-Object Exe, Fixture)) {
     $rs = @($g.Group.Render | Sort-Object); $ss = @($g.Group | Where-Object { $null -ne $_.Sync } | ForEach-Object { $_.Sync } | Sort-Object)
-    $lines += '{0,-34} N={1} render med {2,5} ms   sync med {3,7}   read-only {4}   edit correct {5}' -f $g.Name, $g.Count, $rs[[int]($rs.Count / 2)], $(if ($ss.Count) { "$($ss[[int]($ss.Count / 2)]) ms" } else { 'n/a' }), ($g.Group[0].ReadOnly), (-not ($g.Group.Ok -contains $false))
+    $lines += '{0,-34} N={1} render med {2,5} ms   sync med {3,7}   read-only {4}   edit correct {5}' -f $g.Name, $g.Count, $rs[[math]::Floor($rs.Count / 2)], $(if ($ss.Count) { "$($ss[[math]::Floor($ss.Count / 2)]) ms" } else { 'n/a' }), ($g.Group[0].ReadOnly), (-not ($g.Group.Ok -contains $false))
 }
 $lines | ForEach-Object { $_ }
 if ($Out) { $lines | Set-Content -Encoding UTF8 $Out }
