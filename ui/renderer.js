@@ -1325,7 +1325,8 @@ const HC_NAMES = {
   '200E': 'left-to-right mark',
   '200F': 'right-to-left mark',
   '2060': 'word joiner',
-  FEFF: 'zero-width no-break space (BOM)',
+  // In the text, not the file's byte order mark (that is reported on its own, "BOM at the start").
+  FEFF: 'zero-width no-break space in the text (not a byte order mark)',
   '00A0': 'no-break space',
   '00AD': 'soft hyphen',
   '202F': 'narrow no-break space',
