@@ -457,4 +457,7 @@ const PREVIEW_GUARD_TEXT = {
   metadata: 'This document starts with a metadata (Properties) block, so the preview is read-only: editing it here could change the metadata. Edit the text in the editor.',
   control: 'This document contains control characters (such as NUL) that the preview cannot show, so the preview is read-only: editing it here could lose them. Edit the text in the editor.',
   wikilink: 'This document contains [[wiki links]], so the preview is read-only: editing it here could change their syntax. Edit the text in the editor.',
+  // No block map (preview-blocks.js): the preview cannot tell which source an edit belongs to.
+  large: 'This document is over 1 MB, too big for the preview to keep track of where each part comes from in the source, so the preview is read-only: editing it here could change formatting you did not touch. Edit the text in the editor.',
+  unmapped: 'The preview could not match the parts of this document to its source exactly, so the preview is read-only: editing it here could change formatting you did not touch. Edit the text in the editor.',
 };

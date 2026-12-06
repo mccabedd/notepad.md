@@ -313,7 +313,7 @@ function setupMarkdownEngine() {
   turndownService.addRule('keptRawHtml', {
     // (also an empty element the sanitiser had to clean, e.g. an <img> that lost an onerror)
     filter: (node) => node.hasAttribute && node.hasAttribute('data-np-raw') && (node.nodeName === 'WBR' || !node.firstChild),
-    // (SVG and MathML blocks, see previewHtmlForMarkdown(), get blank lines round them)
+    // (SVG and MathML blocks, see pbMarkdownOf() in preview-blocks.js, get blank lines round them)
     replacement: (content, node) => {
       const raw = npRawDecode(node.getAttribute('data-np-raw'));
       return node.hasAttribute('data-np-block') ? '\n\n' + raw + '\n\n' : raw;
@@ -2344,16 +2344,15 @@ function renderPreview(doc) {
       ensureTrailingParagraph();
       if (props) preview.prepend(props);
       pbStart(doc, att, !!guard);
-    } else if (guard) {
-      // Metadata, control characters or wiki links: editing the rendered view could not keep the
-      // source exact, so the preview is read-only, with a way to the source.
-      preview.setAttribute('contenteditable', 'false');
-      preview.dataset.guard = guard;
-      preview.prepend(previewGuardNote(guard));
-      if (props) preview.prepend(props);
     } else {
-      enableCheckboxes();
-      ensureTrailingParagraph();
+      // No block map (over PB_MAX_CHARS, or the body could not be mapped to its source exactly):
+      // an edit could not be written back exactly, and converting the whole preview back to
+      // Markdown would rewrite formatting nobody touched. So the preview is read-only, in every
+      // note, with a way to the source.
+      const why = doc.content.length > PB_MAX_CHARS ? 'large' : 'unmapped';
+      preview.setAttribute('contenteditable', 'false');
+      preview.dataset.guard = why;
+      preview.prepend(previewGuardNote(why));
       if (props) preview.prepend(props);
     }
   } else if (mode === 'bbcode') {
@@ -2489,24 +2488,6 @@ function syncFromEditor() {
   scheduleOutline();
 }
 
-/**
- * The preview's HTML for turning back into Markdown. SVG and MathML have no Markdown form and the
- * converter can't walk into MathML, so each one is handed over as a placeholder carrying its
- * original HTML, which goes back into the source unchanged.
- */
-function previewHtmlForMarkdown() {
-  if (!preview.querySelector('svg, math')) return preview.innerHTML;
-  const box = preview.cloneNode(true);
-  box.querySelectorAll('svg, math').forEach((el) => {
-    if (!box.contains(el)) return; // inside one already replaced
-    const w = document.createElement('wbr');
-    w.setAttribute('data-np-raw', el.outerHTML);
-    w.setAttribute('data-np-block', '');
-    el.replaceWith(w);
-  });
-  return box.innerHTML;
-}
-
 /** The text of a Plain Text preview (typed into as plain text), with Windows line breaks made \n. */
 function plainPreviewText() {
   return preview.innerText.replace(/\r\n?/g, '\n');
@@ -2537,8 +2518,11 @@ function syncFromPreview() {
     scheduleOutline();
     return;
   }
+  // Markdown without a block map is never written back (the preview is read-only then; this is the
+  // second check): no whole-document conversion of the preview back to Markdown.
+  if (render === 'markdown') return;
   try {
-    text = render === 'markdown' ? turndownService.turndown(previewHtmlForMarkdown()) : render === 'plain' ? plainPreviewText() : htmlToBBCode(preview);
+    text = render === 'plain' ? plainPreviewText() : htmlToBBCode(preview);
   } catch (e) {
     // Never lose the source to a conversion that failed: it stays as it was.
     console.error('preview to source', e);

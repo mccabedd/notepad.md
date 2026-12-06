@@ -17,16 +17,19 @@
  * Protected blocks (in notes v2.1.5 made read-only: HTML, tables, code, nested lists and quotes,
  * inline HTML; in every note: control characters) cannot be edited in the preview; double-click or
  * the context menu's "Edit in Source" goes to them in the editor. Wiki links are atoms that carry
- * their exact source text. Anything unexpected falls back to v2.1.5 behaviour (fail safe).
+ * their exact source text. Anything unexpected is refused (fail safe): an edit that cannot be
+ * matched to the source exactly is not written, and a note without a block map (over PB_MAX_CHARS,
+ * or not mappable) has a read-only preview with Edit Source. Nothing is ever written back by
+ * converting the whole preview to Markdown.
  * Design and reasoning: pack4-report/notes/DESIGN-preview-source-editing.md.
  * Loaded before renderer.js; only touches renderer globals inside functions. */
 
-const PB_MAX_CHARS = 1024 * 1024; // bigger notes: v2.1.5 behaviour (the pristine copy doubles the DOM)
+const PB_MAX_CHARS = 1024 * 1024; // bigger notes: read-only preview (the pristine copy doubles the DOM)
 const PB_DIFF_MAX_D = 2000; // character-diff budget (edits) between a block's source and its Markdown
 const PB_DIFF_MAX_LEN = 200000;
 const PB_CONTROL = /[\0-\x08\x0B\x0C\x0E-\x1F\x7F]/;
 
-let pb = null; // the block map of the preview now shown, or null (v2.1.5 behaviour)
+let pb = null; // the block map of the preview now shown, or null (a Markdown preview is then read-only)
 let pbStats = { renders: 0, splices: 0, refused: 0, noops: 0, lastMs: 0, lastReason: '' }; // for tests
 
 /* ---------- rendering ---------- */
@@ -234,7 +237,10 @@ function pbTouch(n) {
   if (t) pb.touched.add(t);
 }
 
-/** Markdown of a list of preview nodes (as previewHtmlForMarkdown does for the whole preview). */
+/**
+ * Markdown of a list of preview nodes. SVG and MathML have no Markdown form and the converter can't
+ * walk into MathML, so each is handed over as a placeholder carrying its original HTML.
+ */
 function pbMarkdownOf(nodes) {
   const box = document.createElement('div');
   for (const n of nodes) box.appendChild(n.cloneNode(true));
@@ -366,13 +372,9 @@ function pbCompute(doc) {
     mid = lead + tNew + trail;
   } else {
     const m = pbMapEdit(R, tOld, tNew);
-    if (!m) {
-      if (pb.strict) return { refused: 'the change could not be matched to the source exactly', at: start };
-      // Notes v2.1.5 could edit: this block (only) is written as Markdown, as v2.1.5 did for all.
-      a0 = 0;
-      b0 = R.length - (R.length - R.trimEnd().length);
-      mid = tNew;
-    } else ({ a0, b0, mid } = m);
+    // No exact match: refused in every note (never rewritten as converted Markdown).
+    if (!m) return { refused: 'the change could not be matched to the source exactly', at: start };
+    ({ a0, b0, mid } = m);
   }
   const text = doc.content.slice(0, start + a0) + mid + doc.content.slice(start + b0);
   // The front matter is never changed by an edit in the preview (it is not in any block; this is a
