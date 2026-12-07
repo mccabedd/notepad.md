@@ -1,6 +1,6 @@
 [package]
 name = "notepad-md"
-version = "2.1.7"
+version = "2.1.8"
 description = "A Notepad-like application for viewing and editing Markdown files"
 edition = "2021"
 
