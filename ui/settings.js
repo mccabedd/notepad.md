@@ -16,7 +16,7 @@ const DEFAULT_SETTINGS = {
   outline: false, // the headings panel at the left
   autoPair: true, // auto-close brackets and quotes in the editor
   windowsAccent: true, // follow the Windows accent colour (links, selected items, buttons)
-  newTabView: 'preview-only', // or 'same' = same view as the tab you are on
+  newTabView: 'preview-only', // or 'same' = same view as the tab you are on. New Markdown tabs always start in Edit (renderer.js newUntitledDoc)
   newTabFormat: 'markdown', // new tabs are Markdown or Plain Text ('plaintext')
   syncScroll: true, // split view: the editor and preview follow each other
   newTabFontSize: 14, // the size that counts as 100% when a tab is zoomed (no longer shown in Settings)
@@ -52,12 +52,15 @@ const DEFAULT_SETTINGS = {
   navOpen: false, // the left panel is shown
   navView: 'vault', // 'vault' or 'outline'
   navWidth: 240, // px, the width last set by dragging its edge (the window may show it narrower for now)
-  previewProps: true, // the Properties section at the top of the Markdown preview is expanded
+  previewProps: true, // up to v2.1.7: the last Properties toggle anywhere; kept for a downgrade, no longer read
+  propsExpandDefault: false, // Settings > Markdown: the Properties section starts expanded (v2.1.8)
+  inlineTitle: false, // Settings > Markdown: Show Inline Title, above Properties (v2.1.8)
   vaultRoot: '', // the Vault folder ('' = none chosen)
   vaultExpanded: [], // open folders in the tree (paths, at most VAULT_MAX_EXPANDED)
   vaultBookmarks: [], // [{ path, dir }]
   vaultSearchMode: 'names', // 'names' or 'contents'
   propertiesTemplate: ['type', 'status', 'tags'], // Toolbar > Insert Properties (props-insert.js)
+  propertiesTemplateValues: [], // optional starting values, [[name, value]] (v2.1.8, props-insert.js)
 };
 
 /** Settings > Reset leaves these alone: they are data and state, not preferences. */
@@ -99,12 +102,13 @@ function loadSettings(saved) {
   // v2.0.2 had only the Cloud provider: someone who saved a key then keeps using it (translate.js).
   translateProviderUnset = !(saved && typeof saved === 'object' && typeof saved.translateProvider === 'string');
   if (!['markdown', 'plaintext'].includes(settings.newTabFormat)) settings.newTabFormat = 'markdown';
-  if (!['general', 'filetypes', 'validation', 'properties'].includes(settings.settingsTab)) settings.settingsTab = 'general';
+  if (!['general', 'markdown', 'filetypes', 'validation', 'properties'].includes(settings.settingsTab)) settings.settingsTab = 'general';
   {
     // Validated as a whole: a corrupt stored template falls back to the defaults and says why.
     const t = loadedPropertyTemplate(saved && typeof saved === 'object' ? saved.propertiesTemplate : undefined);
     settings.propertiesTemplate = t.names;
     propertiesTemplateDiag = t.diag;
+    settings.propertiesTemplateValues = loadedPropertyValues(saved && typeof saved === 'object' ? saved.propertiesTemplateValues : undefined, t.names);
   }
   settings.validateDelay = Math.min(5000, Math.max(200, Math.round(settings.validateDelay)));
   settings.tabFontSize = clampTabFont(settings.tabFontSize);
@@ -113,6 +117,8 @@ function loadSettings(saved) {
   if (!['vault', 'outline'].includes(settings.navView)) settings.navView = 'vault';
   if (!['names', 'contents'].includes(settings.vaultSearchMode)) settings.vaultSearchMode = 'names';
   settings.previewProps = settings.previewProps !== false;
+  settings.propsExpandDefault = settings.propsExpandDefault === true;
+  settings.inlineTitle = settings.inlineTitle === true;
   settings.navWidth = Number.isFinite(settings.navWidth) ? Math.min(2000, Math.max(180, Math.round(settings.navWidth))) : 240;
   settings.vaultExpanded = Array.isArray(settings.vaultExpanded) ? settings.vaultExpanded.filter((p) => typeof p === 'string' && p).slice(0, 500) : [];
   settings.vaultBookmarks = Array.isArray(settings.vaultBookmarks)
@@ -168,8 +174,13 @@ function applyAccent() {
   document.documentElement.classList.toggle('win-accent', on);
 }
 
+let appliedInlineTitle = false; // what the preview shows now: applySettings adds/removes the inline title on change
 function applySettings() {
   if (typeof syncMenuChecks === "function") syncMenuChecks();
+  if (settings.inlineTitle !== appliedInlineTitle) {
+    appliedInlineTitle = settings.inlineTitle;
+    try { if (typeof syncInlineTitle === 'function') syncInlineTitle(); } catch (e) { /* page still starting */ }
+  }
   try { stashRenderGen++; } catch (e) { /* page still starting */ }
   if (!accentRequested) {
     accentRequested = true;
@@ -939,10 +950,10 @@ function wireFileTypes() {
   });
 }
 
-/* ---------- Settings pages (General / File Types / Syntax Validation) ---------- */
+/* ---------- Settings pages (General / Markdown / File Types / Syntax Validation / Properties) ---------- */
 
 function showSettingsTab(tab, focusTab) {
-  if (!['general', 'filetypes', 'validation', 'properties'].includes(tab)) tab = 'general';
+  if (!['general', 'markdown', 'filetypes', 'validation', 'properties'].includes(tab)) tab = 'general';
   for (const b of settingsEl.querySelectorAll('.settings-tabs [role="tab"]')) {
     const on = b.dataset.tab === tab;
     b.setAttribute('aria-selected', String(on));

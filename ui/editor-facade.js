@@ -69,6 +69,12 @@ const NP_EDITOR_MODE = (() => {
       if (api) api.setText(v);
       else pending = { ...pending, text: v, sel: [0, 0] };
     },
+    /** Like value = v, but as an undo step of its own (never joined with the edit before it). */
+    setValueIsolated(v) {
+      v = String(v == null ? '' : v);
+      if (api) api.setText(v, true);
+      else pending = { ...pending, text: v, sel: [0, 0] };
+    },
     get selectionStart() {
       return api ? api.selection()[0] : Math.min(pending.sel[0], pending.text.length);
     },

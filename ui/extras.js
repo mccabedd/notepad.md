@@ -688,7 +688,46 @@ function renderProperties(doc) {
     return;
   }
   box.classList.remove('hidden');
+  // v2.1.8: collapsed unless Settings > Markdown > Expand Properties by Default, as in the preview.
+  // Each tab keeps its own last choice here (doc.outlinePropsOpen), apart from the preview's.
+  const open = typeof doc.outlinePropsOpen === 'boolean' ? doc.outlinePropsOpen : settings.propsExpandDefault === true;
+  if (box.open !== open) box.open = open;
+  if (!box.dataset.wired) {
+    box.dataset.wired = '1';
+    // Only the user's own open/close is remembered (not the state set above for a tab switch).
+    document.getElementById('props-head').addEventListener('click', () => {
+      const d = getActive();
+      if (d) d.outlinePropsOpen = !box.open; // the click is about to flip it
+    });
+  }
   body.replaceChildren(...propertiesNodes(doc, fm));
+}
+
+/** A tag in Properties: a button that searches the Vault for notes with the same tag (v2.1.8). */
+function propsTagButton(tag) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'props-chip props-tag';
+  b.contentEditable = 'false';
+  b.title = 'Search the Vault for notes tagged ' + tag;
+  const t = document.createElement('bdi');
+  t.textContent = tag;
+  b.appendChild(t);
+  // Inside the editable preview: keep keys and clicks to the button.
+  b.addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      vaultSearchTag(tag);
+    }
+  });
+  b.addEventListener('mousedown', (e) => e.stopPropagation());
+  b.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    vaultSearchTag(tag);
+  });
+  return b;
 }
 
 /** The rows (or the reason they cannot be shown) of a metadata block, as DOM nodes: used by the
@@ -731,14 +770,20 @@ function propertiesNodes(doc, fm) {
         dt.appendChild(k);
         dt.title = 'Line ' + (r.line + 2);
         const dd = document.createElement('dd');
+        const tagRow = isTagsKey(r.key);
         if (r.items) {
           if (!r.items.length) dd.textContent = '(empty list)';
           r.items.forEach((it) => {
-            const chip = document.createElement('bdi');
-            chip.className = 'props-chip';
-            chip.textContent = it;
-            dd.appendChild(chip);
+            if (tagRow && propMeaningful(it) && it.length <= PROP_MAX_SCALAR) dd.appendChild(propsTagButton(it));
+            else {
+              const chip = document.createElement('bdi');
+              chip.className = 'props-chip';
+              chip.textContent = it;
+              dd.appendChild(chip);
+            }
           });
+        } else if (tagRow && propMeaningful(r.value) && r.value.length <= PROP_MAX_SCALAR) {
+          dd.appendChild(propsTagButton(r.value));
         } else {
           const v = document.createElement('bdi');
           v.textContent = r.value;

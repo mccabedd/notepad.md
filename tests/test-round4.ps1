@@ -85,10 +85,10 @@ $r = J "settingsEl.querySelector('[data-clear=previewBg]').click(); await new Pr
 T '"Use theme" clears a custom colour' $r ($r -like '|theme|rgb(*' -and $r -notlike '*238, 247, 255*')
 Send-Key @() 'Escape' 'Escape' 0x1B
 T 'Esc closes Settings' (J "return settingsEl.classList.contains('hidden')") ((J "return settingsEl.classList.contains('hidden')") -eq $true)
-$r = J "addDocAndActivate(newUntitledDoc()); return getActive().layoutMode + '|' + getComputedStyle(edTextEl()).fontSize + '|' + getComputedStyle(preview).fontSize + '|' + statusZoom.textContent"
-T 'New tab uses default view + editor/preview font sizes from Settings' $r ($r -eq 'split-ep|18px|18px|100%')
+$r = J "addDocAndActivate(newUntitledDoc()); const md = getActive().layoutMode; const f = getComputedStyle(edTextEl()).fontSize + '|' + getComputedStyle(preview).fontSize + '|' + statusZoom.textContent; settings.newTabFormat = 'plaintext'; addDocAndActivate(newUntitledDoc()); const txt = getActive().lang + ':' + getActive().layoutMode; settings.newTabFormat = 'markdown'; return md + '|' + txt + '|' + f"
+T 'New Markdown tab starts in Edit (v2.1.8); new Plain Text tab uses default view; font sizes from Settings' $r ($r -eq 'edit-only|plaintext:split-ep|18px|18px|100%')
 $r = J "await openPath('$(P 'notes.md')'); const a=getActive().layoutMode; await openPath('$(P 'data.json')'); return a + '|' + getActive().layoutMode + '|' + getComputedStyle(edTextEl()).fontSize"
-T 'Opened Markdown follows default view; code stays Edit Only' $r ($r -eq 'split-ep|edit-only|18px')
+T 'Opened untagged .md opens in Edit (v2.1.8, not the default view); code stays Edit Only' $r ($r -eq 'edit-only|edit-only|18px')
 
 # ---------- table editing ----------
 J "await openPath('$(P 'table.md')'); setLayoutMode('split-ep'); return 1" | Out-Null

@@ -461,3 +461,52 @@ const PREVIEW_GUARD_TEXT = {
   large: 'This document is over 1 MB, too big for the preview to keep track of where each part comes from in the source, so the preview is read-only: editing it here could change formatting you did not touch. Edit the text in the editor.',
   unmapped: 'The preview could not match the parts of this document to its source exactly, so the preview is read-only: editing it here could change formatting you did not touch. Edit the text in the editor.',
 };
+
+/* ---------- tags (v2.1.8: tagged notes open in Preview; tag chips search the Vault) ---------- */
+
+/** A value that says something: not empty, not null / ~ (the Vault search never matches those either). */
+function propMeaningful(v) {
+  if (typeof v !== 'string') return false;
+  const t = v.trim();
+  return t !== '' && !/^(null|~)$/i.test(t);
+}
+
+/** True for the tags row (keys compare in lower case, as in the Vault property search). */
+function isTagsKey(key) {
+  return typeof key === 'string' && key.toLowerCase() === 'tags';
+}
+
+/**
+ * The meaningful tags in a Markdown text's metadata block (scalar, [flow] or block list), read with
+ * the same bounded reader as Properties. Malformed, unsupported, too big or no block: [].
+ * Hashtags in the body never count.
+ */
+function tagValuesOf(text) {
+  const fm = frontmatterOf(text);
+  if (!fm || fm.state !== 'recognized') return [];
+  const res = propertiesOf(fm);
+  if (!res.ok) return [];
+  const row = res.rows.find((r) => isTagsKey(r.key));
+  if (!row) return [];
+  const vals = row.items ? row.items : [row.value];
+  return vals.filter(propMeaningful);
+}
+
+/** The Vault search for one tag: tags:value, quoted when the value needs it. '' when too long. */
+const TAG_QUERY_MAX = 1000; // the search box takes 1024 UTF-16 units (vault/props.rs MAX_QUERY_UNITS)
+function tagNeedsQuotes(v) {
+  for (const ch of v) {
+    const c = ch.codePointAt(0);
+    if (c <= 32 || (c >= 127 && c <= 160) || ch === '"' || ch === ':' || ch === '\\' || /\s/.test(ch)) return true;
+  }
+  return false;
+}
+function tagSearchQuery(tag) {
+  const v = String(tag).trim();
+  if (!v) return '';
+  // Unquoted only when nothing in it could be read as anything but the value: no space (Rust also
+  // splits words on U+0085), quote, backslash, colon or control character. Otherwise quoted, with
+  // backslash and quote escaped (the only escapes inside quotes besides the colon).
+  const q = tagNeedsQuotes(v) ? 'tags:"' + v.replace(/[\\"]/g, (m) => '\\' + m) + '"' : 'tags:' + v;
+  return q.length > TAG_QUERY_MAX ? '' : q;
+}

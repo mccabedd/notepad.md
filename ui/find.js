@@ -2385,11 +2385,13 @@ function flashFindStatus(text, ms = 3000) {
 }
 
 function openFindBar(advanced) {
+  const wasHidden = findBar.classList.contains('hidden');
   findBar.classList.remove('hidden');
-  if (advanced !== undefined && advanced !== advToggle.checked) {
-    advToggle.checked = advanced;
-    applyAdvancedVisibility(true); // refreshFind below reads the rows once, with the final find text
-  }
+  const modeChanges = advanced !== undefined && advanced !== advToggle.checked;
+  if (modeChanges) advToggle.checked = advanced;
+  // Closing the bar hides the Advanced pane but leaves the checkbox as it was, so a bar that was
+  // hidden always needs its pane put back in step, even when the mode itself is unchanged.
+  if (modeChanges || wasHidden) applyAdvancedVisibility(true); // refreshFind below reads the rows once, with the final find text
   const selected = lastFocused === 'editor' ? editor.value.slice(editor.selectionStart, editor.selectionEnd) : '';
   if (selected && !selected.includes('\n')) {
     findInput.value = selected;
@@ -3140,6 +3142,12 @@ function toggleAdvancedFromToolbar() {
   openFindBar(true);
 }
 
+/** Ctrl+Shift+F (menu accelerator): opens Advanced Find; a later toolbar click closes what it opened. */
+function openAdvancedFromShortcut() {
+  if (!advancedActive()) advOpenedFindBar = findBar.classList.contains('hidden');
+  openFindBar(true);
+}
+
 /** The toolbar's Find and Advanced Find buttons look pressed while what they show is showing. */
 function syncToolbarFindButtons() {
   const open = !findBar.classList.contains('hidden');
@@ -3161,6 +3169,7 @@ function snapshotTabFind() {
   return {
     open: !findBar.classList.contains('hidden'),
     advanced: advToggle.checked,
+    advOpened: advOpenedFindBar,
     find: findInput.value,
     replace: replaceInput.value,
     from: advFrom.value,
@@ -3181,6 +3190,7 @@ function cleanTabFind(s) {
   return {
     open: !!s.open,
     advanced: !!s.advanced,
+    advOpened: !!s.advOpened,
     find: str(s.find),
     replace: str(s.replace),
     from: str(s.from),
@@ -3219,6 +3229,7 @@ function applyTabFind(s) {
   findState.logLayout = s.logLayout;
   findState.colFilters = s.colFilters;
   advToggle.checked = s.advanced;
+  advOpenedFindBar = s.open && s.advanced && s.advOpened; // whether this tab's Advanced Find opened its bar
   findState.rows = [];
   findState.selected.clear();
   findState.anchor = -1;

@@ -5,7 +5,7 @@ import {
   EditorView, keymap, lineNumbers, highlightActiveLineGutter, drawSelection, highlightSpecialChars, placeholder,
   ViewPlugin, Decoration, gutter, GutterMarker, WidgetType,
 } from './vendor/codemirror/codemirror-view.js';
-import { standardKeymap, history, historyKeymap, undo, redo, insertNewline } from './vendor/codemirror/codemirror-commands.js';
+import { standardKeymap, history, historyKeymap, undo, redo, insertNewline, isolateHistory } from './vendor/codemirror/codemirror-commands.js';
 
 const facade = window.npEditor;
 if (facade && facade.isCodeMirror) {
@@ -554,7 +554,7 @@ if (facade && facade.isCodeMirror) {
       textCache = { doc: view.state.doc, text };
     },
     /** value = text: only the part that differs is replaced, as one undoable change. */
-    setText(text) {
+    setText(text, isolate) {
       const old = api.text();
       if (old === text) return;
       let p = 0;
@@ -565,7 +565,9 @@ if (facade && facade.isCodeMirror) {
       view.dispatch({
         changes: { from: p, to: old.length - s, insert: text.slice(p, text.length - s) },
         selection: { anchor: Math.min(view.state.selection.main.head, text.length) },
-        annotations: [appChange.of(true), Transaction.addToHistory.of(true)],
+        annotations: isolate
+          ? [appChange.of(true), Transaction.addToHistory.of(true), isolateHistory.of('full')]
+          : [appChange.of(true), Transaction.addToHistory.of(true)],
       });
       textCache = { doc: view.state.doc, text };
     },

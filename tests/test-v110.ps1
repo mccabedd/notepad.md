@@ -38,7 +38,8 @@ foreach ($view in 'preview-only', 'edit-only', 'split-ep') {
         Cdp 'Input.insertText' @{ text = 'hello' } | Out-Null
         Start-Sleep -Milliseconds 300
         $r = J "const d = getActive(); const old = docs.find(x => x.id === window.__old); return JSON.stringify([docs.length === window.__n + 1, d.id !== window.__old, !d.path, d.layoutMode, (d.content || '').trim(), old.content])"
-        T "New tab via $how ($view): typing goes straight into it" $r ($r -eq "[true,true,true,`"$view`",`"hello`",`"old text`"]")
+        # v2.1.8: a new Markdown tab starts in Edit Only whatever Default view says.
+        T "New tab via $how (Default view $view): starts in Edit, typing goes straight into it" $r ($r -eq "[true,true,true,`"edit-only`",`"hello`",`"old text`"]")
         J "const d = getActive(); d.content = ''; d.savedContent = ''; d.dirty = false; await closeTab(d.id); return 1" | Out-Null
     }
 }

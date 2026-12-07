@@ -207,14 +207,16 @@ const d = await openFx('fb-fm-only.md', 'preview-only'); const c0 = d.content;
 const ce = preview.getAttribute('contenteditable'); const g = preview.dataset.guard || '';
 const r0 = document.createRange(); r0.setStart(preview, preview.childNodes.length); r0.collapse(true); preview.focus(); getSelection().removeAllRanges(); getSelection().addRange(r0);
 await typeIn('hello'); const c1 = d.content; const dirty = d.dirty;
-await closeNoSave(d); return JSON.stringify([ce, g, c1 === c0, dirty]);
+await closeNoSave(d); return JSON.stringify([ce, g, c1.startsWith(c0) && /^\n?hello\n?$/.test(c1.slice(c0.length)), dirty, c1.slice(c0.length)]);
 '@
-# Known limitation (same in e3): the read-only Properties panel is the preview's only child, so the
-# browser has no editable caret position after it and inserts nothing. Checked here: not 'unmapped',
-# and nothing is changed or written. Typing a body under front matter needs Edit in Source.
+# v2.1.8: the preview puts an empty paragraph after the read-only Properties panel, so there is a
+# place to type. What is typed becomes the body, after the front matter, which keeps its exact bytes.
+# The new paragraph may be set off by a blank line (the usual block separator); doc.content is LF text
+# and saving writes the file's own CRLF, so the endings never mix.
+# Not 'unmapped'; the file on disk is unchanged (the tab is closed without saving).
 $want = [byte[]]$utf8.GetBytes($fm)
 $got = Show ([IO.File]::ReadAllText($pf))
-T 'FB07 front matter only: preview not guarded as unmapped; nothing typed after the panel is written' "$r / $got" ($r -eq '["true","",true,false]' -and (Same $pf $want) -eq 'same')
+T 'FB07 front matter only: preview not guarded as unmapped; text typed after the panel becomes the body, front matter unchanged' "$r / $got" ($r -match '^\["true","",true,true,' -and (Same $pf $want) -eq 'same')
 
 $pe = Put 'fb-empty.md' ([byte[]]@())
 $r = J @'

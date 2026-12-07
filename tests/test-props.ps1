@@ -40,7 +40,7 @@ T 'P04 Invalid import is refused as a whole (nothing applied, no prototype pollu
 # ---------- P02/P03: the Settings page (keyboard), order, export/import, empty ----------
 $r = J "loadSettings({}); openSettings(); showSettingsTab('properties', true); $wait;
   const vis = !document.querySelector('section[data-tab=properties]').hidden;
-  const names = () => [...document.querySelectorAll('#props-list input')].map(i => i.value);
+  const names = () => [...document.querySelectorAll('#props-list input.props-name')].map(i => i.value);
   const a = [vis, document.activeElement.id, names()];
   // Remove type and status (keyboard: focus the Remove button, Enter = click)
   document.querySelector('#props-list li button[aria-label^=Remove]').click(); document.querySelector('#props-list li button[aria-label^=Remove]').click();
@@ -51,7 +51,7 @@ $r = J "loadSettings({}); openSettings(); showSettingsTab('properties', true); $
   a.push(settings.propertiesTemplate, document.activeElement.tagName + ':' + document.activeElement.getAttribute('aria-label'));
   return JSON.stringify(a)"
 T 'P02 Properties page: tab, remove, add, rename, move up (focus follows)' $r ($r -eq '[true,"stab-properties",["type","status","tags"],["tags","Date"],["tags","date"],["date","tags"],"INPUT:Property name 1 of 2"]')
-$r = J "const inp = document.querySelector('#props-list input'); inp.value = 'tags'; inp.dispatchEvent(new Event('input'));
+$r = J "const inp = document.querySelector('#props-list input.props-name'); inp.value = 'tags'; inp.dispatchEvent(new Event('input'));
   const a = [settings.propertiesTemplate, document.getElementById('props-error').hidden, inp.getAttribute('aria-invalid')];
   inp.value = 'date'; inp.dispatchEvent(new Event('input')); a.push(document.getElementById('props-error').hidden); return JSON.stringify(a)"
 T 'P04 Duplicate typed: inline error, last valid template kept, then cleared' $r ($r -eq '[["date","tags"],false,"true",true]')
@@ -136,8 +136,11 @@ foreach ($g in $guard) {
     $k++
     [IO.File]::WriteAllText("$work\g$k.md", $g[1], (New-Object Text.UTF8Encoding $false))
     $r = J "const d = await openPath('$w/g$k.md'); setLayoutMode('preview-only'); $wait; const before = d.content; const res = insertProperties(); $wait;
-      return JSON.stringify([res, d.content === before, d.dirty, layoutMode, editor.selectionStart])"
-    T "P06 $($g[0]): $($g[2]), unchanged, source shown" $r ("$r".StartsWith($(if ($g[2] -eq 'inserted') { "[`"inserted`",false,true,`"split-ep`"," } else { "[`"$($g[2])`",true,false,`"split-ep`"," })))
+      return JSON.stringify([res, d.content === before, d.dirty, (editor.isCodeMirror ? 'cm:' : 'ta:') + layoutMode, editor.selectionStart])"
+    # v2.1.8: an insertion in Preview Only stays there with CodeMirror (the plain editor still shows the
+    # source); 'exists' and 'refused' show the source in both.
+    $want = if ($g[2] -eq 'inserted') { '^\["inserted",false,true,"(cm:preview-only|ta:split-ep)",' } else { "^\[`"$($g[2])`",true,false,`"(cm|ta):split-ep`"," }
+    T "P06 $($g[0]): $($g[2]), unchanged, source shown" $r ("$r" -match $want)
 }
 $big = "---`n" + (("k: v`n") * 2100) + "---`nbody`n"
 [IO.File]::WriteAllText("$work\limit.md", $big, (New-Object Text.UTF8Encoding $false))
@@ -153,8 +156,9 @@ T 'P08 Second click finds the block (no duplicate); other tab untouched; undo ba
 # ---------- P09: Preview Only -> source; preview, Outline and Properties follow ----------
 [IO.File]::WriteAllText("$work\pv.md", "# Heading`n`nText.`n", (New-Object Text.UTF8Encoding $false))
 $r = J "const d = await openPath('$w/pv.md'); setLayoutMode('preview-only'); $wait; const res = insertProperties(); await new Promise(r=>setTimeout(r,600));
-  return JSON.stringify([res, layoutMode, !!preview.querySelector('.fm-props, .props, [class*=prop]'), preview.textContent.includes('---'), preview.querySelector('h1') && preview.querySelector('h1').textContent])"
-T 'P09 Preview Only: source shown, preview shows Properties (not raw ---) and the body' $r ($r -like '`["inserted","split-ep",true,false,"Heading"`]')
+  return JSON.stringify([res, (editor.isCodeMirror ? 'cm:' : 'ta:') + layoutMode, !!preview.querySelector('.fm-props, .props, [class*=prop]'), preview.textContent.includes('---'), preview.querySelector('h1') && preview.querySelector('h1').textContent])"
+# v2.1.8: with CodeMirror the layout stays Preview Only (the caret goes into the preview body); the plain editor shows the source.
+T 'P09 Preview Only: stays Preview Only (CodeMirror) or shows the source (plain editor); preview shows Properties (not raw ---) and the body' $r ($r -eq '["inserted","cm:preview-only",true,false,"Heading"]' -or $r -eq '["inserted","ta:split-ep",true,false,"Heading"]')
 
 # ---------- P10: other kinds of document ----------
 foreach ($x in @(@('plain text', 'note.txt'), @('BBCode', 'post.bbcode'))) {
@@ -162,7 +166,9 @@ foreach ($x in @(@('plain text', 'note.txt'), @('BBCode', 'post.bbcode'))) {
     $r = J "const d = await openPath('$w/$($x[1])'); updateStatusBar(); const b = document.querySelector('button[data-cmd=insert-properties]'); return JSON.stringify([b.disabled, insertProperties(), d.content])"
     T "P10 $($x[0]): button disabled, nothing inserted" $r ($r -eq '[true,"refused","hello\n"]')
 }
-$r = J "await navigator.clipboard.writeText('CLIP-SENTINEL').catch(()=>{}); const d = newUntitledDoc(); addDocAndActivate(d); insertProperties(); let c = ''; try { c = await navigator.clipboard.readText(); } catch (e) { c = 'unreadable'; } return c"
+# Each clipboard call has a time limit: over RDP (redirected clipboard) a call can stay pending forever.
+$r = J "const lim = (p) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 3000))]);
+  await lim(navigator.clipboard.writeText('CLIP-SENTINEL')).catch(()=>{}); const d = newUntitledDoc(); addDocAndActivate(d); insertProperties(); let c = ''; try { c = await lim(navigator.clipboard.readText()); } catch (e) { c = 'unreadable'; } return c"
 T 'P10 Inserting does not touch the clipboard' $r ($r -eq 'CLIP-SENTINEL' -or $r -eq 'unreadable')
 $r = J "const b = document.querySelector('button[data-cmd=insert-properties]'); return JSON.stringify([b.getAttribute('aria-label'), b.title, b.tagName])"
 T 'P05 Button has an accessible name' $r ($r -like '`["Insert Properties","Insert Properties*","BUTTON"`]')

@@ -154,7 +154,7 @@ function pbStart(doc, att, strict) {
   }
   // Nodes the app added after rendering (the empty paragraph after a closing table or code block):
   // a place to type that has no source yet.
-  pbAdoptOrphans(att);
+  pbAdoptOrphans(att, markdownBody(doc.content).offset);
   for (const b of att.blocks) b.pristine = b.nodes.map((n) => n.cloneNode(true));
   const observer = new MutationObserver((recs) => {
     if (pb && pb.observer === observer) pb.pending.push(...recs);
@@ -199,11 +199,11 @@ function pbMarkProtected(b) {
 }
 
 function pbIgnorable(n) {
-  return (n.nodeType === 3 && !n.data.trim()) || (n.nodeType === 1 && (n.classList.contains('preview-props') || n.classList.contains('preview-cut-note')));
+  return (n.nodeType === 3 && !n.data.trim()) || (n.nodeType === 1 && (n.classList.contains('preview-props') || n.classList.contains('preview-inline-title') || n.classList.contains('preview-cut-note')));
 }
 
 /** Gives each top-level node without a block one: a new, empty ("virtual") block where it stands. */
-function pbAdoptOrphans(att) {
+function pbAdoptOrphans(att, bodyStart) {
   let prev = null;
   const fresh = [];
   for (let n = preview.firstChild; n; n = n.nextSibling) {
@@ -218,7 +218,7 @@ function pbAdoptOrphans(att) {
       att.blockOf.set(n, prev);
       continue;
     }
-    const at = prev ? prev.end : att.blocks.length ? att.blocks[0].start : 0;
+    const at = prev ? prev.end : att.blocks.length ? att.blocks[0].start : bodyStart;
     const v = { start: at, end: at, toks: [], merged: false, prot: '', nodes: [n], md: '', pristine: null, virtual: true };
     att.blockOf.set(n, v);
     att.blocks.splice(prev ? att.blocks.indexOf(prev) + 1 : 0, 0, v);
@@ -716,6 +716,21 @@ function pbSourceAt(n) {
 }
 
 function pbWire() {
+  // Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z: the browser sends its historyUndo/historyRedo beforeinput only
+  // while ITS OWN undo/redo stack has something (and its redo stack stays empty, because each undo
+  // below is cancelled), so Ctrl+Y never arrived and a command that edits the preview without the
+  // browser's editing commands (Insert Hyperlink) had no Ctrl+Z either. The keys go straight to the
+  // editor's history instead; in block mode the browser's own undo of the preview never runs.
+  preview.addEventListener('keydown', (e) => {
+    if (!e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
+    const k = e.key.toLowerCase();
+    const redo = (k === 'y' && !e.shiftKey) || (k === 'z' && e.shiftKey);
+    if (!redo && !(k === 'z' && !e.shiftKey)) return;
+    if (!pbActive(getActive()) || !editor.isCodeMirror) return; // the browser's own undo, as before
+    if (!preview.contains(e.target) || (e.target.closest && e.target.closest('input, textarea'))) return;
+    e.preventDefault();
+    pbUndo(redo);
+  });
   preview.addEventListener('beforeinput', (e) => {
     if (e.inputType !== 'historyUndo' && e.inputType !== 'historyRedo') return;
     if (pbUndo(e.inputType === 'historyRedo')) e.preventDefault();
@@ -761,10 +776,18 @@ function previewPropsBox(doc, fm) {
   const d = document.createElement('details');
   d.className = 'preview-props';
   d.setAttribute('contenteditable', 'false');
-  d.open = settings.previewProps !== false;
+  // v2.1.8: collapsed unless Settings > Markdown > Expand Properties by Default, or this tab's own
+  // last choice (doc.propsOpen), which survives tab and view switches. The old global previewProps
+  // was written on every toggle, so it says nothing about a preference and is not read any more.
+  d.open = typeof doc.propsOpen === 'boolean' ? doc.propsOpen : settings.propsExpandDefault === true;
   const s = document.createElement('summary');
   s.className = 'preview-props-head';
-  s.textContent = 'Properties';
+  s.tabIndex = 0;
+  s.setAttribute('aria-expanded', String(d.open));
+  const chev = document.createElement('span');
+  chev.className = 'preview-props-chev';
+  chev.setAttribute('aria-hidden', 'true');
+  s.append(chev, 'Properties');
   if (fm.state === 'recognized') {
     const res = propertiesOf(fm);
     if (res.ok && res.rows.length) {
@@ -779,9 +802,27 @@ function previewPropsBox(doc, fm) {
   body.append(...propertiesNodes(doc, fm));
   d.append(s, body);
   d.addEventListener('toggle', () => {
-    if (settings.previewProps === d.open) return;
-    settings.previewProps = d.open;
-    scheduleSessionSave();
+    s.setAttribute('aria-expanded', String(d.open));
+    doc.propsOpen = d.open;
+    // Closed with the focus on a control inside (a tag chip, Edit in Source): keep it on the heading
+    // instead of letting it fall back to the page.
+    // (The browser may already have moved a hidden control's focus to the page body.)
+    const a = document.activeElement;
+    if (!d.open && focusInside && (!a || a === document.body || body.contains(a))) s.focus({ preventScroll: true });
+    focusInside = false;
+  });
+  let focusInside = false;
+  body.addEventListener('focusin', () => (focusInside = true));
+  body.addEventListener('focusout', (e) => {
+    if (!body.contains(e.relatedTarget)) focusInside = d.open ? false : focusInside;
+  });
+  // The preview is contenteditable, so its own key handling would get Enter/Space first.
+  s.addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      d.open = !d.open;
+    }
   });
   return d;
 }

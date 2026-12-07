@@ -38,7 +38,7 @@ function previewBlocks(doc) {
     pos += raw.length;
   }
   // Notes the app puts in the preview (cut, read-only) are not part of the document.
-  const els = [...preview.children].filter((el) => !el.classList.contains('code-copy-btn') && !el.classList.contains('preview-cut-note') && !el.classList.contains('preview-props'));
+  const els = [...preview.children].filter((el) => !el.classList.contains('code-copy-btn') && !el.classList.contains('preview-cut-note') && !el.classList.contains('preview-props') && !el.classList.contains('preview-inline-title'));
   const n = Math.min(starts.length, els.length);
   blockMap = { content: doc.content, docId: doc.id, starts: starts.slice(0, n), els: els.slice(0, n), root: preview.firstElementChild, count: preview.childElementCount };
   blockMapAt = performance.now();

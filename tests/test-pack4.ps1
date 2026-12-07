@@ -136,7 +136,16 @@ setLayoutMode('split-ep'); await goHome(); await follow('Plan#Steps', 'Plan.md')
 const b = [layoutMode, atHeading(d, '## Steps', 'Steps')];
 return JSON.stringify([r, ...a, ...b]);
 '@
-T 'WL05 [[Plan#Steps]] opens Plan at the Steps heading (Preview Only: in the preview; Split: editor caret)' $r ($r -eq '["Plan.md","preview-only",true,"split-ep",true]')
+T 'WL05 [[Plan#Steps]] opens Plan at the Steps heading (untagged note opens in Edit since v2.1.8: caret; Split: editor caret)' $r ($r -eq '["Plan.md","edit-only",true,"split-ep",true]')
+
+$r = J @'
+const th = await openPath('@VJ@\\Tagged\\TagHome.md'); setLayoutMode('split-ep'); await until(() => live('TagPlan#Steps')); await sleep(200);
+const r = await follow('TagPlan#Steps', 'TagPlan.md'); await sleep(250); const d = getActive();
+const a = [r, layoutMode, atHeading(d, '## Steps', 'Steps'), d.dirty];
+d.dirty = false; await closeTab(d.id); th.dirty = false; await closeTab(th.id); await sleep(150);
+return JSON.stringify(a);
+'@
+T 'WL05 [[TagPlan#Steps]] to a tagged note: opens in Preview Only and the preview selection is in the Steps heading; not dirty' $r ($r -eq '["TagPlan.md","preview-only",true,false]')
 
 $r = J @'
 await goHome(); await follow('Plan#No such heading', 'Plan.md'); await until(() => /no heading/i.test(wikiLastStatus)); return JSON.stringify([name(), wikiLastStatus]);
@@ -255,6 +264,8 @@ T 'OL03 [codemirror] Outline: editor offset, preview scroll in Preview Only, cor
 $r = J @'
 const d = makeDoc(null, '---\ntitle: T\ntags: [a, b]\n---\n# Body\n', {}); addDocAndActivate(d); setLayoutMode('split-ep'); renderOutline(); await sleep(300);
 const b = document.querySelector('#props .props-edit'); if (!b) return 'no button';
+// v2.1.8: the Outline's Properties start collapsed; open them the way a user does (the heading).
+if (!document.getElementById('props').open) { document.getElementById('props-head').click(); await sleep(150); }
 const c0 = d.content, d0 = d.dirty; // an untitled tab with text is already "unsaved"
 b.focus(); const f = document.activeElement === b; b.click(); await sleep(250);
 const ae = document.activeElement; return JSON.stringify([f, b.tagName, !!(ae && ae.closest && ae.closest('.cm-editor, #editor, textarea')), d.content !== c0 || d.dirty !== d0]);

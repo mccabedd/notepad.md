@@ -164,6 +164,24 @@
             &gt; General).
           </li>
           <li>
+            <strong>Which view a tab opens in</strong>: a saved <code>.md</code> note with tags in its
+            Properties opens in Preview Only; any other saved <code>.md</code> note opens in Edit Only. New
+            Markdown tabs always start in Edit Only. <strong>Settings &gt; General &gt; Default view</strong>
+            decides for new Plain Text tabs and for <code>.markdown</code>, text and BBCode files. A view you pick
+            for a tab is kept for that tab, also after a restart.
+          </li>
+          <li>
+            The tab strip scrolls so the active tab is always fully in sight.
+          </li>
+          <li>
+            Long lines in preview code blocks wrap instead of running off the side.
+          </li>
+          <li>
+            <strong>Inline title</strong> (Settings &gt; Markdown, off by default) shows the file name as a
+            large title above the Properties in the preview. Editing it renames the file, with the same checks
+            as Rename; in an unsaved tab it only changes the tab title.
+          </li>
+          <li>
             <strong>Preview as Markdown</strong> (<kbd>Ctrl+Alt+M</kbd>) or <strong>BBCode</strong>
             (<kbd>Ctrl+Alt+B</kbd>), or the <code>MD</code> / <code>BB</code> sidebar button.
           </li>
@@ -229,9 +247,18 @@
             as and Copy link.
           </li>
           <li>
-            <strong>Toolbar</strong> (off by default): undo/redo, headings, bold, italic, strike, underline,
-            clipboard, table, code block, checklist, lists, Insert Properties, indent, font size, Translate
-            to English, Find, Advanced Find and Delete File.
+            <strong>Toolbar</strong> (off by default): undo/redo, line numbers, headings, bold, italic,
+            underline, strike, clipboard, Insert Hyperlink, code block, table, image, Insert Properties,
+            checklist, Translate to English, lists, indent, Find and Advanced Find (click again to hide it),
+            each group set apart by a line. On the right: the two font-size buttons in a group of their
+            own, then Delete File at the far end.
+          </li>
+          <li>
+            <strong>Insert Hyperlink</strong> (toolbar) asks for the text and the address and inserts, for
+            example, <code>[Google](https://www.google.com)</code> as one undo step. Selected text becomes the
+            link text; with the caret in a link, the dialog edits that link. Only <code>https</code>,
+            <code>http</code> and <code>mailto</code> addresses are accepted. Text that only looks like a
+            link (in code, for example) is not changed, and inside code or front matter no link is added.
           </li>
           <li>
             <strong>Spell checking</strong> in English (UK) or English (US): <kbd>F7</kbd> toggles it;
@@ -296,7 +323,23 @@ tags: []
           </li>
           <li>
             If the note already starts with Properties, or with something that might be their start (a lone
-            <code>---</code>), nothing changes. Values are always left empty.
+            <code>---</code>), nothing changes.
+          </li>
+          <li>
+            Values are left empty unless a name has a starting value in <strong>Settings &gt;
+            Properties</strong> (optional; printable ASCII, up to 200 characters). In a starting value
+            <code>{{date}}</code> and <code>&lt;% tp.date.now("YYYY-MM-DD") %&gt;</code> become today's date
+            (local time, e.g. <code>2026-12-07</code>) when the block is inserted. Nothing else is expanded.
+          </li>
+          <li>
+            In the preview the Properties section starts collapsed: click its heading (or press
+            <kbd>Enter</kbd> or <kbd>Space</kbd> on it) to open it. Each tab remembers its choice until it is
+            closed; <strong>Settings &gt; Markdown &gt; Expand Properties by Default</strong> starts it open.
+          </li>
+          <li>
+            Tags in the preview's Properties are buttons: click one, or press <kbd>Enter</kbd> on it, to
+            search the Vault for <code>tags:name</code>. With no Vault folder chosen, the Vault panel opens
+            and says so.
           </li>
           <li>
             <strong>Settings &gt; Properties</strong> holds up to 6 names. Each starts with a letter, then
@@ -519,8 +562,8 @@ tags: []
       <section id="settings">
         <h2 tabindex="-1">Settings</h2>
         <p>
-          <kbd>Ctrl+,</kbd> or File &gt; Settings. Pages: <strong>General</strong>, <strong>File
-          Types</strong>, <strong>Syntax Validation</strong> and <strong>Properties</strong> (arrow keys
+          <kbd>Ctrl+,</kbd> or File &gt; Settings. Pages: <strong>General</strong>, <strong>Markdown</strong>
+          (Inline title, Expand Properties by Default), <strong>File Types</strong>, <strong>Syntax Validation</strong> and <strong>Properties</strong> (arrow keys
           switch pages).
         </p>
         <ul>
@@ -534,6 +577,7 @@ tags: []
             dictionary to a <code>.json</code> file.
           </li>
           <li>Translate: the target language and an optional Google Cloud Translation key.</li>
+          <li>Properties: the names Insert Properties adds, each with an optional starting value.</li>
         </ul>
       </section>
 

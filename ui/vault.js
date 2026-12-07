@@ -2514,3 +2514,45 @@ async function saveDocToVault(doc) {
     return true;
   }
 }
+
+/**
+ * A tag chip in Properties (Preview or Outline) was clicked: show the Vault and run the property
+ * search tags:<tag> through the same path as typing it and pressing Enter (Names or Contents, the
+ * current folder scope cleared). It never opens a file and never moves the keyboard focus. With no
+ * Vault folder the panel shows its usual "choose a folder" state and the status bar says why.
+ */
+let vaultTagSeq = 0;
+async function vaultSearchTag(tag) {
+  const q = tagSearchQuery(tag);
+  if (!q) {
+    flashFindStatus('This tag is too long to search for.');
+    return false;
+  }
+  const seq = ++vaultTagSeq;
+  setNav(true, 'vault');
+  // The panel may still be reading the folder it was showing: wait a little for it.
+  for (let i = 0; i < 50 && vault.state === 'loading'; i++) await new Promise((r) => setTimeout(r, 100));
+  if (seq !== vaultTagSeq) return false; // another tag was clicked meanwhile
+  if (vault.state !== 'ok') {
+    flashFindStatus(settings.vaultRoot ? 'The Vault folder can’t be read, so tags can’t be searched.' : 'Choose a Vault folder to search its notes by tag.');
+    return false;
+  }
+  const box = document.getElementById('vault-query');
+  if (vault.scope) {
+    vault.scope = null;
+    vaultUpdateScope();
+  }
+  box.value = q;
+  document.getElementById('vault-query-clear').classList.remove('hidden');
+  const r = await vaultClassify(q);
+  if (seq !== vaultTagSeq || box.value !== q) return false;
+  vault.qkind = { q, r };
+  vaultUpdateGoButton();
+  if (r.kind !== 'props') {
+    // Can't happen for a value tagSearchQuery quoted, but never run anything else.
+    vaultPendingNote(r.message || 'This search can’t be run.', true, VAULT_PROPS_HELP);
+    return false;
+  }
+  await vaultRunSearch();
+  return true;
+}

@@ -57,6 +57,9 @@ Put 'vault\Projects\Sub\Deep.md' "# Deep`n"
 Put 'vault\Projects\Twin.md' "# Twin in Projects`n"
 Put 'vault\Archive\Twin.md' "# Twin in Archive`n"
 Put 'vault\Dup.md' "# Dup`n`n## Same`n`na`n`n## Same`n`nb`n"
+# v2.1.8: a tagged note opens in Preview Only, so [[TagPlan#Steps]] exercises the Preview Only heading jump.
+Put 'vault\Tagged\TagPlan.md' "---`ntags: [plan]`n---`n# Tag plan`n`n## Intro`n`nx`n`n## Steps`n`n1. one`n"
+Put 'vault\Tagged\TagHome.md' "# Tag home`n`nGo: [[TagPlan#Steps]]`n"
 Put "vault\Notes\Caf$e $($u)n$($i) $smile.md" "# Unicode name`n"
 Put "vault\Notes\$cyr.md" "# Cyrillic name`n"
 New-Item -ItemType Directory -Force (Join-Path $Out 'vault\Folder.md') | Out-Null   # a folder, not a note

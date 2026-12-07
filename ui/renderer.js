@@ -327,7 +327,7 @@ function setupMarkdownEngine() {
   });
   // What the app adds to the preview (Properties, notes) is never part of the document.
   turndownService.addRule('appChrome', {
-    filter: (node) => node.nodeType === 1 && (node.classList.contains('preview-props') || node.classList.contains('preview-cut-note')),
+    filter: (node) => node.nodeType === 1 && (node.classList.contains('preview-props') || node.classList.contains('preview-inline-title') || node.classList.contains('preview-cut-note')),
     replacement: () => '',
   });
   turndownService.addRule('codeCopyButton', {
@@ -553,10 +553,16 @@ function focusForTyping() {
 
 function newUntitledDoc() {
   const active = getActive();
-  let layout = settings.newTabView;
-  if (layout === 'same') layout = active ? active.layoutMode : 'preview-only';
   // Settings > Default new tab format; the tab keeps it (saved with the session) whatever the setting says later.
-  return makeDoc(null, '', { layoutMode: layout, lang: settings.newTabFormat === 'plaintext' ? 'plaintext' : 'markdown' });
+  const lang = settings.newTabFormat === 'plaintext' ? 'plaintext' : 'markdown';
+  // v2.1.8: a new Markdown tab always starts in Edit Only, whatever Default view says.
+  // Default view still applies to new Plain Text tabs (and to .markdown/text/BBCode files, see makeDoc).
+  let layout = 'edit-only';
+  if (lang !== 'markdown') {
+    layout = settings.newTabView;
+    if (layout === 'same') layout = active ? active.layoutMode : 'edit-only';
+  }
+  return makeDoc(null, '', { layoutMode: layout, lang });
 }
 
 /* ---------- theme ---------- */
@@ -1645,6 +1651,13 @@ function markBareLinks() {
   });
 }
 
+/** An empty paragraph at the end of the preview (a place for the caret). */
+function ensureEmptyParagraph() {
+  const p = document.createElement('p');
+  p.appendChild(document.createElement('br'));
+  preview.appendChild(p);
+}
+
 /** Blocks the caret can get stuck in when nothing editable follows them. */
 function ensureTrailingParagraph() {
   const last = preview.lastElementChild;
@@ -2274,6 +2287,7 @@ function renderPreview(doc) {
     preview.setAttribute('contenteditable', kept.guard ? 'false' : previewEditableFor(mode));
     preview.replaceChildren(kept.frag);
     pbResume(kept.pb, doc);
+    refreshInlineTitle(); // the tab may have been renamed since this preview was kept
     schedulePreviewSpell(0);
     if (typeof refreshPreviewFindHighlights === 'function') refreshPreviewFindHighlights(false);
     return;
@@ -2355,7 +2369,13 @@ function renderPreview(doc) {
       // rule); the notes v2.1.5 made read-only get the stricter set of protected blocks.
       enableCheckboxes();
       ensureTrailingParagraph();
+      const title = inlineTitleBox(doc); // above Properties, outside every block
+      // An empty body under the title or Properties (both not editable): the caret has nowhere to
+      // go, so a new note could not be typed into. An empty paragraph to type in, as after a table
+      // (pbAdoptOrphans gives it an empty block: it is not in the source until something is typed).
+      if ((props || title) && !preview.firstElementChild) ensureEmptyParagraph();
       if (props) preview.prepend(props);
+      if (title) preview.prepend(title);
       pbStart(doc, att, !!guard);
     } else {
       // No block map (over PB_MAX_CHARS, or the body could not be mapped to its source exactly):
@@ -2367,6 +2387,8 @@ function renderPreview(doc) {
       preview.dataset.guard = why;
       preview.prepend(previewGuardNote(why));
       if (props) preview.prepend(props);
+      const title = inlineTitleBox(doc);
+      if (title) preview.prepend(title);
     }
   } else if (mode === 'bbcode') {
     preview.setAttribute('contenteditable', 'true'); // typing here writes BBCode back to the source
@@ -2506,6 +2528,7 @@ function plainPreviewText() {
   return preview.innerText.replace(/\r\n?/g, '\n');
 }
 
+let previewWriteGate = null; // (doc, newSource) => bool, set only while a command edits through the preview
 function syncFromPreview() {
   const doc = getActive();
   if (!doc || !isEditablePreview(doc)) return;
@@ -2519,9 +2542,18 @@ function syncFromPreview() {
     // Block mode: only the edited part of the source changes.
     const t = pbSync(doc);
     if (t === null || t === '') return;
+    // A command that edits through the preview (Insert Hyperlink) checks the result first; refused:
+    // nothing is written and the preview shows the source again.
+    if (previewWriteGate && !previewWriteGate(doc, t)) {
+      renderPreview(doc);
+      return;
+    }
     text = t;
     doc.content = text;
-    editor.value = text; // the editor makes the minimal change (one undo step; line endings kept)
+    // The editor makes the minimal change (one undo step; line endings kept). An approved command
+    // write is its own undo step, never merged with an edit made just before it.
+    if (previewWriteGate && editor.setValueIsolated) editor.setValueIsolated(text);
+    else editor.value = text;
     addCodeCopyButtons();
     markDirty(doc);
     scheduleOverlay();
@@ -2711,6 +2743,7 @@ function updateStatusBar() {
   scheduleValidation(doc); // after a pause; nothing to do if this text was already checked
   updateToolbarForLanguage(doc);
   syncInsertPropertiesButton();
+  syncHyperlinkButton();
   updateDiagStatus();
   statusLayout.textContent = layoutLabels[layoutMode];
   const enc = ENCODING_LABELS[doc.encoding] || 'UTF-8';
@@ -2810,10 +2843,32 @@ function renderTabs() {
     });
     tabbarEl.appendChild(tab);
   });
-  const activeTab = tabbarEl.querySelector('.tab.active');
-  if (activeTab) activeTab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  updateTabScrollButtons();
+  layoutTabStrip();
   updateWindowTitle();
+  refreshInlineTitle(); // a tab rename (or Save As) shows in the inline title too
+}
+
+/**
+ * Shows the scroll buttons if the tabs overflow, THEN brings the active tab fully into view. (The
+ * buttons take width from the strip when they appear, so revealing first could leave the last tab
+ * half under them.) Measured after layout, from the strip's real box.
+ */
+function layoutTabStrip() {
+  updateTabScrollButtons();
+  revealActiveTab();
+  updateTabScrollButtons();
+}
+
+function revealActiveTab() {
+  const t = tabbarEl.querySelector('.tab.active');
+  if (!t) return;
+  const bar = tabbarEl.getBoundingClientRect();
+  const r = t.getBoundingClientRect();
+  const left = bar.left + tabbarEl.clientLeft;
+  const right = left + tabbarEl.clientWidth;
+  // A tab wider than the strip shows its start (its name); otherwise the whole tab.
+  if (r.left < left || r.width > right - left) tabbarEl.scrollLeft -= Math.ceil(left - r.left);
+  else if (r.right > right) tabbarEl.scrollLeft += Math.ceil(r.right - right);
 }
 
 
@@ -2853,24 +2908,38 @@ function startTabRename(doc, titleEl) {
   for (const t of ['mousedown', 'click', 'dblclick', 'auxclick']) input.addEventListener(t, (e) => e.stopPropagation());
 }
 
+/** Renames a tab (an unsaved one) or its file (same folder). True when the new name is in place. */
 async function renameDoc(doc, name) {
   if (/[\\/:*?"<>|]/.test(name) || /^\.+$/.test(name)) {
     await dialogApi.message('A name can\'t contain any of these characters:  \\ / : * ? " < > |', { title: 'Rename', kind: 'warning' });
-    return;
+    return false;
   }
   if (!doc.path) {
     doc.customTitle = name;
     scheduleSessionSave();
-    return;
+    return true;
   }
+  const from = doc.path;
   const target = dirOf(doc.path).replace(/\//g, '\\').replace(/\\?$/, '\\') + name;
+  // Another tab already has that file (even one deleted on disk since): two tabs must never share a path.
+  if (docs.some((d) => d !== doc && d.path && d.path.toLowerCase() === target.toLowerCase())) {
+    await dialogApi.message('"' + name + '" is already open in another tab.', { title: 'Rename', kind: 'warning' });
+    return false;
+  }
   try {
     await invoke('cmd_rename_file', { from: doc.path, to: target });
   } catch (e) {
     await dialogApi.message('Could not rename "' + basename(doc.path) + '":\n' + e, { title: 'Rename', kind: 'error' });
-    return;
+    return false;
   }
   doc.path = target;
+  // Recent files follow the rename (as a Vault rename does): the old path no longer exists.
+  if (recentFiles.some((p) => samePath(p, from))) {
+    recentFiles = recentFiles.map((p) => (samePath(p, from) ? target : p));
+    pushRecentMenu();
+  }
+  for (const t of closedTabs) if (t && t.path && samePath(t.path, from)) t.path = target;
+  if (typeof vaultReloadDir === 'function') vaultReloadDir(dirOf(from)).catch(() => {});
   // A new extension can mean a new language (unless the user picked one for this tab).
   const lang = langForPath(target);
   if (!doc.langOverride && lang !== doc.lang) {
@@ -2881,6 +2950,7 @@ async function renameDoc(doc, name) {
     }
   }
   scheduleSessionSave();
+  return true;
 }
 
 /* ---------- drag tabs to reorder ---------- */
@@ -3643,7 +3713,10 @@ async function openPath(path, { quiet = false, data = null } = {}) {
   const { text, eol, eolMap } = normalizeEol(data.content);
   // Big files (logs) open in Edit Only; colouring, spelling and indent guides switch off by themselves.
   const large = text.length > LARGE_FILE_CHARS;
-  const doc = makeDoc(data.path, text, { encoding: data.encoding, eol, eolMap, layoutMode: large ? 'edit-only' : undefined });
+  // A saved .md note opens in Preview when its Properties carry at least one tag, otherwise in Edit
+  // (v2.1.8). Only on this first open: a tab already open, restored or switched by hand keeps its view.
+  const layoutMode = large ? 'edit-only' : /\.md$/i.test(data.path) ? (tagValuesOf(text).length ? 'preview-only' : 'edit-only') : undefined;
+  const doc = makeDoc(data.path, text, { encoding: data.encoding, eol, eolMap, layoutMode });
   setDiskStat(doc, data);
   addRecent(data.path);
   if (large)
@@ -3987,6 +4060,10 @@ function runToolbarCommand(cmd) {
     insertProperties(); // props-insert.js: says why when it can't insert
     return;
   }
+  if (cmd === 'hyperlink') {
+    openHyperlinkDialog(); // hyperlink.js: says why when it can't
+    return;
+  }
   const pv = previewTarget();
   // BBCode tabs: the editor gets BBCode tags; in the preview, only what BBCode has.
   if (langInfo(getActive()).render === 'bbcode') {
@@ -4276,7 +4353,18 @@ function wireDomEvents() {
     { passive: false }
   );
   tabbarEl.addEventListener('scroll', updateTabScrollButtons);
-  window.addEventListener('resize', updateTabScrollButtons);
+  // Window resize, DPI change, the side panel opening: the strip's width changes, so the active tab
+  // is brought back into view after the buttons have settled (one frame later, after layout).
+  let tabStripFrame = 0;
+  const relayoutTabs = () => {
+    if (tabStripFrame) return;
+    tabStripFrame = requestAnimationFrame(() => {
+      tabStripFrame = 0;
+      layoutTabStrip();
+    });
+  };
+  window.addEventListener('resize', relayoutTabs);
+  if (window.ResizeObserver) new ResizeObserver(relayoutTabs).observe(tabbarEl.parentElement);
   tabScrollEl.addEventListener('mousedown', (e) => e.preventDefault());
   tabScrollEl.addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-dir]');
@@ -4513,7 +4601,8 @@ function wireDomEvents() {
       toggleHiddenChars();
     } else if (key === 'f') {
       e.preventDefault();
-      openFindBar(e.shiftKey ? true : undefined);
+      if (e.shiftKey) openAdvancedFromShortcut();
+      else openFindBar();
     } else if (key === 'd' && e.shiftKey) {
       e.preventDefault();
       toggleTheme();
@@ -4654,7 +4743,7 @@ function wireMenuListeners() {
   }
   listen('menu-toggle-line-numbers', () => toggleLineNumbers());
   listen('menu-find-replace', () => openFindBar());
-  listen('menu-find-advanced', () => openFindBar(true));
+  listen('menu-find-advanced', () => openAdvancedFromShortcut());
   listen('menu-find-next', () => stepMatch(1));
   listen('menu-find-prev', () => stepMatch(-1));
   listen('menu-bookmark-toggle', () => toggleBookmarkAtCaret());
@@ -4697,6 +4786,7 @@ async function init() {
   wireMenuListeners();
   wireDragDrop();
   wireSettings();
+  wireHyperlinkDialog();
   initExtras();
   initTranslate();
   setRecentFiles(recentFiles);

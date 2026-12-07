@@ -30,8 +30,9 @@ T 'highlight.js has all grammars' "missing=[$langs]" ($langs -eq '')
 T 'Sidebar has 4 view buttons' (J "return sidebarEl.querySelectorAll('button[data-layout]').length") ((J "return sidebarEl.querySelectorAll('button[data-layout]').length") -eq 4)
 
 # ---------- open every language ----------
+# v2.1.8: an untagged .md opens in Edit; .txt still follows Default view (Preview Only, unchanged)
 $files = @(
-  @('notes.md','markdown','preview-only'), @('plain.txt','plaintext','preview-only'), @('data.xml','xml','edit-only'),
+  @('notes.md','markdown','edit-only'), @('plain.txt','plaintext','preview-only'), @('data.xml','xml','edit-only'),
   @('page.html','html','edit-only'), @('conf.yml','yaml','edit-only'), @('conf.yaml','yaml','edit-only'),
   @('data.json','json','edit-only'), @('settings.ini','ini','edit-only'), @('script.py','python','edit-only'),
   @('app.js','javascript','edit-only'), @('script.ps1','powershell','edit-only'), @('run.bat','dos','edit-only'),

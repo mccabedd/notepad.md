@@ -38,8 +38,12 @@ function Save-DialogMsg([int]$procId, [string]$full, [int]$typeIndex = -1) {
         $cb = [WM]::TypeCombo($d)
         if ($cb -ne [IntPtr]::Zero) {
             [WM]::SendMessage($cb, 0x014E, [IntPtr]$typeIndex, [IntPtr]::Zero) | Out-Null  # CB_SETCURSEL
-            $wp = [IntPtr](([int][WM]::GetDlgCtrlID($cb)) -bor (1 -shl 16))                  # CBN_SELCHANGE
-            [WM]::SendMessage([WM]::GetParent($cb), 0x0111, $wp, $cb) | Out-Null
+            # CBN_SELCHANGE, CBN_SELENDOK, CBN_CLOSEUP, as a real pick sends them: the dialog only takes
+            # the new file type (GetFileTypeIndex) once the selection is confirmed.
+            foreach ($code in 1, 9, 8) {
+                $wp = [IntPtr](([int][WM]::GetDlgCtrlID($cb)) -bor ($code -shl 16))
+                [WM]::SendMessage([WM]::GetParent($cb), 0x0111, $wp, $cb) | Out-Null
+            }
             Start-Sleep -Milliseconds 300
         }
     }

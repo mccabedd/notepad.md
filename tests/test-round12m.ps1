@@ -5,7 +5,7 @@ $results = New-Object System.Collections.ArrayList
 function T([string]$name, $actual, [bool]$pass) { [void]$results.Add([pscustomobject]@{ Test = $name; Result = $(if ($pass) { 'PASS' } else { 'FAIL' }); Actual = "$actual" }) }
 function J([string]$js) { Eval "(async () => { try { $js } catch (e) { return 'EXC ' + e.message; } })()" }
 $work = "$sp\work12"; Remove-Item $work -Recurse -ErrorAction SilentlyContinue; New-Item -ItemType Directory $work | Out-Null
-$w = $work.Replace('\', '\')
+$w = $work.Replace('\', '\\')
 function SaveAs([string]$lang, [string]$name, [bool]$allFiles) {
     J "window.__r='pending'; const d=getActive(); invoke('cmd_save_dialog',{filters: saveFilters({...d, lang:'$lang'}), defaultPath:'$w\\Untitled'}).then(r=>window.__r=String(r)); return 1" | Out-Null
     if (-not (Save-DialogMsg $script:proc.Id $name $(if ($allFiles) { 1 } else { -1 }))) { return 'no dialog' }

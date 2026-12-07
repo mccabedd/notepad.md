@@ -884,17 +884,24 @@ body.nowrap .preview.code-view pre code {
   font-family: Consolas, "Cascadia Code", Menlo, monospace;
 }
 
+/* Fenced code: soft-wrapped (indentation, tabs and line breaks kept), compact like Obsidian. */
 .preview pre {
   position: relative;
   background: var(--code-bg);
-  padding: 12px;
+  margin: 0.75em 0;
+  padding: 8px 12px;
   border-radius: 6px;
+  line-height: 1.4;
 }
 
 .preview pre code {
   display: block;
   background: none;
   padding: 0;
+  line-height: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere; /* a long unbroken token breaks instead of running out of the box */
+  tab-size: var(--tab-size, 4);
   overflow-x: auto;
 }
 
@@ -2397,6 +2404,21 @@ body.ctrl-down .cm-editor-host.over-url .cm-content {
   background: var(--border);
   white-space: pre-wrap;
 }
+.props-tag {
+  /* a tag chip is a button (v2.1.8): same look, plus a pointer and a focus ring */
+  border: 0;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.props-tag:hover {
+  background: color-mix(in srgb, var(--accent, #0a64d8) 22%, var(--border));
+}
+.props-tag:focus-visible {
+  outline: 2px solid var(--accent, #0a64d8);
+  outline-offset: 1px;
+}
 .props-note {
   color: var(--fg-muted);
   overflow-wrap: anywhere;
@@ -3480,16 +3502,77 @@ body.vault-dragging.vault-drop-no * {
   border-radius: 6px;
   background: var(--bg-alt);
   color: var(--fg);
-  font: 13px/1.45 "Segoe UI", sans-serif;
+  /* v2.1.8: the document's own size (the preview's, which follows the tab's zoom and the settings);
+     was a fixed 13px. Family and weights stay the panel's own. */
+  font: 1em/1.45 "Segoe UI", sans-serif;
   user-select: none;
   -webkit-user-select: none;
 }
 .preview-props-head {
-  padding: 5px 10px;
+  padding: 0.35em 0.75em;
   cursor: pointer;
   color: var(--fg-muted);
   font-weight: 600;
   border-radius: 6px;
+  list-style: none; /* a chevron of its own instead of the marker */
+  display: flex;
+  align-items: center;
+  gap: 0.45em;
+}
+.preview-props-head::-webkit-details-marker,
+.preview-props-head::marker {
+  display: none;
+  content: "";
+}
+.preview-props-chev {
+  flex: none;
+  width: 0.45em;
+  height: 0.45em;
+  border-right: 0.13em solid currentColor;
+  border-bottom: 0.13em solid currentColor;
+  transform: rotate(-45deg); /* points right: collapsed */
+  transition: transform 0.12s ease;
+  margin-right: 0.1em;
+}
+.preview-props[open] > .preview-props-head .preview-props-chev {
+  transform: rotate(45deg); /* points down: expanded */
+}
+.preview-props .props-chip,
+.preview-props .props-edit {
+  font-size: 1em;
+}
+.preview-props .props-list dt,
+.preview-props .props-list dd {
+  font-size: 1em;
+}
+
+/* ---------- the inline title above Properties (inline-title.js) ---------- */
+.preview-inline-title {
+  margin: 0 0 0.5em;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.preview-inline-title-input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 2em;
+  font-weight: 700;
+  line-height: 1.25;
+  padding: 0.05em 0.15em;
+  margin: 0;
+}
+.preview-inline-title-input:hover {
+  border-color: var(--border);
+}
+.preview-inline-title-input:focus {
+  outline: none;
+  border-color: var(--accent);
 }
 .preview-props-head:focus-visible {
   outline: 2px solid var(--accent);

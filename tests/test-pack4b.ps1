@@ -148,12 +148,14 @@ return JSON.stringify([!!box, preview.firstElementChild === box, rows, chips, bo
 T 'PP01/BE01 ACCEPTANCE: YAML note shows Properties at the top, tags as chips, no read-only banner, body editable' $r ($r -eq '[true,true,["title","tags","status"],["alpha","beta"],"false",false,"","true",true]')
 $r = J @'
 const box = preview.querySelector('details.preview-props'); const s = box.querySelector('summary');
-const was = box.open; s.focus(); const focused = document.activeElement === s;
-s.click(); await sleep(150); const closed = !box.open && settings.previewProps === false;
-s.click(); await sleep(150); const reopened = box.open && settings.previewProps === true;
-return JSON.stringify([was, focused, closed, reopened]);
+const was = box.open; s.focus(); const focused = document.activeElement === s; const d = getActive();
+s.click(); await sleep(150); const opened = box.open && d.propsOpen === true && s.getAttribute('aria-expanded') === 'true';
+s.click(); await sleep(150); const closed = !box.open && d.propsOpen === false && s.getAttribute('aria-expanded') === 'false';
+s.click(); await sleep(150); // leave it open for the checks below
+return JSON.stringify([was, focused, opened, closed, box.open]);
 '@
-T 'PP02 Properties expands/collapses on its own; the summary takes keyboard focus; the state is remembered' $r ($r -eq '[true,true,true,true]')
+# v2.1.8 (Pack 6 item 09): collapsed by default, and the state is per tab (doc.propsOpen), not the old global settings.previewProps.
+T 'PP02 Properties starts collapsed, expands/collapses on its own; the summary takes keyboard focus; the state is kept per tab' $r ($r -eq '[false,true,true,true,true]')
 $r = J @'
 const s = preview.querySelector('details.preview-props summary'); s.focus(); window.__o = s.parentNode.open; return 1;
 '@
