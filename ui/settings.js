@@ -103,7 +103,7 @@ function loadSettings(saved) {
   // v2.0.2 had only the Cloud provider: someone who saved a key then keeps using it (translate.js).
   translateProviderUnset = !(saved && typeof saved === 'object' && typeof saved.translateProvider === 'string');
   if (!['markdown', 'plaintext'].includes(settings.newTabFormat)) settings.newTabFormat = 'markdown';
-  if (!['general', 'markdown', 'filetypes', 'validation', 'properties'].includes(settings.settingsTab)) settings.settingsTab = 'general';
+  if (!['general', 'markdown', 'filetypes', 'validation', 'properties', 'github'].includes(settings.settingsTab)) settings.settingsTab = 'general';
   {
     // Validated as a whole: a corrupt stored template falls back to the defaults and says why.
     const t = loadedPropertyTemplate(saved && typeof saved === 'object' ? saved.propertiesTemplate : undefined);
@@ -393,6 +393,7 @@ function openSettings() {
   refreshFileTypeStatus();
   if (typeof refreshTranslateKeyStatus === 'function') refreshTranslateKeyStatus();
   syncPropsPage();
+  if (typeof refreshGhsyncPage === 'function') refreshGhsyncPage();
   settingsEl.classList.remove('hidden');
   showSettingsTab(settings.settingsTab);
   const first = settingsEl.querySelector('.modal-body > section:not([hidden]) select, .modal-body > section:not([hidden]) input');
@@ -421,6 +422,8 @@ function resetSettings() {
   applySettings();
   syncSettingsForm();
   syncPropsPage();
+  // GitHub Sync keeps its own settings file; Reset turns it off and blanks it too.
+  if (typeof resetGhsync === 'function') resetGhsync();
   scheduleSessionSave();
 }
 
@@ -955,7 +958,7 @@ function wireFileTypes() {
 /* ---------- Settings pages (General / Markdown / File Types / Syntax Validation / Properties) ---------- */
 
 function showSettingsTab(tab, focusTab) {
-  if (!['general', 'markdown', 'filetypes', 'validation', 'properties'].includes(tab)) tab = 'general';
+  if (!['general', 'markdown', 'filetypes', 'validation', 'properties', 'github'].includes(tab)) tab = 'general';
   for (const b of settingsEl.querySelectorAll('.settings-tabs [role="tab"]')) {
     const on = b.dataset.tab === tab;
     b.setAttribute('aria-selected', String(on));

@@ -215,13 +215,13 @@ fn is_link_tag(t: &win::AttrTag) -> bool {
 }
 
 /// Whether `p` itself is a link (symbolic link, junction, mount point). Not followed.
-fn link_kind(p: &Path) -> std::io::Result<bool> {
+pub(crate) fn link_kind(p: &Path) -> std::io::Result<bool> {
     let f = open_raw(p, win::FILE_READ_ATTRIBUTES | win::SYNCHRONIZE, win::SHARE_READ | win::SHARE_WRITE | win::SHARE_DELETE, win::FLAG_OPEN_REPARSE_POINT)?;
     Ok(is_link_tag(&attr_tag(&f)?))
 }
 
 /// Lower-case comparison key of a path: no `\\?\` prefix, backslashes, no trailing backslash.
-fn key_of(s: &str) -> String {
+pub(crate) fn key_of(s: &str) -> String {
     let s = s.replace('/', "\\");
     let s = if let Some(r) = s.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{r}")

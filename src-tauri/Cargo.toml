@@ -19,13 +19,15 @@ winreg = "0.56"
 # Also already in the tree (Tauri uses them): adds "Open link in new window" etc. to WebView2's own
 # right-click menu for links in the editor.
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Security", "Win32_Security_Cryptography", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Security", "Win32_Security_Cryptography", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
 windows-core = "0.62"
 
 [features]
 # Test builds only: read release metadata and the update download from a local fixture
 # (NOTEPADMD_UPDATE_URL=file:///...) and log each request. Never enabled for distribution.
 update-fixture = []
+# Test builds only: lets GitHub Sync use local file:// remotes when NOTEPADMD_GHSYNC_FIXTURE=1.
+ghsync-fixture = []
 
 [[bin]]
 name = "notepad-md"

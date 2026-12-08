@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod fileio;
+mod ghsync;
 mod help;
 mod instance;
 mod linkmenu;
@@ -582,6 +583,12 @@ fn main() {
             vault::cmd_vault_test_faults,
             help::cmd_help_open,
             help::cmd_help_theme,
+            ghsync::cmd_ghsync_get,
+            ghsync::cmd_ghsync_set,
+            ghsync::cmd_ghsync_reset,
+            ghsync::cmd_ghsync_validate,
+            ghsync::cmd_ghsync_check,
+            ghsync::cmd_ghsync_cancel,
         ]))
         .setup(|app| {
             build_main_window(app)?;

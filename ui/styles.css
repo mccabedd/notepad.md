@@ -3627,3 +3627,97 @@ body.vault-dragging.vault-drop-no * {
 .preview .wikilink-live[contenteditable="false"] {
   cursor: pointer;
 }
+
+/* ---------- GitHub Sync ---------- */
+#tb-ghsync-group[hidden] {
+  display: none;
+}
+/* The supplied icon used as a mask, so it takes the toolbar's text colour in either theme. */
+.ghsync-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  -webkit-mask: url('icons/github-sync.png') center / contain no-repeat;
+  mask: url('icons/github-sync.png') center / contain no-repeat;
+}
+#tb-ghsync.busy .ghsync-icon {
+  animation: ghs-pulse 1s ease-in-out infinite alternate;
+}
+@keyframes ghs-pulse {
+  from { opacity: 1; }
+  to { opacity: 0.35; }
+}
+.modal-body .ghs-fields {
+  border: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.modal-body .ghs-fields:disabled {
+  opacity: 0.5;
+}
+.modal-body .ghs-row {
+  gap: 16px;
+  padding: 4px 0;
+}
+.modal-body .ghs-row > span:first-child {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.modal-body .ghs-desc {
+  color: var(--fg-muted);
+  font-size: 11.5px;
+}
+.modal-body .ghs-row input[type="text"] {
+  width: 300px;
+}
+.modal-body .ghs-folder {
+  display: inline-flex;
+  gap: 6px;
+}
+.modal-body .ghs-folder input[type="text"] {
+  width: 230px;
+}
+/* A toggle switch: a checkbox drawn as (O-) off / (-O) on. */
+.modal-body input.ghs-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: 0 0 auto;
+  position: relative;
+  width: 36px;
+  height: 20px;
+  margin: 0;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.modal-body input.ghs-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--fg-muted);
+  transition: left 0.15s;
+}
+.modal-body input.ghs-switch:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.modal-body input.ghs-switch:checked::after {
+  left: 18px;
+  background: #fff;
+}
+.modal-body input.ghs-switch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.modal-body input.ghs-switch:disabled {
+  cursor: default;
+}

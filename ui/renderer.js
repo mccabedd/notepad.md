@@ -4830,6 +4830,7 @@ async function init() {
 
   sessionReady = true;
   initVault();
+  initGhsync(); // async: loads its own settings; any start-up check runs a few seconds later
   scheduleSessionSave();
   startUpdatePolling(); // async: the first check runs a few seconds from now and never blocks start-up
 }

@@ -795,6 +795,7 @@ $r = J @'
 setToolbarVisible(true); const d = newUntitledDoc(); addDocAndActivate(d); setLayoutMode('edit-only'); await sleep(200); window.__tb = d;
 const tb = document.getElementById('toolbar'); const tok = [];
 for (const el of tb.children) {
+  if (el.hidden) continue; // optional groups that are off (GitHub Sync) are not part of the order
   if (el.classList.contains('tb-sep')) tok.push('|'); else if (el.classList.contains('tb-spacer')) tok.push('SPACER');
   else tok.push([...el.querySelectorAll('button')].map(b => b.dataset.cmd || ('h' + b.dataset.heading)).join(','));
 }

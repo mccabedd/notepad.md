@@ -72,6 +72,10 @@
       <button data-cmd="find-advanced" title="Advanced Find (Ctrl+Shift+F)"><svg viewBox="0 0 20 20" width="14" height="14"><circle cx="8.3" cy="8.3" r="5.3" fill="none" stroke="currentColor" stroke-width="1.5"/><line x1="12.5" y1="12.5" x2="17.5" y2="17.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M8.3 5.9v4.8M5.9 8.3h4.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button>
     </div>
     <div class="tb-sep tb-sep-end"></div>
+    <!-- GitHub Sync: only shown while it is turned on in Settings > GitHub Sync. -->
+    <div class="tb-group" id="tb-ghsync-group" hidden>
+      <button id="tb-ghsync" title="GitHub Sync: check status" aria-label="GitHub Sync: check status"><span class="ghsync-icon" aria-hidden="true"></span></button>
+    </div>
     <div class="tb-spacer"></div>
     <!-- Font size: its own group outside the ordered command sequence (Pack 6 item 12 compatibility
          decision), between the free space and Delete; Delete stays at the far right. -->
@@ -265,6 +269,7 @@
         <button role="tab" id="stab-filetypes" data-tab="filetypes" aria-controls="settings-body" aria-selected="false" tabindex="-1">File Types</button>
         <button role="tab" id="stab-validation" data-tab="validation" aria-controls="settings-body" aria-selected="false" tabindex="-1">Syntax Validation</button>
         <button role="tab" id="stab-properties" data-tab="properties" aria-controls="settings-body" aria-selected="false" tabindex="-1">Properties</button>
+        <button role="tab" id="stab-github" data-tab="github" aria-controls="settings-body" aria-selected="false" tabindex="-1">GitHub Sync</button>
       </div>
       <div class="modal-body" id="settings-body" role="tabpanel">
         <section>
@@ -383,6 +388,28 @@
           <h3>New documents</h3>
           <label class="check"><input type="checkbox" data-s="autoInsertProperties" /> Automatically insert Properties in new documents</label>
           <p class="note">A new Markdown tab (<kbd>Ctrl+N</kbd>, <b>File &gt; New</b> or the <b>+</b> beside the tabs) starts with the template above as its Properties, with the cursor below them. Plain Text tabs, files you open and tabs restored from your last session never get them. With no names in the template, nothing is added.</p>
+        </section>
+        <section data-tab="github" id="ghsync-page">
+          <h3>GitHub Sync</h3>
+          <div class="row ghs-row"><span><b>Enable GitHub Sync</b><span class="ghs-desc">Check one folder of a Git repository against its GitHub remote, using the Git already installed on this PC.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ghs-enabled" aria-label="Enable GitHub Sync" /></div>
+          <fieldset id="ghs-fields" class="ghs-fields">
+            <div class="row ghs-row"><label for="ghs-url">Remote URL</label><input type="text" id="ghs-url" spellcheck="false" autocomplete="off" placeholder="https://github.com/OWNER/REPO.git" /></div>
+            <p class="note error" id="ghs-url-err" role="alert" hidden></p>
+            <div class="row ghs-row"><label for="ghs-git">Git binary path</label><input type="text" id="ghs-git" spellcheck="false" autocomplete="off" placeholder="Found on PATH" /></div>
+            <p class="note">Set this to your Git binary location if Git cannot be found via your system PATH.</p>
+            <p class="note error" id="ghs-git-err" role="alert" hidden></p>
+            <div class="row ghs-row"><label for="ghs-folder">Local Repository Folder</label><span class="ghs-folder"><input type="text" id="ghs-folder" spellcheck="false" autocomplete="off" readonly placeholder="Not chosen" /><button id="ghs-browse">Browse...</button></span></div>
+            <p class="note">One folder and everything in it. It can be the repository itself or a folder inside it.</p>
+            <p class="note error" id="ghs-folder-err" role="alert" hidden></p>
+            <div class="row ghs-row"><span></span><span class="btns"><button id="ghs-test">Check settings</button></span></div>
+            <p class="note" id="ghs-status" role="status"></p>
+            <div class="row ghs-row"><span><b>Hide Success Message</b><span class="ghs-desc">Don't show a message when the check finds nothing to do.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ghs-hide-success" /></div>
+            <div class="row ghs-row"><span><b>Check status on startup</b><span class="ghs-desc">When the app starts, check whether GitHub has changes you don't have yet.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ghs-check-startup" /></div>
+            <div class="row ghs-row"><span><b>Auto sync on startup</b><span class="ghs-desc">Not active yet: syncing comes in a later update. Saved for then.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ghs-auto-startup" /></div>
+            <div class="row ghs-row"><span><b>Auto sync at interval</b><span class="ghs-desc">Minutes between syncs; 0 is off. Not active yet: saved for a later update.</span></span><input type="number" id="ghs-interval" min="0" max="10080" step="1" /></div>
+            <p class="note error" id="ghs-interval-err" role="alert" hidden></p>
+          </fieldset>
+          <p class="note">This version only checks: it fetches from GitHub into a temporary reference to compare, and never commits, pushes, pulls, merges or changes your files, branch, remote or Git settings. Sign-in is Git's own (Git Credential Manager or SSH keys); notepad.md never sees or stores a password or token.</p>
         </section>
       </div>
       <div class="modal-foot">
@@ -515,6 +542,7 @@
   <script src="extras.js"></script>
   <script src="translate.js"></script>
   <script src="vault.js"></script>
+  <script src="ghsync.js"></script>
   <script src="wikilinks.js"></script>
   <script src="preview-blocks.js"></script>
   <script src="renderer.js"></script>
