@@ -4,10 +4,10 @@ param(
     # NOTEPADMD_GHSYNC_FIXTURE=1. Part B is skipped when it isn't there. Never distribute it.
     [string]$FixtureExe = "F:\nmd-ghsync-fixture-target\release\notepad-md.exe"
 )
-# GitHub Sync, stage 1 (status only), end to end through the real UI.
-# The Git side (discovery, blocking rules, fetch into a temporary ref, counting) is tested in Rust
-# (src-tauri/src/ghsync/repo/tests.rs). This suite checks the settings page, the toolbar button and
-# the start-up check. Disposable repositories in the test folder only, a fake identity, no network:
+# GitHub Sync, stages 1 and 2 (status and push), end to end through the real UI.
+# The Git side (discovery, blocking rules, fetch into a temporary ref, counting, commit, journal,
+# guarded push) is tested in Rust (src-tauri/src/ghsync/repo/tests.rs and sync/tests.rs). This suite
+# checks the settings page, the toolbar Sync button, the status and start-up checks. Disposable repositories in the test folder only, a fake identity, no network:
 # part A never fetches (it only uses "Check settings" and checks that fail before any fetch), and
 # part B fetches from a local bare repository.
 $sp = . "$PSScriptRoot\testdir.ps1"
@@ -34,8 +34,9 @@ function W([string]$path, [string]$text) {
 $cfgFile = "$sp\appdata\github-sync.json"
 $wait = "const until = async (f, ms=15000) => { const t=Date.now(); while (!(await f()) && Date.now()-t < ms) await new Promise(r=>setTimeout(r,40)); return await f(); };"
 $toast = "const toastText = () => { const t = document.getElementById('app-toast'); return t && t.classList.contains('show') ? t.textContent : ''; }; const clearToast = () => { const t = document.getElementById('app-toast'); if (t) { t.textContent = ''; t.classList.remove('show'); } };"
-# Clicks the toolbar button and waits for the check to finish; returns the toast (or '').
-$click = "const clickCheck = async () => { clearToast(); document.getElementById('tb-ghsync').click(); const started = ghs.busy; await until(() => !ghs.busy, 60000); await new Promise(r=>setTimeout(r,60)); return (started ? '' : 'NOT-STARTED ') + toastText(); };"
+# A status check (as the start-up check runs it, but not quiet); returns the toast (or '').
+# clickSync clicks the toolbar button (a sync) and waits for it to finish.
+$click = "const clickCheck = async () => { clearToast(); const p = ghsCheck(false); const started = ghs.busy; await p; await until(() => !ghs.busy, 60000); await new Promise(r=>setTimeout(r,60)); return (started ? '' : 'NOT-STARTED ') + toastText(); }; const clickSync = async () => { clearToast(); document.getElementById('tb-ghsync').click(); const started = ghs.busy; await until(() => !ghs.busy, 60000); await new Promise(r=>setTimeout(r,60)); return (started ? '' : 'NOT-STARTED ') + toastText(); };"
 $setText = "const setText = async (id, v) => { const el = document.getElementById(id); el.value = v; el.dispatchEvent(new Event('change')); await new Promise(r=>setTimeout(r,250)); };"
 $get = "const cfg = () => invoke('cmd_ghsync_get');"
 $P = "$wait $toast $click $setText $get"
@@ -96,10 +97,10 @@ T 'A08 The repository is untouched (same HEAD, no new refs)' "$r / $(G $A rev-pa
 
 $r = J "$P await setText('ghs-url', 'https://github.com/example-owner/another-repo.git'); const st = document.getElementById('ghs-status'); st.textContent = ''; document.getElementById('ghs-test').click(); await until(() => !ghs.busy && st.textContent !== '' && st.textContent !== 'Checking...'); const s = document.getElementById('ghs-status'); return JSON.stringify([s.classList.contains('error'), s.textContent])"
 T 'A09 A remote that does not match is refused in plain words (no path, URL or Git output)' $r ($r -match '^\[true,"' -and $r -notmatch 'a-work|github\.com|fatal|ghsync')
-$r = J "$P return await clickCheck()"
-T 'A10 Toolbar check: refused before any fetch; the message has no path, URL or Git output' $r ($r -like 'GitHub Sync: *' -and $r -notmatch 'a-work|github\.com|fatal|NOT-STARTED')
+$r = J "$P return await clickSync()"
+T 'A10 Toolbar sync: refused before any fetch; the message has no path, URL or Git output' $r ($r -like 'GitHub Sync: *' -and $r -notmatch 'a-work|github\.com|fatal|NOT-STARTED')
 $r = J "$P closeSettings(); document.getElementById('tb-ghsync').click(); const busy1 = ghs.busy; document.getElementById('tb-ghsync').click(); await until(() => !ghs.busy, 60000); return JSON.stringify([busy1, document.getElementById('tb-ghsync').getAttribute('aria-busy')])"
-T 'A11 The button shows it is busy while checking, and is idle after' $r ($r -eq '[true,"false"]')
+T 'A11 The button shows it is busy while syncing, and is idle after' $r ($r -eq '[true,"false"]')
 
 $r = J "$P resetSettings(); await until(async () => !(await cfg()).enabled); const c = await cfg(); return JSON.stringify([c.enabled, c.remoteUrl, c.folder, $tbVisible])"
 T 'A12 Reset settings turns GitHub Sync off and blanks it' $r ($r -eq '[false,"","",false]')
@@ -157,6 +158,49 @@ if (-not (Test-Path $FixtureExe)) {
     G $W2 pull -q --ff-only 2>$null | Out-Null
     $r = J "$P openSettings(); document.getElementById('stab-github').click(); document.getElementById('ghs-hide-success').click(); await until(async () => (await cfg()).hideSuccess); closeSettings(); return await clickCheck()"
     T 'B04 Hide Success Message: no message when there is nothing to do' $r ($r -eq '')
+    $r = J "$P return await clickSync()"
+    T 'B04 Hide Success Message: no message after a sync with nothing to do' $r ($r -eq '')
+    $r = J "$P const r = await invoke('cmd_ghsync_set', { config: { ...(await cfg()), hideSuccess: false } }); await refreshGhsyncPage(); return JSON.stringify([Object.keys(r.errors), !document.getElementById('ghs-warning').hidden, document.getElementById('ghs-warning').textContent.includes('sent to GitHub')])"
+    T 'B08 The activation warning is shown while sync is on' $r ($r -eq '[[],true,true]')
+
+    # ---- Stage 2: the sync ----
+    $remoteBefore = (G $remote rev-parse main)
+    $headBefore = (G $W2 rev-parse HEAD)
+    W "$W2\Notes\note.md" "# note`nsynced`n"
+    W "$W2\Elsewhere\e.md" "changed outside`n"
+    $NJ = JS "$W2\Notes\note.md"
+    $r = J "$P await openPath('$NJ'); const d = getActive(); d.content += 'typed'; markDirty(d); const t = await clickSync(); d.content = d.savedContent; markDirty(d); return t"
+    T 'B09 An edited tab in the folder: refused before any Git runs' $r ($r -eq 'GitHub Sync: Save or close edited sync files first.')
+    T 'B09 Nothing changed: HEAD and GitHub as they were' "" (((G $W2 rev-parse HEAD) -eq $headBefore) -and ((G $remote rev-parse main) -eq $remoteBefore))
+
+    $r = J "$P return await clickSync()"
+    T 'B10 Sync: the folder change is committed and sent' $r ($r -eq 'GitHub Sync complete: 1 commit sent to GitHub.')
+    $head = (G $W2 rev-parse HEAD)
+    $files = (G $W2 diff-tree --no-commit-id --name-only -r "$headBefore" $head) -join ','
+    $st = (G $W2 status --porcelain) -join ','
+    $branch = (G $W2 symbolic-ref HEAD)
+    T 'B10 GitHub has the commit; it changes only the folder; the outside change stays uncommitted; same branch' "$files | $st | $branch" ((G $remote rev-parse main) -eq $head -and $files -eq 'Notes/note.md' -and $st -eq ' M Elsewhere/e.md' -and $branch -eq 'refs/heads/main')
+    $msg = (G $W2 log -1 --format=%s)
+    T 'B10 Commit message' $msg ($msg -eq 'Sync files with notepad.md')
+
+    $r = J "$P return await clickSync()"
+    T 'B11 Sync again: nothing to send' $r ($r -eq 'GitHub Sync complete. Nothing to send.')
+
+    G $W2 commit -q -am outside | Out-Null
+    $r = J "$P return await clickSync()"
+    T 'B12 A local commit outside the folder: nothing is pushed' $r ($r -like 'GitHub Sync: A local commit changes files outside the sync folder*' -and (G $remote rev-parse main) -eq $head)
+    G $W2 reset -q --hard $head | Out-Null
+
+    # An interrupted sync (a journal this run can't resolve) blocks until cleared in Settings.
+    $journal = "$sp\appdata\github-sync\work\journal.json"
+    W $journal "{not json"
+    $r = J "$P return await clickSync()"
+    T 'B13 Interrupted sync: recovery required' $r ($r -like 'GitHub Sync: Sync interrupted. Recovery required*')
+    $r = J "$P openSettings(); document.getElementById('stab-github').click(); const row = document.getElementById('ghs-recovery-row'); const shown = !row.hidden; document.getElementById('ghs-clear-recovery').click(); await until(() => row.hidden); closeSettings(); return JSON.stringify([shown, row.hidden])"
+    T 'B13 Clear recovery: the button is shown, and clearing hides it' $r ($r -eq '[true,true]')
+    T 'B13 The journal is set aside, not deleted' "" (-not (Test-Path $journal) -and (Test-Path "$journal.bak"))
+    $r = J "$P return await clickSync()"
+    T 'B13 Syncing works again' $r ($r -eq 'GitHub Sync complete. Nothing to send.')
 
     # Start-up check: shows a message only when GitHub has something new.
     $r = J "$P const r = await invoke('cmd_ghsync_set', { config: { ...(await cfg()), checkOnStartup: true, hideSuccess: false } }); return JSON.stringify(Object.keys(r.errors))"
@@ -164,6 +208,7 @@ if (-not (Test-Path $FixtureExe)) {
     Start-App $fx $null -KeepSession
     $r = J "$P await new Promise(r=>setTimeout(r,7000)); await until(() => !ghs.busy); return toastText()"
     T 'B05 Start-up check, up to date: stays quiet' $r ($r -eq '')
+    G $O pull -q --ff-only 2>$null | Out-Null
     W "$O\Notes\remote2.md" "again`n"
     G $O add -A | Out-Null
     G $O commit -q -m remote2 | Out-Null

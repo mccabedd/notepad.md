@@ -589,6 +589,8 @@ fn main() {
             ghsync::cmd_ghsync_validate,
             ghsync::cmd_ghsync_check,
             ghsync::cmd_ghsync_cancel,
+            ghsync::cmd_ghsync_sync,
+            ghsync::cmd_ghsync_clear_recovery,
         ]))
         .setup(|app| {
             build_main_window(app)?;

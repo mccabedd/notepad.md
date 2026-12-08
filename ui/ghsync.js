@@ -1,8 +1,8 @@
-/* ---------- GitHub Sync (stage 1: status only) ----------
- * The settings page, the toolbar button and the start-up check. Everything Git-related runs in the
- * Rust side (src-tauri/src/ghsync); this file only shows its settings and its reports. The settings
- * live in their own file there (not in the general settings), so nothing here is saved with them.
- * Nothing here commits, pushes, pulls or merges. */
+/* ---------- GitHub Sync (stage 2: status and push) ----------
+ * The settings page, the toolbar Sync button and the start-up status check. Everything Git-related
+ * runs in the Rust side (src-tauri/src/ghsync); this file only shows its settings and its reports.
+ * The settings live in their own file there (not in the general settings), so nothing here is saved
+ * with them. Nothing here saves documents: a sync refuses while an edited tab is in the folder. */
 
 const ghs = {
   cfg: null, // the saved config, as the Rust side last returned it
@@ -41,6 +41,7 @@ function ghsSyncForm() {
   ghsEl('ghs-auto-startup').checked = c.autoSyncOnStartup;
   ghsEl('ghs-interval').value = String(c.intervalMinutes);
   ghsEl('ghs-fields').disabled = !c.enabled;
+  ghsEl('ghs-warning').hidden = !c.enabled;
   ghsSyncToolbar();
 }
 
@@ -50,6 +51,23 @@ function ghsSyncToolbar() {
   const b = ghsEl('tb-ghsync');
   b.classList.toggle('busy', ghs.busy);
   b.setAttribute('aria-busy', String(ghs.busy));
+}
+
+/* An interrupted sync left a journal: shown until the user clears it. */
+function ghsShowRecovery(r) {
+  if (r && r.code === 'recovery_required') ghsEl('ghs-recovery-row').hidden = false;
+  else if (r && r.ok) ghsEl('ghs-recovery-row').hidden = true;
+}
+
+async function ghsClearRecovery() {
+  try {
+    await invoke('cmd_ghsync_clear_recovery');
+  } catch (_) {
+    ghsStatus('The recovery note could not be cleared.', true);
+    return;
+  }
+  ghsEl('ghs-recovery-row').hidden = true;
+  ghsStatus('Recovery cleared. Sync again when the repository is ready.');
 }
 
 function ghsReadForm() {
@@ -144,6 +162,7 @@ async function ghsValidate() {
     ghsSyncToolbar();
     ghsEl('ghs-test').disabled = false;
   }
+  ghsShowRecovery(r);
   if (r.stale) return ghsStatus('The settings changed during the check. Try again.');
   if (r.ok) ghsStatus(`${r.message} ${ghsScopeText(r)}`);
   else ghsStatus(r.message, true);
@@ -165,6 +184,7 @@ async function ghsCheck(quiet) {
     ghs.busy = false;
     ghsSyncToolbar();
   }
+  ghsShowRecovery(r);
   if (r.stale || r.code === 'disabled' || r.code === 'cancelled') return;
   if (!r.ok) {
     showToast(`GitHub Sync: ${r.message}`, 5000);
@@ -174,6 +194,42 @@ async function ghsCheck(quiet) {
   if (nothingToDo && (quiet || ghs.cfg.hideSuccess)) return;
   if (quiet && r.state !== 'behind' && r.state !== 'diverged') return;
   showToast(`GitHub Sync: ${r.message}`, nothingToDo ? 2500 : 5000);
+}
+
+/* The sync: commits the folder's saved changes and pushes them. Open tabs with unsaved changes are
+ * passed along; if any is inside the folder, nothing runs (the app never saves for you). */
+async function ghsSync() {
+  if (!ghs.cfg || !ghs.cfg.enabled) return;
+  if (ghs.busy) return;
+  clearTimeout(ghs.startupTimer);
+  const dirtyPaths = docs.filter((d) => d.dirty && d.path).map((d) => d.path);
+  ghs.busy = true;
+  ghsSyncToolbar();
+  showToast('GitHub Sync: Synchronising...', 60000);
+  let r;
+  try {
+    r = await invoke('cmd_ghsync_sync', { dirtyPaths });
+  } catch (_) {
+    r = { ok: false, code: 'failed', message: 'The sync failed.' };
+  } finally {
+    ghs.busy = false;
+    ghsSyncToolbar();
+  }
+  ghsShowRecovery(r);
+  if (r.code === 'disabled' || r.code === 'cancelled') {
+    showToast('GitHub Sync: Stopped.', 1500);
+    return;
+  }
+  if (!r.ok) {
+    showToast(`GitHub Sync: ${r.message}`, 7000);
+    return;
+  }
+  if (ghs.cfg.hideSuccess) {
+    const t = document.getElementById('app-toast');
+    if (t) t.classList.remove('show');
+    return;
+  }
+  showToast(r.code === 'up_to_date' ? 'GitHub Sync complete. Nothing to send.' : `${r.message}`, 3000);
 }
 
 async function ghsBrowse() {
@@ -204,7 +260,8 @@ function wireGhsync() {
   }
   ghsEl('ghs-browse').addEventListener('click', ghsBrowse);
   ghsEl('ghs-test').addEventListener('click', ghsValidate);
-  ghsEl('tb-ghsync').addEventListener('click', () => ghsCheck(false));
+  ghsEl('tb-ghsync').addEventListener('click', ghsSync);
+  ghsEl('ghs-clear-recovery').addEventListener('click', ghsClearRecovery);
 }
 
 /* Called once from init(): loads the settings, shows the toolbar button if sync is on, and (if

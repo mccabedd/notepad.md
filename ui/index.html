@@ -74,7 +74,7 @@
     <div class="tb-sep tb-sep-end"></div>
     <!-- GitHub Sync: only shown while it is turned on in Settings > GitHub Sync. -->
     <div class="tb-group" id="tb-ghsync-group" hidden>
-      <button id="tb-ghsync" title="GitHub Sync: check status" aria-label="GitHub Sync: check status"><span class="ghsync-icon" aria-hidden="true"></span></button>
+      <button id="tb-ghsync" title="GitHub Sync: sync now" aria-label="GitHub Sync: sync now"><span class="ghsync-icon" aria-hidden="true"></span></button>
     </div>
     <div class="tb-spacer"></div>
     <!-- Font size: its own group outside the ordered command sequence (Pack 6 item 12 compatibility
@@ -391,7 +391,8 @@
         </section>
         <section data-tab="github" id="ghsync-page">
           <h3>GitHub Sync</h3>
-          <div class="row ghs-row"><span><b>Enable GitHub Sync</b><span class="ghs-desc">Check one folder of a Git repository against its GitHub remote, using the Git already installed on this PC.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ghs-enabled" aria-label="Enable GitHub Sync" /></div>
+          <div class="row ghs-row"><span><b>Enable GitHub Sync</b><span class="ghs-desc">Sync one folder of a Git repository with its GitHub remote, using the Git already installed on this PC.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ghs-enabled" aria-label="Enable GitHub Sync" /></div>
+          <p class="note ghs-warning" id="ghs-warning" hidden>When you sync, saved files in the chosen folder are committed and sent to GitHub, along with commits already made on the branch. Files outside the folder are never committed.</p>
           <fieldset id="ghs-fields" class="ghs-fields">
             <div class="row ghs-row"><label for="ghs-url">Remote URL</label><input type="text" id="ghs-url" spellcheck="false" autocomplete="off" placeholder="https://github.com/OWNER/REPO.git" /></div>
             <p class="note error" id="ghs-url-err" role="alert" hidden></p>
@@ -403,9 +404,10 @@
             <p class="note error" id="ghs-folder-err" role="alert" hidden></p>
             <div class="row ghs-row"><span></span><span class="btns"><button id="ghs-test">Check settings</button></span></div>
             <p class="note" id="ghs-status" role="status"></p>
-            <div class="row ghs-row"><span><b>Hide Success Message</b><span class="ghs-desc">Don't show a message when the check finds nothing to do.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ghs-hide-success" /></div>
+            <div class="row ghs-row" id="ghs-recovery-row" hidden><span><b>Sync interrupted</b><span class="ghs-desc">Check the repository with Git first. Clearing lets syncing start again; it changes nothing in the repository.</span></span><span class="btns"><button id="ghs-clear-recovery">Clear recovery</button></span></div>
+            <div class="row ghs-row"><span><b>Hide Success Message</b><span class="ghs-desc">Don't show a message when a sync succeeds or a check finds nothing to do.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ghs-hide-success" /></div>
             <div class="row ghs-row"><span><b>Check status on startup</b><span class="ghs-desc">When the app starts, check whether GitHub has changes you don't have yet.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ghs-check-startup" /></div>
-            <div class="row ghs-row"><span><b>Auto sync on startup</b><span class="ghs-desc">Not active yet: syncing comes in a later update. Saved for then.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ghs-auto-startup" /></div>
+            <div class="row ghs-row"><span><b>Auto sync on startup</b><span class="ghs-desc">Not active yet: saved for a later update.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ghs-auto-startup" /></div>
             <div class="row ghs-row"><span><b>Auto sync at interval</b><span class="ghs-desc">Minutes between syncs; 0 is off. Not active yet: saved for a later update.</span></span><input type="number" id="ghs-interval" min="0" max="10080" step="1" /></div>
             <p class="note error" id="ghs-interval-err" role="alert" hidden></p>
           </fieldset>

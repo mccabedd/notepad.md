@@ -16,8 +16,8 @@ use serde::Serialize;
 use super::run::{Git, Output, RunError};
 use super::url::{self, RepoUrl};
 
-const LOCAL: Duration = Duration::from_secs(30);
-const NETWORK: Duration = Duration::from_secs(120);
+pub(super) const LOCAL: Duration = Duration::from_secs(30);
+pub(super) const NETWORK: Duration = Duration::from_secs(120);
 const TEMP_NS: &str = "refs/notepadmd/sync/";
 
 /// What the page is told. `message` is plain text with no paths, URLs or Git output.
@@ -41,6 +41,10 @@ pub struct Report {
     pub outside_changes: u32,
     /// Settings changed while the check ran: the page should ignore this result.
     pub stale: bool,
+    /// Sync only: a commit of the folder's changes was made on the local branch.
+    pub committed: bool,
+    /// Sync only: commits sent to GitHub.
+    pub pushed: u32,
 }
 
 impl Report {
@@ -58,18 +62,21 @@ pub fn run_error(e: RunError) -> Report {
     }
 }
 
-struct Ctx<'a> {
-    git: &'a Git,
-    cancel: &'a AtomicBool,
+pub(super) struct Ctx<'a> {
+    pub git: &'a Git,
+    pub cancel: &'a AtomicBool,
 }
 
 impl Ctx<'_> {
-    fn git(&self, cwd: &Path, args: &[&str], timeout: Duration) -> Result<Output, Report> {
+    pub fn git(&self, cwd: &Path, args: &[&str], timeout: Duration) -> Result<Output, Report> {
+        self.git_env(cwd, args, &[], timeout)
+    }
+    pub fn git_env(&self, cwd: &Path, args: &[&str], env: &[(&str, &OsStr)], timeout: Duration) -> Result<Output, Report> {
         let a: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-        self.git.run(cwd, &a, &[], timeout, self.cancel).map_err(run_error)
+        self.git.run(cwd, &a, env, timeout, self.cancel).map_err(run_error)
     }
     /// Runs and requires exit code 0; stdout as UTF-8.
-    fn text(&self, cwd: &Path, args: &[&str]) -> Result<String, Report> {
+    pub fn text(&self, cwd: &Path, args: &[&str]) -> Result<String, Report> {
         let o = self.git(cwd, args, LOCAL)?;
         if o.code != Some(0) {
             return Err(Report::blocked("git_failed", "Git couldn't read the repository."));
@@ -102,7 +109,7 @@ fn parse_config(raw: &[u8]) -> Vec<(String, String, String)> {
     out
 }
 
-fn truthy(v: &str) -> bool {
+pub(super) fn truthy(v: &str) -> bool {
     matches!(v.to_ascii_lowercase().as_str(), "true" | "yes" | "on" | "1" | "")
 }
 
@@ -139,19 +146,23 @@ fn blocked_setting(scope: &str, key: &str, value: &str) -> Option<&'static str> 
     None
 }
 
-struct Found {
-    top: PathBuf,
-    prefix: String,
-    branch: String,
-    head: String,
-    remote_name: String,
-    remote_url: String,
-    remote_branch: String,
-    ignore_case: bool,
+pub(super) struct Found {
+    pub top: PathBuf,
+    pub git_dir: PathBuf,
+    pub common: PathBuf,
+    pub prefix: String,
+    pub branch: String,
+    pub head: String,
+    pub remote_name: String,
+    pub remote_url: String,
+    pub remote_branch: String,
+    pub ignore_case: bool,
+    /// Repository config as (scope, key, value), for checks only the sync needs.
+    pub config: Vec<(String, String, String)>,
 }
 
 /// Everything short of the network. Read-only.
-fn discover(c: &Ctx, folder: &Path, setting: &RepoUrl) -> Result<Found, Report> {
+pub(super) fn discover(c: &Ctx, folder: &Path, setting: &RepoUrl) -> Result<Found, Report> {
     let fs = folder.to_string_lossy().to_string();
     if !folder.is_dir() {
         return Err(Report::blocked("folder_missing", "The Local Repository Folder doesn't exist."));
@@ -308,11 +319,23 @@ fn discover(c: &Ctx, folder: &Path, setting: &RepoUrl) -> Result<Found, Report> 
         }
     }
 
-    Ok(Found { top, prefix, branch, head, remote_name: remote_name.clone(), remote_url: remote_urls[0].clone(), remote_branch, ignore_case })
+    Ok(Found {
+        top,
+        git_dir,
+        common,
+        prefix,
+        branch,
+        head,
+        remote_name: remote_name.clone(),
+        remote_url: remote_urls[0].clone(),
+        remote_branch,
+        ignore_case,
+        config: cfg,
+    })
 }
 
 /// Counts uncommitted changes (porcelain v2 records) inside and outside the selected folder.
-fn count_changes(raw: &[u8], prefix: &str, ignore_case: bool) -> (u32, u32) {
+pub(super) fn count_changes(raw: &[u8], prefix: &str, ignore_case: bool) -> (u32, u32) {
     let (mut inside, mut outside) = (0u32, 0u32);
     let in_scope = |p: &str| {
         if prefix.is_empty() {
@@ -342,7 +365,7 @@ fn count_changes(raw: &[u8], prefix: &str, ignore_case: bool) -> (u32, u32) {
     (inside, outside)
 }
 
-fn classify_fetch_error(stderr: &[u8]) -> Report {
+pub(super) fn classify_fetch_error(stderr: &[u8]) -> Report {
     let e = String::from_utf8_lossy(stderr).to_ascii_lowercase();
     let any = |xs: &[&str]| xs.iter().any(|x| e.contains(x));
     if any(&["couldn't find remote ref", "could not find remote ref"]) {
@@ -394,24 +417,13 @@ pub fn check(git: &Git, setting: &RepoUrl, folder: &Path, network: bool, cancel:
         Ok(f) => f,
         Err(r) => return r,
     };
-    let mut rep = Report {
-        ok: true,
-        code: "ok",
-        branch: Some(f.branch.clone()),
-        remote_branch: Some(f.remote_branch.clone()),
-        remote_name: Some(f.remote_name.clone()),
-        scope: Some(f.prefix.clone()),
-        ..Default::default()
-    };
+    let mut rep = base_report(&f);
 
-    let o = match c.git(&f.top, &["status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none"], LOCAL) {
+    let o = match status_raw(&c, &f) {
         Ok(o) => o,
         Err(r) => return r,
     };
-    if o.code != Some(0) {
-        return Report::blocked("git_failed", "Git couldn't read the repository's status.");
-    }
-    (rep.changes, rep.outside_changes) = count_changes(&o.stdout, &f.prefix, f.ignore_case);
+    (rep.changes, rep.outside_changes) = count_changes(&o, &f.prefix, f.ignore_case);
 
     if !network {
         rep.code = "ready";
@@ -419,6 +431,42 @@ pub fn check(git: &Git, setting: &RepoUrl, folder: &Path, network: bool, cancel:
         return rep;
     }
 
+    let remote = match fetch_remote(&c, &f) {
+        Ok(r) => r,
+        Err(r) => return r,
+    };
+    if let Err(r) = relate(&c, &f, &remote, &mut rep) {
+        return r;
+    }
+    rep.message = describe(&rep);
+    rep
+}
+
+pub(super) fn base_report(f: &Found) -> Report {
+    Report {
+        ok: true,
+        code: "ok",
+        branch: Some(f.branch.clone()),
+        remote_branch: Some(f.remote_branch.clone()),
+        remote_name: Some(f.remote_name.clone()),
+        scope: Some(f.prefix.clone()),
+        ..Default::default()
+    }
+}
+
+/// Full porcelain v2 status of the whole working tree (NUL-separated records).
+pub(super) fn status_raw(c: &Ctx, f: &Found) -> Result<Vec<u8>, Report> {
+    let o = c.git(&f.top, &["status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none"], LOCAL)?;
+    if o.code != Some(0) {
+        return Err(Report::blocked("git_failed", "Git couldn't read the repository's status."));
+    }
+    Ok(o.stdout)
+}
+
+/// Fetches the remote branch into a temporary ref, reads the commit it points at, and deletes the
+/// ref again. The branch, FETCH_HEAD, remote-tracking refs and tags are not touched.
+pub(super) fn fetch_remote(c: &Ctx, f: &Found) -> Result<String, Report> {
+    let git = c.git;
     let temp = temp_ref_name();
     let spec = format!("refs/heads/{}:{temp}", f.remote_branch);
     let fetched = c.git(
@@ -449,21 +497,22 @@ pub fn check(git: &Git, setting: &RepoUrl, folder: &Path, network: bool, cancel:
         _ => None,
     };
     cleanup(git, &f.top, &temp, remote_head.as_deref());
-    let remote = match (fetched, remote_head) {
-        (Err(r), _) => return r,
-        (Ok(o), _) if o.code != Some(0) => return classify_fetch_error(&o.stderr),
-        (Ok(_), Some(r)) if r.len() == 40 => r,
-        _ => return Report::blocked("fetch_failed", "Fetching from GitHub failed."),
-    };
+    match (fetched, remote_head) {
+        (Err(r), _) => Err(r),
+        (Ok(o), _) if o.code != Some(0) => Err(classify_fetch_error(&o.stderr)),
+        (Ok(_), Some(r)) if r.len() == 40 => Ok(r),
+        _ => Err(Report::blocked("fetch_failed", "Fetching from GitHub failed.")),
+    }
+}
 
+/// Sets state, ahead and behind for the local commit against `remote`.
+pub(super) fn relate(c: &Ctx, f: &Found, remote: &str, rep: &mut Report) -> Result<(), Report> {
     if remote == f.head {
         rep.state = Some("equal");
+        (rep.ahead, rep.behind) = (0, 0);
     } else {
         let range = format!("{}...{}", f.head, remote);
-        let s = match c.text(&f.top, &["rev-list", "--left-right", "--count", &range, "--"]) {
-            Ok(s) => s,
-            Err(r) => return r,
-        };
+        let s = c.text(&f.top, &["rev-list", "--left-right", "--count", &range, "--"])?;
         let mut n = s.split_whitespace().map(|x| x.parse::<u32>().unwrap_or(0));
         rep.ahead = n.next().unwrap_or(0);
         rep.behind = n.next().unwrap_or(0);
@@ -474,8 +523,7 @@ pub fn check(git: &Git, setting: &RepoUrl, folder: &Path, network: bool, cancel:
             _ => "diverged",
         });
     }
-    rep.message = describe(&rep);
-    rep
+    Ok(())
 }
 
 /// Deletes the temporary ref. Uses a fresh cancel flag: cleanup must run even after a cancel.
@@ -488,11 +536,11 @@ fn cleanup(git: &Git, top: &Path, temp: &str, expected: Option<&str>) {
     let _ = git.run(top, &args, &[], LOCAL, &never);
 }
 
-fn plural(n: u32, one: &str, many: &str) -> String {
+pub(super) fn plural(n: u32, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-fn describe(r: &Report) -> String {
+pub(super) fn describe(r: &Report) -> String {
     let mut m = match r.state {
         Some("equal") => "Up to date with GitHub.".to_string(),
         Some("ahead") => format!("{} not on GitHub yet.", plural(r.ahead, "local commit", "local commits")),
@@ -509,4 +557,4 @@ fn describe(r: &Report) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

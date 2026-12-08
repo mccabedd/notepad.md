@@ -7,27 +7,27 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 static N: AtomicU32 = AtomicU32::new(0);
 
-struct Fx {
-    root: PathBuf,
-    work: PathBuf,
-    remote_url: String,
-    branch: String,
-    folder_name: String,
+pub(crate) struct Fx {
+    pub root: PathBuf,
+    pub work: PathBuf,
+    pub remote_url: String,
+    pub branch: String,
+    pub folder_name: String,
 }
 
-fn git_exe() -> Option<PathBuf> {
+pub(crate) fn git_exe() -> Option<PathBuf> {
     super::super::resolve_git("").ok()
 }
 
 /// Plain Git for building fixtures (not the supervised runner under test).
-fn sh(cwd: &Path, args: &[&str]) -> String {
+pub(crate) fn sh(cwd: &Path, args: &[&str]) -> String {
     let out = sh_raw(cwd, args);
     assert!(out.status.success(), "git {args:?} in {cwd:?}: {:?} {}", out.status, String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
 /// No console (CREATE_NO_WINDOW), like the app's runner: a console Ctrl+C event can't reach it.
-fn sh_raw(cwd: &Path, args: &[&str]) -> std::process::Output {
+pub(crate) fn sh_raw(cwd: &Path, args: &[&str]) -> std::process::Output {
     use std::os::windows::process::CommandExt;
     Command::new(git_exe().unwrap())
         .creation_flags(0x0800_0000)
@@ -43,12 +43,12 @@ fn sh_raw(cwd: &Path, args: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
-fn write(p: &Path, s: &str) {
+pub(crate) fn write(p: &Path, s: &str) {
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::fs::write(p, s).unwrap();
 }
 
-fn fixture_named(branch: &str, folder: &str) -> Option<Fx> {
+pub(crate) fn fixture_named(branch: &str, folder: &str) -> Option<Fx> {
     git_exe()?;
     let root = std::env::temp_dir().join(format!("nmd-ghsync-fx-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
     let _ = std::fs::remove_dir_all(&root);
@@ -68,15 +68,15 @@ fn fixture_named(branch: &str, folder: &str) -> Option<Fx> {
     Some(Fx { root, work, remote_url, branch: branch.into(), folder_name: folder.into() })
 }
 
-fn fixture() -> Option<Fx> {
+pub(crate) fn fixture() -> Option<Fx> {
     fixture_named("main", "Github")
 }
 
 impl Fx {
-    fn folder(&self) -> PathBuf {
+    pub fn folder(&self) -> PathBuf {
         self.work.join(&self.folder_name)
     }
-    fn check(&self, network: bool) -> Report {
+    pub fn check(&self, network: bool) -> Report {
         self.check_url(&self.remote_url.clone(), network)
     }
     fn check_url(&self, u: &str, network: bool) -> Report {
@@ -87,7 +87,7 @@ impl Fx {
         check(&git, &setting, &self.folder(), network, &AtomicBool::new(false))
     }
     /// A second clone that pushes one commit to the remote.
-    fn push_from_elsewhere(&self, name: &str) {
+    pub fn push_from_elsewhere(&self, name: &str) {
         let other = self.root.join(format!("other-{name}"));
         sh(&self.root, &["clone", "-q", "-b", &self.branch, &self.remote_url, other.to_str().unwrap()]);
         write(&other.join(&self.folder_name).join(format!("{name}.md")), "from elsewhere\n");
@@ -95,13 +95,13 @@ impl Fx {
         sh(&other, &["commit", "-q", "-m", name]);
         sh(&other, &["push", "-q", "origin", &self.branch]);
     }
-    fn commit_here(&self, name: &str) {
+    pub fn commit_here(&self, name: &str) {
         write(&self.folder().join(format!("{name}.md")), "here\n");
         sh(&self.work, &["add", "-A"]);
         sh(&self.work, &["commit", "-q", "-m", name]);
     }
     /// Everything a status check must leave alone.
-    fn snapshot(&self) -> (String, Vec<u8>, Vec<u8>, String, String) {
+    pub fn snapshot(&self) -> (String, Vec<u8>, Vec<u8>, String, String) {
         let g = self.work.join(".git");
         (
             sh(&self.work, &["for-each-ref", "--format=%(refname) %(objectname)"]),

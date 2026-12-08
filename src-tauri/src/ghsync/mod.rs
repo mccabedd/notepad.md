@@ -1,4 +1,5 @@
-//! GitHub Sync, stage 1: settings and a read-only status check.
+//! GitHub Sync: settings, a read-only status check (stage 1) and a sync that commits the folder's
+//! changes and pushes them (stage 2, see sync.rs).
 //!
 //! - Off by default. While it is off no Git command runs at all (the check, validation and the
 //!   startup check all refuse before resolving Git).
@@ -17,6 +18,7 @@
 
 mod repo;
 mod run;
+mod sync;
 mod url;
 
 use std::path::{Path, PathBuf};
@@ -248,10 +250,26 @@ fn prepare_git(cfg: &Config, cancel: &AtomicBool) -> Result<Git, Report> {
 
 /* ---------------- the check ---------------- */
 
+#[derive(Clone, Copy, PartialEq)]
+enum Job {
+    Validate,
+    Check,
+    Sync,
+}
+
+fn sync_paths() -> Result<sync::Paths, Report> {
+    let base = data_dir().map_err(|m| Report::blocked("internal", &m))?.join("github-sync");
+    Ok(sync::Paths { work: base.join("work"), guard: base.join("push-guard"), leases: base.join("leases") })
+}
+
 fn run_check(network: bool) -> Report {
+    run_job(if network { Job::Check } else { Job::Validate })
+}
+
+fn run_job(job: Job) -> Report {
     let s = state();
     if s.busy.swap(true, Ordering::SeqCst) {
-        return Report::blocked("busy", "A GitHub Sync check is already running.");
+        return Report::blocked("busy", "GitHub Sync is already running.");
     }
     struct Release;
     impl Drop for Release {
@@ -267,14 +285,14 @@ fn run_check(network: bool) -> Report {
     };
     let generation = s.generation.load(Ordering::SeqCst);
     let cfg = current();
-    let mut report = check_with(&cfg, network, &cancel);
+    let mut report = check_with(&cfg, job, &cancel);
     if s.generation.load(Ordering::SeqCst) != generation {
         report.stale = true;
     }
     report
 }
 
-fn check_with(cfg: &Config, network: bool, cancel: &AtomicBool) -> Report {
+fn check_with(cfg: &Config, job: Job, cancel: &AtomicBool) -> Report {
     if !cfg.enabled {
         return Report::blocked("disabled", "GitHub Sync is turned off.");
     }
@@ -287,11 +305,22 @@ fn check_with(cfg: &Config, network: bool, cancel: &AtomicBool) -> Report {
     if cfg.folder.is_empty() {
         return Report::blocked("no_folder", "Choose the Local Repository Folder in Settings > GitHub Sync.");
     }
+    let paths = match sync_paths() {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    // An interrupted sync blocks checks too, until it is resolved.
+    if job != Job::Sync && paths.journal().exists() {
+        return sync::recovery_report();
+    }
     let git = match prepare_git(cfg, cancel) {
         Ok(g) => g,
         Err(r) => return r,
     };
-    repo::check(&git, &remote, Path::new(&cfg.folder), network, cancel)
+    match job {
+        Job::Sync => sync::sync(&git, &remote, Path::new(&cfg.folder), &paths, cancel),
+        _ => repo::check(&git, &remote, Path::new(&cfg.folder), job == Job::Check, cancel),
+    }
 }
 
 /* ---------------- commands (main window only) ---------------- */
@@ -372,6 +401,34 @@ pub async fn cmd_ghsync_check(window: tauri::WebviewWindow) -> Result<Report, St
     tauri::async_runtime::spawn_blocking(|| run_check(true)).await.map_err(|_| "The check failed.".to_string())
 }
 
+/// Commits the sync folder's saved changes and pushes them. `dirty_paths` are the open tabs with
+/// unsaved changes; if any is inside the folder nothing runs (the app never saves for the user).
+#[tauri::command]
+pub async fn cmd_ghsync_sync(window: tauri::WebviewWindow, dirty_paths: Vec<String>) -> Result<Report, String> {
+    main_only(&window)?;
+    let cfg = current();
+    if cfg.enabled && !cfg.folder.is_empty() && dirty_paths.iter().any(|p| sync::path_inside(Path::new(&cfg.folder), p)) {
+        return Ok(Report::blocked("unsaved", "Save or close edited sync files first."));
+    }
+    tauri::async_runtime::spawn_blocking(|| run_job(Job::Sync)).await.map_err(|_| "The sync failed.".to_string())
+}
+
+/// After an interrupted sync the user checks the repository themselves; this sets the journal
+/// aside (kept as journal.json.bak) so syncing can start again.
+#[tauri::command]
+pub fn cmd_ghsync_clear_recovery(window: tauri::WebviewWindow) -> Result<(), String> {
+    main_only(&window)?;
+    if state().busy.load(Ordering::SeqCst) {
+        return Err("GitHub Sync is running.".into());
+    }
+    let paths = sync_paths().map_err(|r| r.message)?;
+    let j = paths.journal();
+    if j.exists() {
+        std::fs::rename(&j, paths.work.join("journal.json.bak")).map_err(|_| "The recovery note couldn't be cleared.".to_string())?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn cmd_ghsync_cancel(window: tauri::WebviewWindow) -> Result<(), String> {
     main_only(&window)?;
@@ -431,7 +488,7 @@ mod tests {
     fn disabled_runs_no_git() {
         // A Git path that would fail loudly if it were ever resolved: disabled must stop first.
         let c = Config { enabled: false, git_path: "C:\\nowhere-at-all\\git.exe".into(), ..Config::default() };
-        let r = check_with(&c, true, &AtomicBool::new(false));
+        let r = check_with(&c, Job::Check, &AtomicBool::new(false));
         assert_eq!(r.code, "disabled");
     }
 }
