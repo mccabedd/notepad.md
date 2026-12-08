@@ -259,7 +259,7 @@ enum Job {
 
 fn sync_paths() -> Result<sync::Paths, Report> {
     let base = data_dir().map_err(|m| Report::blocked("internal", &m))?.join("github-sync");
-    Ok(sync::Paths { work: base.join("work"), guard: base.join("push-guard"), leases: base.join("leases") })
+    Ok(sync::Paths { work: base.join("work"), guard: base.join("push-guard"), leases: base.join("leases"), recovery: base.join("recovery") })
 }
 
 fn run_check(network: bool) -> Report {

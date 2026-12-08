@@ -9,8 +9,11 @@
 //! - Push T to the same branch on GitHub without force, guarded by a pre-push hook of the app's own
 //!   that refuses unless GitHub's branch is still exactly the commit that was fetched (R).
 //!
-//! It refuses (and changes nothing) when GitHub has commits the branch doesn't have (pulling comes
-//! later), when a commit to be pushed touches anything outside the folder, when something in the
+//! When GitHub has commits the branch doesn't have and the folder has no local changes, they are
+//! pulled (see `pull`): each is proved to touch only the folder, the files are checked against
+//! the old commit and changed through handles held open, and the branch moves only after that.
+//! A deleted file is kept in the app's recovery folder. Otherwise it refuses (and changes
+//! nothing) when GitHub has commits the branch doesn't have, when a commit to be pushed touches anything outside the folder, when something in the
 //! folder is staged, and when an open tab with unsaved changes is inside the folder.
 //!
 //! Before the branch and index are changed, a journal is written to the app's data folder. If the
@@ -45,6 +48,8 @@ pub struct Paths {
     pub guard: PathBuf,
     /// Lock files, one per repository, held while a sync runs (shared by every copy of the app).
     pub leases: PathBuf,
+    /// Copies of files a pull deleted (kept), and the journal's file copies during a pull.
+    pub recovery: PathBuf,
 }
 
 impl Paths {
@@ -242,6 +247,9 @@ pub struct Journal {
     /// Copies of the index before and after, kept next to the journal.
     pub index_before: String,
     pub index_after: String,
+    /// Pull only: the files written, with copies of their bytes before and after.
+    #[serde(default)]
+    pub files: Vec<pull::FileStep>,
 }
 
 fn write_journal(paths: &Paths, j: &Journal) -> Result<(), Report> {
@@ -261,6 +269,7 @@ fn clear_journal(paths: &Paths, j: &Journal) {
     let _ = std::fs::remove_file(paths.journal());
     let _ = std::fs::remove_file(&j.index_before);
     let _ = std::fs::remove_file(&j.index_after);
+    pull::clear_copies(&j.files);
 }
 
 pub fn recovery_report() -> Report {
@@ -275,7 +284,7 @@ fn internal() -> Report {
 }
 
 fn changed_during() -> Report {
-    Report::blocked("changed_during", "The repository changed while syncing, so nothing was committed. Try again.")
+    Report::blocked("changed_during", "The repository changed while syncing, so nothing was changed. Try again.")
 }
 
 fn lock_path(index: &Path) -> PathBuf {
@@ -310,23 +319,39 @@ fn reconcile(c: &Ctx, paths: &Paths, j: &Journal) -> Result<(), Report> {
     let locked = if lock.exists() { Some(read_capped(&lock)) } else { None };
     let is_old = at == j.old_commit;
     let is_new = at == j.new_commit;
+    // A pull's files: all as before, or all as after (both true when there are none).
+    let (fb, fa) = pull::file_states(&j.files).map_err(|_| recovery_report())?;
+    let pulled = !j.files.is_empty();
     match (is_old, is_new, real.as_deref(), locked) {
         // Finished, or never started.
-        (_, true, Some(r), None) if r == after => {}
-        (true, _, Some(r), None) if r == before => {}
+        (_, true, Some(r), None) if r == after && fa => {}
+        (true, _, Some(r), None) if r == before && fb => {}
         // Stopped with our lock written but the branch not moved: remove our lock.
-        (true, _, Some(r), Some(Some(l))) if r == before && l == after => {
+        (true, _, Some(r), Some(Some(l))) if r == before && l == after && fb => {
             std::fs::remove_file(&lock).map_err(|_| recovery_report())?;
         }
+        // A pull's files all written, the branch not yet moved: move it (only from H) and finish.
+        (true, _, Some(r), Some(Some(l))) if pulled && fa && r == before && l == after => {
+            let o = c.git(top, &["update-ref", "-m", "notepad.md: sync", &j.branch_ref, &j.new_commit, &j.old_commit], LOCAL)?;
+            if o.code != Some(0) || std::fs::rename(&lock, index).is_err() {
+                return Err(recovery_report());
+            }
+        }
+        (true, _, Some(r), None) if pulled && fa && r == before => {
+            if !write_lock(&lock, &after) {
+                return Err(recovery_report());
+            }
+            let o = c.git(top, &["update-ref", "-m", "notepad.md: sync", &j.branch_ref, &j.new_commit, &j.old_commit], LOCAL);
+            if !o.is_ok_and(|o| o.code == Some(0)) || std::fs::rename(&lock, index).is_err() {
+                return Err(recovery_report());
+            }
+        }
         // Branch moved, index not yet replaced: finish replacing it.
-        (_, true, Some(r), Some(Some(l))) if r == before && l == after => {
+        (_, true, Some(r), Some(Some(l))) if r == before && l == after && fa => {
             std::fs::rename(&lock, index).map_err(|_| recovery_report())?;
         }
-        (_, true, Some(r), None) if r == before => {
-            let mut f = OpenOptions::new().write(true).create_new(true).open(&lock).map_err(|_| recovery_report())?;
-            let ok = f.write_all(&after).and_then(|_| f.sync_all()).is_ok();
-            drop(f);
-            if !ok || std::fs::rename(&lock, index).is_err() {
+        (_, true, Some(r), None) if r == before && fa => {
+            if !write_lock(&lock, &after) || std::fs::rename(&lock, index).is_err() {
                 let _ = std::fs::remove_file(&lock);
                 return Err(recovery_report());
             }
@@ -335,6 +360,17 @@ fn reconcile(c: &Ctx, paths: &Paths, j: &Journal) -> Result<(), Report> {
     }
     clear_journal(paths, j);
     Ok(())
+}
+
+/// Takes Git's index lock (only if free) and fills it with `bytes`.
+fn write_lock(lock: &Path, bytes: &[u8]) -> bool {
+    let Ok(mut f) = OpenOptions::new().write(true).create_new(true).open(lock) else { return false };
+    let ok = f.write_all(bytes).and_then(|_| f.sync_all()).is_ok();
+    drop(f);
+    if !ok {
+        let _ = std::fs::remove_file(lock);
+    }
+    ok
 }
 
 /* ---------------- one sync per repository ---------------- */
@@ -489,7 +525,9 @@ fn outside_entries(raw: &[u8], prefix: &str) -> Vec<Vec<u8>> {
 }
 
 /// Moves the branch from H to T and updates the folder's entries in the real index, nothing else.
-fn publish_local(c: &Ctx, f: &Found, paths: &Paths, commit: &str) -> Result<(), Report> {
+/// For a pull, `incoming` holds the files to write; they are written with the index lock held, after
+/// the journal (which lists them) and before the branch moves.
+fn publish_local(c: &Ctx, f: &Found, paths: &Paths, commit: &str, mut incoming: Option<&mut pull::Incoming>) -> Result<(), Report> {
     let index = PathBuf::from(c.text(&f.top, &["rev-parse", "--path-format=absolute", "--git-path", "index"])?.trim().replace('/', "\\"));
     let lock = lock_path(&index);
     let branch_ref = format!("refs/heads/{}", f.branch);
@@ -533,6 +571,7 @@ fn publish_local(c: &Ctx, f: &Found, paths: &Paths, commit: &str) -> Result<(), 
         new_commit: commit.to_string(),
         index_before: paths.work.join("index-before").to_string_lossy().into(),
         index_after: paths.work.join("index-after").to_string_lossy().into(),
+        files: incoming.as_ref().map(|i| i.files.clone()).unwrap_or_default(),
     };
     std::fs::write(&j.index_before, &before).map_err(|_| internal())?;
     std::fs::write(&j.index_after, &after).map_err(|_| internal())?;
@@ -562,8 +601,25 @@ fn publish_local(c: &Ctx, f: &Found, paths: &Paths, commit: &str) -> Result<(), 
         drop(lf);
         return Err(abandon(true, changed_during()));
     }
+    if let Some(inc) = incoming.as_deref_mut() {
+        if let Err(touched) = inc.apply(&f.top) {
+            drop(lf);
+            if !touched {
+                return Err(abandon(true, Report::blocked("changed_during", "A file in the folder couldn't be written, so nothing was pulled. Try again.")));
+            }
+            // Some files changed: the journal stays so the next sync can recognise the state.
+            let _ = std::fs::remove_file(&lock);
+            return Err(recovery_report());
+        }
+    }
+    // Once a pull's files are written, a failure can't be undone here: keep the journal.
+    let wrote = incoming.is_some();
     if lf.write_all(&after).and_then(|_| lf.sync_all()).is_err() {
         drop(lf);
+        if wrote {
+            let _ = std::fs::remove_file(&lock);
+            return Err(recovery_report());
+        }
         return Err(abandon(true, internal()));
     }
     drop(lf);
@@ -572,7 +628,7 @@ fn publish_local(c: &Ctx, f: &Found, paths: &Paths, commit: &str) -> Result<(), 
     if !moved.as_ref().is_ok_and(|o| o.code == Some(0)) {
         // The branch may or may not have moved if Git couldn't be run; check before undoing.
         let tip = cs.git(&f.top, &["rev-parse", "--verify", "-q", &branch_ref], LOCAL);
-        if tip.as_ref().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == f.head) {
+        if !wrote && tip.as_ref().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == f.head) {
             return Err(abandon(true, changed_during()));
         }
         return Err(recovery_report());
@@ -585,7 +641,8 @@ fn publish_local(c: &Ctx, f: &Found, paths: &Paths, commit: &str) -> Result<(), 
     let tip_after = cs.git(&f.top, &["rev-parse", "--verify", "-q", &branch_ref], LOCAL);
     let good = head_after.as_ref().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == branch_ref)
         && tip_after.as_ref().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == commit)
-        && read_capped(&index).as_deref() == Some(after.as_slice());
+        && read_capped(&index).as_deref() == Some(after.as_slice())
+        && incoming.as_ref().is_none_or(|i| i.verify_after());
     if !good {
         return Err(recovery_report());
     }
@@ -596,7 +653,7 @@ fn publish_local(c: &Ctx, f: &Found, paths: &Paths, commit: &str) -> Result<(), 
 pub enum PushOutcome {
     Pushed,
     /// Nothing was sent: GitHub changed since the fetch, or refused the update.
-    Refused(Report),
+    Refused(Box<Report>),
     /// The push may or may not have been accepted (timeout, cancel, unreadable answer).
     Unknown,
 }
@@ -625,12 +682,12 @@ fn write_guard(dir: &Path) -> Result<(), Report> {
 /// Pushes `commit` to the remote branch, only if GitHub's branch is still `remote`.
 fn push(c: &Ctx, f: &Found, paths: &Paths, remote: &str, commit: &str) -> PushOutcome {
     if let Err(r) = write_guard(&paths.guard) {
-        return PushOutcome::Refused(r);
+        return PushOutcome::Refused(Box::new(r));
     }
     let mark = paths.work.join("push-mark");
     let _ = std::fs::remove_file(&mark);
     if mark.exists() {
-        return PushOutcome::Refused(internal());
+        return PushOutcome::Refused(Box::new(internal()));
     }
     let guarded = Git { exe: c.git.exe.clone(), hooks_dir: paths.guard.clone(), allow_file_transport: c.git.allow_file_transport };
     let dest = format!("refs/heads/{}", f.remote_branch);
@@ -663,7 +720,7 @@ fn push(c: &Ctx, f: &Found, paths: &Paths, remote: &str, commit: &str) -> PushOu
     let _ = std::fs::remove_file(&mark);
     let o = match out {
         Ok(o) => o,
-        Err(super::run::RunError::Spawn) => return PushOutcome::Refused(Report::blocked("git_failed", "Git couldn't be run.")),
+        Err(super::run::RunError::Spawn) => return PushOutcome::Refused(Box::new(Report::blocked("git_failed", "Git couldn't be run."))),
         Err(_) => return PushOutcome::Unknown,
     };
     let text = String::from_utf8_lossy(&o.stdout);
@@ -676,20 +733,20 @@ fn push(c: &Ctx, f: &Found, paths: &Paths, remote: &str, commit: &str) -> PushOu
         (_, Some('!')) => {
             let summary = line.and_then(|l| l.split('\t').nth(2)).unwrap_or("").to_ascii_lowercase();
             if summary.contains("fetch first") || summary.contains("non-fast-forward") || summary.contains("stale") {
-                PushOutcome::Refused(remote_changed())
+                PushOutcome::Refused(Box::new(remote_changed()))
             } else {
-                PushOutcome::Refused(Report::blocked("push_rejected", "GitHub refused the push (for example, the branch is protected)."))
+                PushOutcome::Refused(Box::new(Report::blocked("push_rejected", "GitHub refused the push (for example, the branch is protected).")))
             }
         }
         _ => {
             let r = repo::classify_fetch_error(&o.stderr);
             if r.code == "auth_failed" || r.code == "network" {
-                PushOutcome::Refused(r)
+                PushOutcome::Refused(Box::new(r))
             } else if !guard_ran && line.is_none() {
                 // The guard stopped it: GitHub's branch isn't the commit that was fetched any more.
-                PushOutcome::Refused(remote_changed())
+                PushOutcome::Refused(Box::new(remote_changed()))
             } else {
-                PushOutcome::Refused(Report::blocked("push_failed", "Pushing to GitHub failed."))
+                PushOutcome::Refused(Box::new(Report::blocked("push_failed", "Pushing to GitHub failed.")))
             }
         }
     }
@@ -697,6 +754,45 @@ fn push(c: &Ctx, f: &Found, paths: &Paths, remote: &str, commit: &str) -> PushOu
 
 fn remote_changed() -> Report {
     Report::blocked("remote_changed", "Remote history changed during the sync. Sync again.")
+}
+
+/// Every commit in old..new (GitHub's new commits), proved like outgoing ones, with messages about pulling.
+fn prove_incoming(c: &Ctx, f: &Found, old: &str, new: &str) -> Result<u32, Report> {
+    prove_outgoing(c, f, old, new).map_err(|mut r| {
+        let m = match r.code {
+            "outside_change" => "A new commit on GitHub changes files outside the sync folder, so nothing was pulled. Pull it with Git yourself.",
+            "root_commit" => "A new commit on GitHub has no parent, which GitHub Sync doesn't support.",
+            "too_many" => "GitHub has too many new commits to check. Pull them with Git yourself.",
+            "case_clash" => "A new commit on GitHub names the sync folder with different letter case, so nothing was pulled.",
+            _ => return r,
+        };
+        r.message = m.into();
+        r
+    })
+}
+
+/// Fast-forwards the branch from H to GitHub's commit R and writes the folder's files to match.
+fn pull_now(c: &Ctx, f: &Found, paths: &Paths, remote: &str, mut rep: Report) -> Report {
+    let n = match prove_incoming(c, f, &f.head, remote) {
+        Ok(n) => n,
+        Err(r) => return r,
+    };
+    let mut inc = match pull::prepare(c, f, paths, remote) {
+        Ok(i) => i,
+        Err(r) => return r,
+    };
+    let result = publish_local(c, f, paths, remote, Some(&mut inc));
+    if let Err(r) = result {
+        return r;
+    }
+    rep.ok = true;
+    rep.code = "synced";
+    rep.pulled = n;
+    rep.updated = inc.updated();
+    rep.state = Some("equal");
+    rep.behind = 0;
+    rep.message = format!("GitHub Sync complete: {} received from GitHub.", repo::plural(n, "commit", "commits"));
+    rep
 }
 
 /// The whole sync. `dirty_in_folder` is checked by the caller before any Git runs.
@@ -762,12 +858,18 @@ pub fn sync(git: &Git, setting: &RepoUrl, folder: &Path, paths: &Paths, cancel: 
     }
     match rep.state {
         Some("behind") => {
-            let mut r = Report::blocked(
-                "behind",
-                &format!("GitHub has {}. Pulling isn't available yet, so nothing was synced.", repo::plural(rep.behind, "new commit", "new commits")),
-            );
-            (r.state, r.behind) = (rep.state, rep.behind);
-            return r;
+            if st.any {
+                let mut r = Report::blocked(
+                    "behind_changed",
+                    &format!(
+                        "GitHub has {} and the folder has local changes, so nothing was synced. Pull with Git, or undo the folder's changes, then sync again.",
+                        repo::plural(rep.behind, "new commit", "new commits")
+                    ),
+                );
+                (r.state, r.behind) = (rep.state, rep.behind);
+                return r;
+            }
+            return pull_now(&c, &f, paths, &remote, rep);
         }
         Some("diverged") => {
             let mut r = Report::blocked("diverged", "Remote history changed: local and GitHub both have new commits. Check the repository.");
@@ -790,7 +892,7 @@ pub fn sync(git: &Git, setting: &RepoUrl, folder: &Path, paths: &Paths, cancel: 
         }
         match capture(&c, &f, paths) {
             Ok(Some(commit)) => {
-                if let Err(r) = publish_local(&c, &f, paths, &commit) {
+                if let Err(r) = publish_local(&c, &f, paths, &commit, None) {
                     return r;
                 }
                 rep.committed = true;
@@ -830,7 +932,7 @@ pub fn sync(git: &Git, setting: &RepoUrl, folder: &Path, paths: &Paths, cancel: 
                 r.code = if r.code == "remote_changed" { "remote_changed" } else { "push_failed" };
                 r.message = format!("Local changes committed. Push failed: {}", r.message);
             }
-            r
+            *r
         }
         PushOutcome::Unknown => {
             let mut r = Report::blocked("push_unknown", "The push didn't finish, so whether GitHub has the changes is unknown. Sync again to check.");
@@ -839,6 +941,8 @@ pub fn sync(git: &Git, setting: &RepoUrl, folder: &Path, paths: &Paths, cancel: 
         }
     }
 }
+
+mod pull;
 
 #[cfg(test)]
 mod tests;

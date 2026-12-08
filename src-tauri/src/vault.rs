@@ -234,7 +234,7 @@ pub(crate) fn key_of(s: &str) -> String {
 }
 
 /// The real path of what `f` has open (links resolved), as a comparison key.
-fn final_key(f: &fs::File) -> std::io::Result<String> {
+pub(crate) fn final_key(f: &fs::File) -> std::io::Result<String> {
     let mut buf = vec![0u16; 512];
     loop {
         let n = unsafe { win::GetFinalPathNameByHandleW(h(f), buf.as_mut_ptr(), buf.len() as u32, 0) } as usize;
@@ -981,7 +981,7 @@ fn has_extra_streams(p: &Path) -> std::io::Result<bool> {
     Ok(extra)
 }
 
-fn file_links(f: &fs::File) -> u32 {
+pub(crate) fn file_links(f: &fs::File) -> u32 {
     let mut i = win::ByHandleInfo::default();
     if unsafe { win::GetFileInformationByHandle(h(f), &mut i) } == 0 {
         return 1;

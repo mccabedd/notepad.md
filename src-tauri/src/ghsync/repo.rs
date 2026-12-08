@@ -45,6 +45,10 @@ pub struct Report {
     pub committed: bool,
     /// Sync only: commits sent to GitHub.
     pub pushed: u32,
+    /// Sync only: commits received from GitHub.
+    pub pulled: u32,
+    /// Sync only: files the pull wrote, so open tabs can be reloaded (never shown).
+    pub updated: Vec<String>,
 }
 
 impl Report {

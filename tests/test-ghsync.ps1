@@ -4,7 +4,7 @@ param(
     # NOTEPADMD_GHSYNC_FIXTURE=1. Part B is skipped when it isn't there. Never distribute it.
     [string]$FixtureExe = "F:\nmd-ghsync-fixture-target\release\notepad-md.exe"
 )
-# GitHub Sync, stages 1 and 2 (status and push), end to end through the real UI.
+# GitHub Sync, stages 1 to 3 (status, push and pull), end to end through the real UI.
 # The Git side (discovery, blocking rules, fetch into a temporary ref, counting, commit, journal,
 # guarded push) is tested in Rust (src-tauri/src/ghsync/repo/tests.rs and sync/tests.rs). This suite
 # checks the settings page, the toolbar Sync button, the status and start-up checks. Disposable repositories in the test folder only, a fake identity, no network:
@@ -217,6 +217,28 @@ if (-not (Test-Path $FixtureExe)) {
     Start-App $fx $null -KeepSession
     $r = J "$P await until(() => toastText() !== '', 15000); return toastText()"
     T 'B06 Start-up check, GitHub has changes: says so a few seconds after start' $r ($r -eq 'GitHub Sync: GitHub has 1 new commit.')
+
+    # ---- Stage 3: pulling ----
+    # GitHub is 1 commit ahead (remote2.md). One more changes a file that is open in a tab.
+    W "$O\Notes\note.md" "# note`nsynced`nfrom GitHub`n"
+    G $O commit -q -am remote3 | Out-Null
+    G $O push -q 2>$null | Out-Null
+    $headBefore = (G $W2 rev-parse HEAD)
+    W "$W2\Notes\local.md" "local`n"
+    $r = J "$P return await clickSync()"
+    T 'B14 Behind with a local change in the folder: nothing is pulled' $r ($r -like 'GitHub Sync: GitHub has 2 new commits and the folder has local changes, so nothing was synced.*')
+    T 'B14 Nothing changed: HEAD and the files as they were' "" ((G $W2 rev-parse HEAD) -eq $headBefore -and -not (Test-Path "$W2\Notes\remote2.md") -and (Test-Path "$W2\Notes\local.md"))
+    Remove-Item "$W2\Notes\local.md"
+
+    $NJ = JS "$W2\Notes\note.md"
+    $r = J "$P await openPath('$NJ'); const t = await clickSync(); await until(() => getActive().content.includes('from GitHub'), 5000); const d = getActive(); return JSON.stringify([t, d.content.includes('from GitHub'), !!d.dirty])"
+    T 'B15 Behind and clean: the commits are pulled and the open tab is reloaded' $r ($r -eq '["GitHub Sync complete: 2 commits received from GitHub.",true,false]')
+    # Asked as the repository is configured (G turns autocrlf off; the pull follows the user's setting).
+    $st = (& git -C $W2 status --porcelain) -join ','
+    $branch = (G $W2 symbolic-ref HEAD)
+    T 'B15 The branch is at GitHub''s commit; the files match; nothing uncommitted; same branch' "$st | $branch" ((G $W2 rev-parse HEAD) -eq (G $remote rev-parse main) -and (Test-Path "$W2\Notes\remote2.md") -and ([IO.File]::ReadAllText("$W2\Notes\note.md") -replace "`r", '') -eq "# note`nsynced`nfrom GitHub`n" -and $st -eq '' -and $branch -eq 'refs/heads/main')
+    $r = J "$P return await clickSync()"
+    T 'B16 Sync again: nothing to send' $r ($r -eq 'GitHub Sync complete. Nothing to send.')
 
     # Turned off again: no button, no start-up check.
     $r = J "$P const r = await invoke('cmd_ghsync_set', { config: { ...(await cfg()), enabled: false } }); await refreshGhsyncPage(); return JSON.stringify([$tbVisible, (await invoke('cmd_ghsync_check')).code])"

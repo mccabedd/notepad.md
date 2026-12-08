@@ -216,6 +216,12 @@ async function ghsSync() {
     ghsSyncToolbar();
   }
   ghsShowRecovery(r);
+  // Files a pull wrote: open tabs without edits show the new text.
+  if (Array.isArray(r.updated) && r.updated.length) {
+    for (const d of docs) {
+      if (d.path && !d.dirty && r.updated.some((p) => samePath(p, d.path))) await reloadFromDisk(d, { quiet: true });
+    }
+  }
   if (r.code === 'disabled' || r.code === 'cancelled') {
     showToast('GitHub Sync: Stopped.', 1500);
     return;

@@ -7,7 +7,7 @@ use crate::ghsync::url;
 
 fn paths(f: &Fx) -> Paths {
     let base = f.root.join("app");
-    Paths { work: base.join("work"), guard: base.join("push-guard"), leases: base.join("leases") }
+    Paths { work: base.join("work"), guard: base.join("push-guard"), leases: base.join("leases"), recovery: base.join("recovery") }
 }
 
 fn git(f: &Fx) -> Git {
@@ -240,7 +240,7 @@ fn refuses_when_github_is_ahead() {
     write(&f.folder().join("note.md"), "local\n");
     let before = f.snapshot();
     let r = run_sync(&f);
-    assert_eq!((r.code, r.behind, r.committed), ("behind", 1, false), "{r:?}");
+    assert_eq!((r.code, r.behind, r.committed), ("behind_changed", 1, false), "{r:?}");
     assert!(r.message.contains("1 new commit"), "{}", r.message);
     // Only the fetch's objects differ: refs, index, config, HEAD and status are the same.
     assert_eq!(f.snapshot(), before);
@@ -450,6 +450,7 @@ fn interrupted(f: &Fx) -> (Journal, Vec<u8>, Vec<u8>) {
         new_commit: t,
         index_before: p.work.join("index-before").to_string_lossy().into(),
         index_after: p.work.join("index-after").to_string_lossy().into(),
+        files: vec![],
     };
     std::fs::write(&j.index_before, &before).unwrap();
     std::fs::write(&j.index_after, &after).unwrap();
@@ -537,4 +538,256 @@ fn other_branch_names_work() {
     let r = run_sync(&f);
     assert!(r.ok && r.code == "synced" && r.committed, "{r:?}");
     assert_eq!(remote_tip(&f), head(&f));
+}
+
+/* ---------------- stage 3: pull ---------------- */
+
+/// A second clone makes one commit with `change` and pushes it.
+fn elsewhere(f: &Fx, name: &str, change: impl FnOnce(&Path)) {
+    elsewhere_raw(f, name, |o| {
+        change(o);
+        sh(o, &["add", "-A"]);
+    });
+}
+
+/// Like `elsewhere`, but `stage` stages the commit's content itself.
+fn elsewhere_raw(f: &Fx, name: &str, stage: impl FnOnce(&Path)) {
+    let other = f.root.join(format!("other-{name}"));
+    sh(&f.root, &["clone", "-q", "-b", &f.branch, &f.remote_url, other.to_str().unwrap()]);
+    sh(&other, &["config", "core.autocrlf", "false"]);
+    stage(&other);
+    sh(&other, &["commit", "-q", "-m", name]);
+    sh(&other, &["push", "-q", "origin", &f.branch]);
+}
+
+fn read(p: &Path) -> String {
+    std::fs::read_to_string(p).unwrap()
+}
+
+fn pull_refused(f: &Fx, code: &str) -> Report {
+    let before = (f.snapshot(), remote_tip(f));
+    let r = run_sync(f);
+    assert_eq!(r.code, code, "{r:?}");
+    assert!(!r.ok && r.pulled == 0, "{r:?}");
+    assert_eq!((f.snapshot(), remote_tip(f)), before, "a refused pull changed something");
+    assert!(!paths(f).journal().exists());
+    r
+}
+
+#[test]
+fn pulls_changes_additions_and_deletions() {
+    let Some(f) = sync_fixture() else { return };
+    elsewhere(&f, "p1", |o| {
+        write(&o.join("Github").join("note.md"), "# note\nfrom GitHub\n");
+        std::fs::remove_file(o.join("Github").join("nested").join("regular.txt")).unwrap();
+        write(&o.join("Github").join("new").join("deep.md"), "deep\n");
+    });
+    // Outside the folder: an edit and a staged file, which the pull must leave as they are.
+    write(&f.work.join("GithubSibling").join("unrelated.md"), "edited outside\n");
+    write(&f.work.join("GithubSibling").join("staged.md"), "staged\n");
+    sh(&f.work, &["add", "GithubSibling/staged.md"]);
+    let r = run_sync(&f);
+    assert!(r.ok && r.code == "synced" && r.pulled == 1 && r.pushed == 0 && !r.committed, "{r:?}");
+    assert!(r.message.contains("1 commit received"), "{}", r.message);
+    assert_eq!(head(&f), remote_tip(&f));
+    assert_eq!(read(&f.folder().join("note.md")), "# note\nfrom GitHub\n");
+    assert_eq!(read(&f.folder().join("new").join("deep.md")), "deep\n");
+    assert!(!f.folder().join("nested").exists(), "the emptied folder goes, as Git would do");
+    assert_eq!(sh(&f.work, &["status", "--porcelain", "--untracked-files=all"]), "A  GithubSibling/staged.md\n M GithubSibling/unrelated.md");
+    assert_eq!(sh(&f.work, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+    assert_eq!(sh(&f.work, &["rev-parse", "--abbrev-ref", "main@{upstream}"]), "origin/main");
+    assert_eq!(r.updated.len(), 2, "{:?}", r.updated);
+    // The deleted file is kept in the recovery folder; nothing else is left behind.
+    assert!(!paths(&f).journal().exists());
+    let rec = paths(&f).recovery;
+    let runs: Vec<_> = std::fs::read_dir(&rec).unwrap().flatten().collect();
+    assert_eq!(runs.len(), 1);
+    let kept = runs[0].path().join("deleted").join("Github").join("nested").join("regular.txt");
+    assert_eq!(read(&kept), "regular\n");
+    let leftovers = std::fs::read_dir(runs[0].path()).unwrap().flatten().filter(|e| e.file_name() != "deleted").count();
+    assert_eq!(leftovers, 0);
+    // And a second sync has nothing to do.
+    let r = run_sync(&f);
+    assert_eq!(r.code, "up_to_date", "{r:?}");
+}
+
+#[test]
+fn pull_waits_for_local_changes() {
+    let Some(f) = sync_fixture() else { return };
+    elsewhere(&f, "p2", |o| write(&o.join("Github").join("other.md"), "x\n"));
+    write(&f.folder().join("brand-new.md"), "untracked\n");
+    let r = pull_refused(&f, "behind_changed");
+    assert!(r.message.contains("1 new commit"), "{}", r.message);
+}
+
+#[test]
+fn pull_refuses_outside_commits() {
+    let Some(f) = sync_fixture() else { return };
+    elsewhere(&f, "p3", |o| write(&o.join("GithubSibling").join("unrelated.md"), "changed on GitHub\n"));
+    let r = pull_refused(&f, "outside_change");
+    assert!(r.message.contains("nothing was pulled"), "{}", r.message);
+}
+
+#[test]
+fn pull_never_overwrites_an_ignored_file() {
+    let Some(f) = sync_fixture() else { return };
+    elsewhere(&f, "p4", |o| {
+        write(&o.join("Github").join("keep.tmp"), "from GitHub\n");
+        sh(o, &["add", "-f", "Github/keep.tmp"]);
+    });
+    write(&f.folder().join("keep.tmp"), "mine, ignored\n");
+    pull_refused(&f, "would_overwrite");
+    assert_eq!(read(&f.folder().join("keep.tmp")), "mine, ignored\n");
+}
+
+#[test]
+fn pull_refuses_names_differing_in_case() {
+    let Some(f) = sync_fixture() else { return };
+    elsewhere_raw(&f, "p5", |o| {
+        let blob = sh(o, &["hash-object", "-w", "--stdin"]);
+        for name in ["Github/Same.md", "Github/same.md"] {
+            sh(o, &["update-index", "--add", "--cacheinfo", &format!("100644,{blob},{name}")]);
+        }
+    });
+    pull_refused(&f, "case_clash");
+}
+
+#[test]
+fn pull_refuses_attribute_changes() {
+    let Some(f) = sync_fixture() else { return };
+    elsewhere(&f, "p6", |o| write(&o.join("Github").join(".gitattributes"), "*.md text eol=crlf\n"));
+    pull_refused(&f, "attributes");
+}
+
+#[test]
+fn pull_stops_when_a_file_is_open_elsewhere() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let Some(f) = sync_fixture() else { return };
+    elsewhere(&f, "p7", |o| write(&o.join("Github").join("note.md"), "changed\n"));
+    // Another program has it open for reading (Git can still read it, so the folder is clean).
+    let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(f.folder().join("note.md")).unwrap();
+    pull_refused(&f, "in_use");
+    drop(held);
+    let r = run_sync(&f);
+    assert!(r.ok && r.pulled == 1, "{r:?}");
+    assert_eq!(read(&f.folder().join("note.md")), "changed\n");
+}
+
+#[test]
+fn pull_uses_the_repositorys_line_endings() {
+    let Some(f) = sync_fixture() else { return };
+    // Files checked out with LF before autocrlf was turned on still count as clean.
+    sh(&f.work, &["config", "core.autocrlf", "true"]);
+    elsewhere(&f, "p8", |o| {
+        write(&o.join("Github").join("note.md"), "# note\nline two\n");
+        write(&o.join("Github").join("added.md"), "a\nb\n");
+    });
+    let r = run_sync(&f);
+    assert!(r.ok && r.pulled == 1, "{r:?}");
+    assert_eq!(read(&f.folder().join("note.md")), "# note\r\nline two\r\n");
+    assert_eq!(read(&f.folder().join("added.md")), "a\r\nb\r\n");
+    // (The helper turns autocrlf off; ask as the repository is configured.)
+    assert_eq!(sh(&f.work, &["-c", "core.autocrlf=true", "status", "--porcelain=v2", "--untracked-files=all"]), "");
+}
+
+#[test]
+fn pull_hooks_never_run() {
+    let Some(f) = sync_fixture() else { return };
+    let hooks = f.work.join(".git").join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    for h in ["post-checkout", "post-merge", "reference-transaction", "post-index-change"] {
+        write(&hooks.join(h), "#!/bin/sh\necho ran > hook-ran.txt\n");
+    }
+    elsewhere(&f, "p9", |o| write(&o.join("Github").join("hooked.md"), "x\n"));
+    let r = run_sync(&f);
+    assert!(r.ok && r.pulled == 1, "{r:?}");
+    assert!(!f.work.join("hook-ran.txt").exists());
+}
+
+/// GitHub has one new commit changing note.md (fetched); a journal as the pull would write it.
+fn interrupted_pull(f: &Fx) -> (Journal, Vec<u8>, Vec<u8>, PathBuf, Vec<u8>) {
+    elsewhere(f, "ip", |o| write(&o.join("Github").join("note.md"), "pulled\n"));
+    sh(&f.work, &["fetch", "-q", "origin"]);
+    let h = head(f);
+    let r = sh(&f.work, &["rev-parse", "origin/main"]);
+    let index = f.work.join(".git").join("index");
+    let before = std::fs::read(&index).unwrap();
+    let after_file = f.root.join("after-index-pull");
+    std::fs::copy(&index, &after_file).unwrap();
+    git_with_index(f, &after_file, &["read-tree", "-m", "-i", &h, &r]);
+    let after = std::fs::read(&after_file).unwrap();
+    let p = paths(f);
+    let run = p.recovery.join("pull-1");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::create_dir_all(&p.work).unwrap();
+    let note = f.folder().join("note.md");
+    std::fs::copy(&note, run.join("0.before")).unwrap();
+    std::fs::write(run.join("0.after"), "pulled\n").unwrap();
+    let j = Journal {
+        version: 1,
+        top: f.work.to_string_lossy().into(),
+        git_dir: found(f).git_dir.to_string_lossy().into(),
+        index_path: index.to_string_lossy().into(),
+        branch_ref: format!("refs/heads/{}", f.branch),
+        old_commit: h,
+        new_commit: r,
+        index_before: p.work.join("index-before").to_string_lossy().into(),
+        index_after: p.work.join("index-after").to_string_lossy().into(),
+        files: vec![pull::FileStep {
+            path: note.to_string_lossy().into(),
+            before: Some(run.join("0.before").to_string_lossy().into()),
+            after: Some(run.join("0.after").to_string_lossy().into()),
+        }],
+    };
+    std::fs::write(&j.index_before, &before).unwrap();
+    std::fs::write(&j.index_after, &after).unwrap();
+    std::fs::write(p.journal(), serde_json::to_vec(&j).unwrap()).unwrap();
+    (j, before, after, note, b"pulled\n".to_vec())
+}
+
+#[test]
+fn interrupted_pull_before_files_changed_is_undone() {
+    let Some(f) = sync_fixture() else { return };
+    let (j, before, after, _, _) = interrupted_pull(&f);
+    let lock = f.work.join(".git").join("index.lock");
+    std::fs::write(&lock, &after).unwrap();
+    reconcile_now(&f, &j).unwrap();
+    assert!(!lock.exists());
+    assert_eq!(std::fs::read(f.work.join(".git").join("index")).unwrap(), before);
+    assert_eq!(head(&f), j.old_commit);
+    assert!(!paths(&f).journal().exists());
+    assert!(!paths(&f).recovery.join("pull-1").exists());
+}
+
+#[test]
+fn interrupted_pull_after_files_written_is_finished() {
+    let Some(f) = sync_fixture() else { return };
+    let (j, _, after, note, pulled) = interrupted_pull(&f);
+    std::fs::write(&note, &pulled).unwrap();
+    reconcile_now(&f, &j).unwrap();
+    assert_eq!(head(&f), j.new_commit);
+    assert_eq!(std::fs::read(f.work.join(".git").join("index")).unwrap(), after);
+    assert_eq!(status(&f), "");
+    assert!(!paths(&f).journal().exists());
+}
+
+#[test]
+fn interrupted_pull_in_an_unknown_state_needs_recovery() {
+    let Some(f) = sync_fixture() else { return };
+    let (j, _, _, note, _) = interrupted_pull(&f);
+    std::fs::write(&note, "something else\n").unwrap();
+    let r = reconcile_now(&f, &j).unwrap_err();
+    assert_eq!(r.code, "recovery_required");
+    assert!(paths(&f).journal().exists());
+    assert_eq!(head(&f), j.old_commit);
+}
+
+#[test]
+fn safe_names() {
+    for ok in ["Github/note.md", "a/b c/d.txt", "Github/.hidden", "Github/con-tents.md"] {
+        assert!(pull::safe_rel(ok), "{ok}");
+    }
+    for bad in ["Github/CON", "Github/nul.txt", "Github/com1.md", "Github/.git/config", "Github/GIT~1/x", "Github/a.", "Github/a ", "Github/a:b", "Github/a\\b", "Github/../x", "", "Github//x"] {
+        assert!(!pull::safe_rel(bad), "{bad}");
+    }
 }

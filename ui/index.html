@@ -392,7 +392,7 @@
         <section data-tab="github" id="ghsync-page">
           <h3>GitHub Sync</h3>
           <div class="row ghs-row"><span><b>Enable GitHub Sync</b><span class="ghs-desc">Sync one folder of a Git repository with its GitHub remote, using the Git already installed on this PC.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ghs-enabled" aria-label="Enable GitHub Sync" /></div>
-          <p class="note ghs-warning" id="ghs-warning" hidden>When you sync, saved files in the chosen folder are committed and sent to GitHub, along with commits already made on the branch. Files outside the folder are never committed.</p>
+          <p class="note ghs-warning" id="ghs-warning" hidden>When you sync, saved files in the chosen folder are committed and sent to GitHub, along with commits already made on the branch. When GitHub has new commits for the folder and you have no local changes there, they are brought in and the folder's files are updated (copies of deleted files are kept in the app's data folder). Files outside the folder are never committed or changed.</p>
           <fieldset id="ghs-fields" class="ghs-fields">
             <div class="row ghs-row"><label for="ghs-url">Remote URL</label><input type="text" id="ghs-url" spellcheck="false" autocomplete="off" placeholder="https://github.com/OWNER/REPO.git" /></div>
             <p class="note error" id="ghs-url-err" role="alert" hidden></p>
