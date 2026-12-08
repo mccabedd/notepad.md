@@ -1623,7 +1623,7 @@ function vaultStatus(text, isError) {
   el.textContent = text || '';
   el.classList.toggle('hidden', !text);
   el.classList.toggle('error', !!isError);
-  el.classList.remove('incomplete');
+  el.classList.remove('incomplete', 'compact');
 }
 
 function vaultUpdateModeButtons() {
@@ -1646,11 +1646,8 @@ function vaultUpdateGoButton() {
   go.title = propsQuery ? 'Search saved Markdown properties (Enter)' : 'Search inside the files (Enter)';
 }
 
-const VAULT_PROPS_HELP =
-  'Property search: key:value finds Markdown notes (.md, .markdown) whose saved Properties have that value, ignoring case. ' +
-  'A list matches when one item is the value. Several filters must all match. Quote values with spaces: status:"in progress". ' +
-  'Words beside the filters are a phrase: in Names it must be in the file name, in Contents in the note text below the Properties. ' +
-  'To search for text with a colon, put it in quotes or write \\: (for example "tags: x"). Property searches run only on Enter.';
+// v2.1.9: kept short. The full rules (lists, quoting, phrases, \:, limits) are in Help > Vault.
+const VAULT_PROPS_HELP = 'Search filenames, contents or Properties. Example: tags:unicodes. Press Enter to search.';
 
 /**
  * What the search box holds: { kind: 'empty' | 'plain' | 'props' | 'error', message?, filters?, phrase? }.
@@ -1801,7 +1798,7 @@ async function vaultRunSearch() {
   vault.pendingNote = null;
   vault.qseq++; // a query check still waiting for its answer must not stop this search
   const mode = settings.vaultSearchMode === 'contents' ? 'contents' : 'names';
-  Object.assign(vault.search, { active: true, running: true, query, mode, hits: [], done: null, error: '', sel: null, stale: false });
+  Object.assign(vault.search, { active: true, running: true, query, mode, hits: [], done: null, error: '', sel: null, stale: false, detailsOpen: false });
   document.getElementById('vault-body').classList.add('hidden');
   document.getElementById('vault-results').classList.remove('hidden');
   vaultStatus('Searching...');
@@ -1850,6 +1847,67 @@ function vaultSearchGaps(d, mode) {
   if (d.prop_stop === 'time') out.push('stopped after ' + Math.round((d.limit_prop_ms || 60000) / 1000) + ' seconds (the longest one property search runs)');
   else if (d.prop_stop === 'bytes') out.push('stopped after reading ' + Math.round((d.limit_prop_bytes || 536870912) / 1048576) + ' MB of notes (the most one property search reads)');
   return out;
+}
+
+/** The same gaps as vaultSearchGaps, each as a few words for the one-line warning (v2.1.9). */
+function vaultSearchGapLabels(d, mode) {
+  const out = [];
+  const many = (n, one, more) => n.toLocaleString() + ' ' + (n === 1 ? one : more);
+  if (d.result_limited) out.push('first ' + (mode === 'contents' ? d.hits_limit || 300 : 500) + ' shown');
+  if (d.visit_limited) out.push('scan limit reached');
+  if (d.dir_limited) out.push(many(d.dir_limited, 'large folder', 'large folders') + ' cut short');
+  if (d.too_big) out.push(many(d.too_big, 'file', 'files') + ' too large');
+  if (d.not_text) out.push(many(d.not_text, 'file', 'files') + ' not text');
+  if (d.links) out.push(many(d.links, 'link', 'links') + ' skipped');
+  if (d.bad_names) out.push(many(d.bad_names, 'name', 'names') + ' unreadable');
+  if (d.errors) out.push(many(d.errors, 'read error', 'read errors'));
+  if (d.meta_invalid) out.push(d.meta_invalid.toLocaleString() + ' unreadable');
+  if (d.prop_stop === 'time') out.push('time limit reached');
+  else if (d.prop_stop === 'bytes') out.push('size limit reached');
+  return out;
+}
+
+/**
+ * A finished property search, compact (v2.1.9): "3 notes found · 48 scanned", and when something was
+ * left out one warning line ("Partial results · 24 links skipped · 10 unreadable") that opens to the
+ * full reasons, paths included. Text only (textContent), never markup from a note or the query.
+ */
+function vaultRenderPropsStatus(st, s, d, gaps, labels) {
+  const n = s.hits.length;
+  let t;
+  if (d.cancelled) t = 'Search stopped' + (n ? ' · ' + n.toLocaleString() + (n === 1 ? ' note' : ' notes') + ' found' : '');
+  else if (n) t = n.toLocaleString() + (n === 1 ? ' note' : ' notes') + ' found';
+  else t = gaps.length ? 'No notes found in what was searched' : 'No notes found'; // never a flat "none" when incomplete
+  if (d.searched != null) t += ' · ' + d.searched.toLocaleString() + ' scanned';
+  const line = document.createElement('span');
+  line.className = 'vault-status-line';
+  line.textContent = t;
+  const where = vault.scope ? 'the folder' : 'the Vault';
+  const r = vault.qkind && vault.qkind.q === s.query && vault.qkind.r.kind === 'props' ? vault.qkind.r : null;
+  if (!gaps.length && !d.cancelled) line.title = 'Every Markdown note in ' + where + (s.mode === 'contents' || !(r && r.phrase) ? '' : ' with the phrase in its name') + ' was checked.';
+  else line.title = t;
+  st.replaceChildren(line);
+  st.classList.remove('hidden', 'error', 'incomplete');
+  st.classList.add('compact');
+  if (!gaps.length) return;
+  st.classList.add('incomplete');
+  const more = document.createElement('details');
+  more.className = 'vault-status-more';
+  more.open = !!s.detailsOpen;
+  const sum = document.createElement('summary');
+  sum.textContent = ['Partial results', ...labels].join(' · ');
+  sum.title = 'Show what was left out';
+  const list = document.createElement('ul');
+  for (const g of gaps) {
+    const li = document.createElement('li');
+    li.textContent = g.charAt(0).toUpperCase() + g.slice(1) + '.';
+    list.append(li);
+  }
+  more.append(sum, list);
+  more.addEventListener('toggle', () => {
+    s.detailsOpen = more.open;
+  });
+  st.append(more);
 }
 
 function vaultResultItems() {
@@ -2001,23 +2059,10 @@ function vaultRenderResults() {
   const gaps = vaultSearchGaps(d, s.mode);
   const incomplete = !!(d.truncated || d.result_limited || d.visit_limited || d.dir_limited || d.too_big || d.not_text || d.links || d.bad_names || d.errors || d.cancelled || d.meta_invalid || d.prop_stop);
   if (d.props) {
-    // A property query: say what was searched (saved Markdown Properties, in which mode) and never
-    // "every file" unless nothing was left out.
-    const r = vault.qkind && vault.qkind.q === s.query && vault.qkind.r.kind === 'props' ? vault.qkind.r : null;
-    const where = vault.scope ? 'the folder' : 'the Vault';
-    let what = 'saved Markdown properties' + (r ? ' (' + vaultDescribeFilters(r) + ')' : '');
-    if (r && r.phrase) what += s.mode === 'contents' ? ' with “' + r.phrase + '” in the note text' : ' with “' + r.phrase + '” in the file name';
-    let t;
-    if (d.cancelled) t = 'Search stopped.';
-    else if (n) t = n + (n === 1 ? ' note' : ' notes');
-    else t = incomplete ? 'No matching notes in what was searched.' : 'No matching notes.';
-    t += ' · ' + (s.mode === 'contents' ? 'Contents' : 'Names') + ': ' + what;
-    if (d.searched != null) t += ' · ' + d.searched.toLocaleString() + (d.searched === 1 ? ' note' : ' notes') + ' read';
-    if (gaps.length) t += ' · Incomplete: ' + gaps.join('; ') + '.';
-    else if (!d.cancelled) t += ' · Every Markdown note in ' + where + (s.mode === 'contents' || !(r && r.phrase) ? '' : ' with the phrase in its name') + ' was checked.';
-    vaultStatus(t, false);
-    st.classList.toggle('incomplete', gaps.length > 0);
-    st.title = VAULT_PROPS_HELP + ' Up to ' + Math.round((d.limit_prop_bytes || 536870912) / 1048576) + ' MB of notes and ' + Math.round((d.limit_prop_ms || 60000) / 1000) + ' seconds per search; links are not followed.';
+    // A property query: one short line; anything left out is a warning line that opens to the
+    // details (never "every note" unless nothing was left out).
+    vaultRenderPropsStatus(st, s, d, gaps, vaultSearchGapLabels(d, s.mode));
+    st.title = VAULT_PROPS_HELP;
     return;
   }
   let text;

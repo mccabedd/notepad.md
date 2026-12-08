@@ -346,6 +346,14 @@ tags: []
             letters, digits, <code>-</code> or <code>_</code>, at most 64 characters; upper case becomes
             lower case; no name twice. An empty list turns the toolbar button off.
           </li>
+          <li>
+            <strong>Settings &gt; Properties &gt; Automatically insert Properties in new documents</strong>
+            (off by default): each new Markdown tab you open (<kbd>Ctrl+N</kbd>, <strong>File &gt; New</strong>
+            or the <strong>+</strong> beside the tabs) starts with the same block Insert Properties would add,
+            once, at the top, with the cursor on the line below it. Like any untitled tab with text it counts
+            as unsaved. Plain Text tabs, files you open, tabs restored from your last session and the blank
+            tab shown when the last tab closes never get it; with no names in the list nothing is added.
+          </li>
           <li>To find notes by their properties, see <a href="#property-search">Property search</a>.</li>
         </ul>
       </section>
@@ -441,8 +449,21 @@ tags: []
             1024 characters.
           </li>
           <li>
-            Notes whose Properties cannot be read are counted and named in the status line, never searched
-            as raw text. Only saved files are searched; unsaved edits in open tabs are not.
+            Property searches run only when you press <kbd>Enter</kbd> or click <strong>Search</strong>,
+            in both <em>Names</em> and <em>Contents</em>. Only <code>.md</code> and <code>.markdown</code>
+            notes are read. One search reads at most 512 MB of notes and runs for at most 60 seconds;
+            links are not followed.
+          </li>
+          <li>
+            The line under the search box is short, for example <code>3 notes found · 48 scanned</code>
+            (<em>scanned</em> = Markdown notes read). If anything was left out, a second line says so, for
+            example <code>Partial results · 24 links skipped · 10 unreadable</code>; click it (or press
+            <kbd>Enter</kbd> on it) to see every reason in full, with the first unreadable file named. With
+            no second line, every Markdown note in the Vault (or the chosen folder) was checked.
+          </li>
+          <li>
+            Notes whose Properties cannot be read are counted as <em>unreadable</em>, never searched as raw
+            text. Only saved files are searched; unsaved edits in open tabs are not.
           </li>
         </ul>
       </section>
@@ -577,7 +598,10 @@ tags: []
             dictionary to a <code>.json</code> file.
           </li>
           <li>Translate: the target language and an optional Google Cloud Translation key.</li>
-          <li>Properties: the names Insert Properties adds, each with an optional starting value.</li>
+          <li>
+            Properties: the names Insert Properties adds, each with an optional starting value, and whether
+            new Markdown tabs start with them.
+          </li>
         </ul>
       </section>
 

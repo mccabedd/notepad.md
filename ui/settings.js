@@ -61,6 +61,7 @@ const DEFAULT_SETTINGS = {
   vaultSearchMode: 'names', // 'names' or 'contents'
   propertiesTemplate: ['type', 'status', 'tags'], // Toolbar > Insert Properties (props-insert.js)
   propertiesTemplateValues: [], // optional starting values, [[name, value]] (v2.1.8, props-insert.js)
+  autoInsertProperties: false, // Settings > Properties: new Markdown tabs start with the template (v2.1.9, props-insert.js)
 };
 
 /** Settings > Reset leaves these alone: they are data and state, not preferences. */
@@ -119,6 +120,7 @@ function loadSettings(saved) {
   settings.previewProps = settings.previewProps !== false;
   settings.propsExpandDefault = settings.propsExpandDefault === true;
   settings.inlineTitle = settings.inlineTitle === true;
+  settings.autoInsertProperties = settings.autoInsertProperties === true;
   settings.navWidth = Number.isFinite(settings.navWidth) ? Math.min(2000, Math.max(180, Math.round(settings.navWidth))) : 240;
   settings.vaultExpanded = Array.isArray(settings.vaultExpanded) ? settings.vaultExpanded.filter((p) => typeof p === 'string' && p).slice(0, 500) : [];
   settings.vaultBookmarks = Array.isArray(settings.vaultBookmarks)

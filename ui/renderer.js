@@ -515,7 +515,9 @@ function lowestFreeUntitledNum(list) {
 
 /** A new empty tab, with the caret in it ready to type (+ tab, Ctrl+N, File > New, double-click). */
 function openNewTab() {
-  addDocAndActivate(newUntitledDoc());
+  // A tab the user asked for: it may start with Properties (Settings > Properties). The blank tab
+  // left when the last one closes, or shown at start-up, never does.
+  addDocAndActivate(newUntitledDoc(true));
   focusForTyping();
 }
 
@@ -551,7 +553,7 @@ function focusForTyping() {
   setTimeout(go, 60);
 }
 
-function newUntitledDoc() {
+function newUntitledDoc(withProperties) {
   const active = getActive();
   // Settings > Default new tab format; the tab keeps it (saved with the session) whatever the setting says later.
   const lang = settings.newTabFormat === 'plaintext' ? 'plaintext' : 'markdown';
@@ -562,7 +564,12 @@ function newUntitledDoc() {
     layout = settings.newTabView;
     if (layout === 'same') layout = active ? active.layoutMode : 'edit-only';
   }
-  return makeDoc(null, '', { layoutMode: layout, lang });
+  // Automatic Properties: the template's block, once, at the top. Like any untitled tab with text it
+  // is unsaved (nothing is on disk yet). The caret starts on the line after the block.
+  const start = withProperties ? autoPropertiesText(lang) : '';
+  const doc = makeDoc(null, start, { layoutMode: layout, lang });
+  if (start) doc.view = { editorTop: 0, previewTop: 0, selStart: start.length, selEnd: start.length };
+  return doc;
 }
 
 /* ---------- theme ---------- */

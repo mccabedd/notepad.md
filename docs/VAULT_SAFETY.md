@@ -166,11 +166,16 @@ block are shared with the preview and checked by `tests/fixtures/frontmatter-con
   looked at. A `---` block that is never closed is not a properties block.
 - **Unreadable properties.** Nested maps, anchors, aliases, duplicate keys and similar make a note's
   properties invalid. Such notes are counted, the first one is named, and the search is reported
-  **Incomplete**; their properties are never searched as raw text.
+  incomplete; their properties are never searched as raw text.
 - **Contents.** The phrase is searched only in the text below the properties, and the line numbers
   are the file's own.
 - **Bounded.** Besides the usual limits, one property search reads at most 512 MB of text and runs at
-  most 60 seconds; reaching either stops it and the status line says **Incomplete** and which.
+  most 60 seconds; reaching either stops it and the status line says so.
+- **Status line (v2.1.9).** A property search shows a short summary (`3 notes found · 48 scanned`).
+  When anything was left out, a second line starts **Partial results** and names each gap from the
+  search's own counts (`Partial results · 24 links skipped · 10 unreadable`); opening it shows the
+  full reasons, including the first unreadable note's path. With no second line, every note in
+  scope was checked. Only the display changed: the search and its limits are as above.
 
 ### Results in tabs with unsaved edits
 Contents search reads the files on disk. If you open a result in a tab with unsaved edits that moved

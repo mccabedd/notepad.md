@@ -3258,6 +3258,36 @@ body.nav-resizing * {
 }
 .vault-status.error { color: var(--danger); }
 .vault-status.incomplete { color: var(--warning, #b7791f); }
+/* v2.1.9: a property search's result is one short line, plus (when something was left out) one
+   warning line that opens to the full details. Neither line may widen the panel. */
+.vault-status.compact { color: var(--fg-muted); min-width: 0; }
+.vault-status-line {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vault-status-more { margin-top: 1px; --vault-warn: #8a5300; }
+:root[data-theme="dark"] .vault-status-more { --vault-warn: #e3a64a; }
+.vault-status-more > summary {
+  color: var(--vault-warn);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: 3px;
+}
+.vault-status-more > summary:hover { text-decoration: underline; }
+.vault-status-more > summary:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.vault-status-more > ul {
+  margin: 2px 0 0;
+  padding-left: 14px;
+  max-height: 9em;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  color: var(--fg-muted);
+}
+.vault-status-more > ul > li { margin: 1px 0; }
 .vault-search-go {
   flex: 0 0 auto;
   font-size: 11.5px;

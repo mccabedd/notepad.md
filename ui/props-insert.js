@@ -294,6 +294,20 @@ function propertiesCaretOffset(keys, values, isoDate) {
   return 4 + propertiesBlockLines(keys.slice(0, 1), values, isoDate)[0].length - 1; // '---\n' + line minus '"' or ']'
 }
 
+/**
+ * Settings > Properties > Automatically insert Properties in new documents: the starting text of a
+ * new tab in this language ('' = none). Only new Markdown tabs, only with a valid, non-empty
+ * template; the same block, values and date handling as Insert Properties on the toolbar.
+ */
+function autoPropertiesText(lang) {
+  if (settings.autoInsertProperties !== true || lang !== 'markdown') return '';
+  const v = validatePropertyTemplate(settings.propertiesTemplate);
+  if (!v.ok || !v.names.length) return '';
+  const values = {};
+  for (const k of v.names) values[k] = propertyValueFor(k);
+  return propertiesBlockText(v.names, true, values, localIsoDate(new Date()));
+}
+
 /** Why Insert Properties can't run for this document now ('' = it can). */
 function insertPropertiesBlocker(doc) {
   if (!doc) return 'No document is open.';
