@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai;
 mod fileio;
 mod ghsync;
 mod help;
@@ -591,6 +592,16 @@ fn main() {
             ghsync::cmd_ghsync_cancel,
             ghsync::cmd_ghsync_sync,
             ghsync::cmd_ghsync_clear_recovery,
+            ai::cmd_ai_enabled,
+            ai::cmd_ai_get,
+            ai::cmd_ai_set,
+            ai::cmd_ai_reset,
+            ai::cmd_ai_key_set,
+            ai::cmd_ai_key_clear,
+            ai::cmd_ai_models,
+            ai::cmd_ai_refresh_models,
+            ai::cmd_ai_test_connection,
+            ai::cmd_ai_cancel,
         ]))
         .setup(|app| {
             build_main_window(app)?;

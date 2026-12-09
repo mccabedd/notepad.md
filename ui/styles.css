@@ -3726,3 +3726,18 @@ body.vault-dragging.vault-drop-no * {
 .modal-body input.ghs-switch:disabled {
   cursor: default;
 }
+
+/* AI Assistant settings page (uses the GitHub Sync page's rows and switches). */
+.modal-body #ai-page .ghs-folder input[type="password"],
+.modal-body #ai-page .ghs-folder select {
+  width: 230px;
+}
+.modal-body #ai-page textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  margin-top: 4px;
+}
+.modal-body #ai-page input[type="number"] {
+  width: 100px;
+}

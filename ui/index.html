@@ -270,6 +270,7 @@
         <button role="tab" id="stab-validation" data-tab="validation" aria-controls="settings-body" aria-selected="false" tabindex="-1">Syntax Validation</button>
         <button role="tab" id="stab-properties" data-tab="properties" aria-controls="settings-body" aria-selected="false" tabindex="-1">Properties</button>
         <button role="tab" id="stab-github" data-tab="github" aria-controls="settings-body" aria-selected="false" tabindex="-1">GitHub Sync</button>
+        <button role="tab" id="stab-ai" data-tab="ai" aria-controls="settings-body" aria-selected="false" tabindex="-1">AI Assistant</button>
       </div>
       <div class="modal-body" id="settings-body" role="tabpanel">
         <section>
@@ -418,6 +419,42 @@
           </fieldset>
           <p class="note">Automatic syncs are the same as clicking Sync, with the same safety checks: they skip while a file in the folder has unsaved changes, and never merge, rebase or force anything. They show a message only when something was sent or received, or when a problem first appears. Sign-in is Git's own (Git Credential Manager or SSH keys); notepad.md never sees or stores a password or token.</p>
         </section>
+        <section data-tab="ai" id="ai-page">
+          <h3>AI Assistant</h3>
+          <div class="row ghs-row"><span><b>Enable AI Assistant</b><span class="ghs-desc">Optional. Uses your own account with an AI provider and your own API key. Off by default; while it is off, nothing is sent anywhere.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-enabled" aria-label="Enable AI Assistant" /></div>
+          <p class="note ghs-warning" id="ai-warning" hidden>Only what you choose to send goes to the provider you pick, under that provider's terms and prices. Settings and connection tests only list models; they never generate text.</p>
+          <fieldset id="ai-fields" class="ghs-fields">
+            <div class="row ghs-row"><label for="ai-provider">Provider</label><select id="ai-provider"><option value="">Not chosen</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option><option value="gemini">Google Gemini</option><option value="compatible">OpenAI-compatible endpoint</option></select></div>
+            <p class="note error" id="ai-provider-err" role="alert" hidden></p>
+            <div id="ai-profile" hidden>
+              <div class="row ghs-row" id="ai-baseurl-row"><label for="ai-baseurl">Base URL</label><input type="text" id="ai-baseurl" spellcheck="false" autocomplete="off" placeholder="https://host/v1" /></div>
+              <p class="note" id="ai-baseurl-note">HTTPS, or plain HTTP to this PC only (localhost). The key is sent only to this address.</p>
+              <p class="note error" id="ai-baseurl-err" role="alert" hidden></p>
+              <div class="row ghs-row"><label for="ai-key">API key</label><span class="ghs-folder"><input type="password" id="ai-key" spellcheck="false" autocomplete="off" placeholder="Not saved" /><button id="ai-key-save">Save key</button><button id="ai-key-clear">Remove key</button></span></div>
+              <p class="note" id="ai-key-status" role="status"></p>
+              <div class="row ghs-row"><label for="ai-model">Model</label><span class="ghs-folder"><select id="ai-model"></select><button id="ai-refresh">Refresh</button></span></div>
+              <label class="check"><input type="checkbox" id="ai-show-all" /> Show all models (including ones that may not handle text)</label>
+              <div class="row ghs-row"><label for="ai-model-manual">Or enter a model ID</label><span class="ghs-folder"><input type="text" id="ai-model-manual" spellcheck="false" autocomplete="off" maxlength="200" /><button id="ai-model-use">Use</button></span></div>
+              <p class="note error" id="ai-model-err" role="alert" hidden></p>
+              <p class="note" id="ai-model-status" role="status"></p>
+              <div class="row ghs-row" id="ai-missing-row" hidden><span><b>Model not listed</b><span class="ghs-desc" id="ai-missing-desc"></span></span><span class="btns"><button id="ai-keep">Keep anyway</button></span></div>
+              <div class="row ghs-row"><span></span><span class="btns"><button id="ai-test">Test connection</button></span></div>
+              <p class="note" id="ai-status" role="status"></p>
+            </div>
+            <div class="row ghs-row"><label for="ai-context">Default context</label><select id="ai-context"><option value="none">None</option><option value="selection">Selection</option><option value="document">Current document</option><option value="tabs">Open tabs</option><option value="vaultFiles">Chosen Vault files</option><option value="vaultSearch">Vault search</option></select></div>
+            <div class="row ghs-row"><span><b>Allow edits</b><span class="ghs-desc">Let the assistant propose changes to documents. Off: it only answers.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-write" /></div>
+            <div class="row ghs-row"><span><b>Ask before applying changes</b><span class="ghs-desc">Show each proposed change for approval first.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-approval" /></div>
+            <div class="row ghs-row"><span><b>Web search</b><span class="ghs-desc">Let the provider search the web, where it offers this (may cost extra).</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-web" /></div>
+            <div class="row ghs-row"><label for="ai-max-tokens">Response limit (tokens)</label><input type="number" id="ai-max-tokens" min="256" max="65536" step="1" /></div>
+            <p class="note error" id="ai-max-tokens-err" role="alert" hidden></p>
+            <div class="row ghs-row"><span><b>Keep conversation history</b><span class="ghs-desc">Saved on this PC only.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-history" /></div>
+            <div class="row ghs-row"><label for="ai-retention">Delete history after</label><select id="ai-retention"><option value="0">Never (until I delete it)</option><option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option><option value="365">365 days</option></select></div>
+            <label for="ai-instructions">Custom instructions</label>
+            <textarea id="ai-instructions" rows="4" maxlength="4000" spellcheck="true"></textarea>
+            <p class="note error" id="ai-instructions-err" role="alert" hidden></p>
+          </fieldset>
+          <p class="note">API keys are encrypted for your Windows account and kept apart from your settings. They are never exported, never shown again after saving, and only sent to the provider they were saved for. Reset to defaults removes them.</p>
+        </section>
       </div>
       <div class="modal-foot">
         <button id="settings-import" title="Load settings (and your spelling dictionary) from a file">Import...</button>
@@ -550,6 +587,7 @@
   <script src="translate.js"></script>
   <script src="vault.js"></script>
   <script src="ghsync.js"></script>
+  <script src="ai-settings.js"></script>
   <script src="wikilinks.js"></script>
   <script src="preview-blocks.js"></script>
   <script src="renderer.js"></script>
