@@ -2897,6 +2897,10 @@ pre.plain-text {
 :root[data-theme="dark"] .preview a.np-visited {
   color: #a78ae1;
 }
+/* Wiki links match ordinary links in dark mode (not the Windows accent, which can be dark). */
+:root[data-theme="dark"] .preview .wikilink {
+  color: #4ea1ff;
+}
 
 /* "Save changes?" — Yes / No / Cancel. */
 #save-ask {
