@@ -407,11 +407,11 @@
             <div class="row ghs-row" id="ghs-recovery-row" hidden><span><b>Sync interrupted</b><span class="ghs-desc">Check the repository with Git first. Clearing lets syncing start again; it changes nothing in the repository.</span></span><span class="btns"><button id="ghs-clear-recovery">Clear recovery</button></span></div>
             <div class="row ghs-row"><span><b>Hide Success Message</b><span class="ghs-desc">Don't show a message when a sync succeeds or a check finds nothing to do.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ghs-hide-success" /></div>
             <div class="row ghs-row"><span><b>Check status on startup</b><span class="ghs-desc">When the app starts, check whether GitHub has changes you don't have yet.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ghs-check-startup" /></div>
-            <div class="row ghs-row"><span><b>Auto sync on startup</b><span class="ghs-desc">Not active yet: saved for a later update.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ghs-auto-startup" /></div>
-            <div class="row ghs-row"><span><b>Auto sync at interval</b><span class="ghs-desc">Minutes between syncs; 0 is off. Not active yet: saved for a later update.</span></span><input type="number" id="ghs-interval" min="0" max="10080" step="1" /></div>
+            <div class="row ghs-row"><span><b>Auto sync on startup</b><span class="ghs-desc">A few seconds after the app starts, sync once (this replaces the start-up check).</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ghs-auto-startup" /></div>
+            <div class="row ghs-row"><span><b>Auto sync at interval</b><span class="ghs-desc">Minutes between syncs, counted from the latest sync; 0 is off. Up to 10080 (a week).</span></span><input type="number" id="ghs-interval" min="0" max="10080" step="1" /></div>
             <p class="note error" id="ghs-interval-err" role="alert" hidden></p>
           </fieldset>
-          <p class="note">This version only checks: it fetches from GitHub into a temporary reference to compare, and never commits, pushes, pulls, merges or changes your files, branch, remote or Git settings. Sign-in is Git's own (Git Credential Manager or SSH keys); notepad.md never sees or stores a password or token.</p>
+          <p class="note">Automatic syncs are the same as clicking Sync, with the same safety checks: they skip while a file in the folder has unsaved changes, and never merge, rebase or force anything. They show a message only when something was sent or received, or when a problem first appears. Sign-in is Git's own (Git Credential Manager or SSH keys); notepad.md never sees or stores a password or token.</p>
         </section>
       </div>
       <div class="modal-foot">

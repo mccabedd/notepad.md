@@ -69,8 +69,8 @@ $bad = $hrefs | Where-Object { $_ -ne 'help.css' -and -not ($_.StartsWith('#') -
 T 'H: every link in the manual is an internal target or the local stylesheet' ("$($hrefs.Count) links; bad: " + ($bad -join ', ')) (-not $bad -and $hrefs.Count -gt 25)
 $remote = [regex]::Matches($html, '(?:src|href)="(?:https?:|//)').Count + [regex]::Matches([IO.File]::ReadAllText("$root\ui\help.css"), 'url\(').Count
 T 'H: no remote resources (src/href/url()) in help.html or help.css' $remote ($remote -eq 0)
-$f1 = [regex]::IsMatch($decoded, '\bF1\b') -or $decoded -match 'GitHub Sync'
-T 'H: no F1 shortcut and no GitHub Sync in the manual' $f1 (-not $f1)
+$f1 = [regex]::IsMatch($decoded, '\bF1\b')
+T 'H: no F1 shortcut in the manual' $f1 (-not $f1)
 
 function Help-Targets {
     $port = $(if ($env:NOTEPADMD_TEST_PORT) { [int]$env:NOTEPADMD_TEST_PORT } else { 9333 })

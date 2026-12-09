@@ -39,6 +39,8 @@
         <li><a href="#vault">The Vault</a></li>
         <li><a href="#property-search">Property search</a></li>
         <li><a href="#vault-safety">Vault safety</a></li>
+        <li><a href="#ghsync">GitHub Sync</a></li>
+        <li><a href="#ghsync-messages">GitHub Sync messages</a></li>
       </ul>
       <h2>Finding</h2>
       <ul>
@@ -497,6 +499,181 @@ tags: []
         </ul>
       </section>
 
+      <section id="ghsync">
+        <h2 tabindex="-1">GitHub Sync</h2>
+        <p>
+          GitHub Sync keeps one folder in step with a GitHub repository, using the Git already installed on
+          your PC. It is off until you turn it on, and while it is off notepad.md runs no Git at all.
+        </p>
+        <h3 id="ghsync-setup" tabindex="-1">Setting it up</h3>
+        <ol>
+          <li>Install Git for Windows if it isn't installed (<code>git --version</code> in a terminal tells you).</li>
+          <li>
+            Tell Git your name and email once, and copy the repository to your PC with
+            <code>git clone</code>. The clone is also where you sign in to GitHub (Git Credential Manager
+            opens your browser). notepad.md never asks for or sees a password or token.
+          </li>
+          <li>
+            In <strong>Settings &gt; GitHub Sync</strong>, turn on <strong>Enable GitHub Sync</strong>, enter
+            the <strong>Remote URL</strong> (the same address you cloned), and choose the
+            <strong>Local Repository Folder</strong> with Browse: the cloned folder, or a folder inside it to
+            sync only that part. Leave <strong>Git binary path</strong> blank unless Git isn't found.
+          </li>
+          <li><strong>Check settings</strong> confirms the branch, its remote and what will be synced.</li>
+        </ol>
+        <h3 id="ghsync-sync" tabindex="-1">What a sync does</h3>
+        <p>
+          Click the GitHub Sync button on the toolbar (<kbd>Ctrl+T</kbd> shows the toolbar). A sync does one
+          of these, never more:
+        </p>
+        <ul>
+          <li><strong>Sends</strong>: saved changes in the folder become one commit ("Sync files with notepad.md"), which is pushed with any commits already on the branch.</li>
+          <li><strong>Receives</strong>: when GitHub has new commits and the folder has no local changes, they are brought in and the files updated.</li>
+          <li><strong>Stops and explains</strong>: in every other case, such as both sides having changed, nothing is changed and a message says what to do.</li>
+        </ul>
+        <ul>
+          <li>It never merges, rebases or force-pushes, and never changes your branch, remotes or Git settings.</li>
+          <li>Files outside the chosen folder are never committed or changed.</li>
+          <li>A tab with unsaved changes in the folder stops the sync. notepad.md never saves for you.</li>
+          <li>
+            When a received commit deletes a file, a copy is kept in
+            <code>%APPDATA%\com.notepadmd.app\github-sync\recovery</code>, in a folder named
+            <code>pull-</code> and a number.
+          </li>
+        </ul>
+        <h3 id="ghsync-auto" tabindex="-1">Checks and automatic syncs</h3>
+        <ul>
+          <li><strong>Check status on startup</strong> (on by default): a few seconds after the app starts, looks whether GitHub has new commits and tells you. It changes nothing.</li>
+          <li><strong>Auto sync on startup</strong>: a few seconds after the app starts, syncs once (instead of the check).</li>
+          <li>
+            <strong>Auto sync at interval</strong>: syncs every so many minutes (0 is off, up to 10080, a
+            week), counted from the latest sync. After the PC sleeps, one overdue sync runs; missed ones are
+            not made up.
+          </li>
+          <li>
+            Automatic syncs are ordinary syncs with the same safety checks. They show nothing while they run
+            or when there was nothing to do, and a message when something was sent or received. A problem
+            is shown once, marked "(automatic)"; while it continues it isn't repeated, and the Sync button's
+            tooltip shows it.
+          </li>
+          <li><strong>Hide Success Message</strong> hides the success messages only. Problems are always shown.</li>
+        </ul>
+        <p>Every message GitHub Sync can show is listed in <a href="#ghsync-messages">GitHub Sync messages</a>.</p>
+      </section>
+
+      <section id="ghsync-messages">
+        <h2 tabindex="-1">GitHub Sync messages</h2>
+        <p>
+          Messages appear for a few seconds at the bottom of the window, starting "GitHub Sync:" (or
+          "GitHub Sync (automatic):"). They never show file paths, web addresses or Git's own error text.
+          Where a message says nothing was synced, pulled or pushed, nothing in your folder or on GitHub
+          was changed. "1 commit" can be any number.
+        </p>
+        <h3 id="ghsync-msg-ok" tabindex="-1">Done, or nothing to do</h3>
+        <table>
+          <thead>
+            <tr><th scope="col">Message</th><th scope="col">What it means, and what to do</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Synchronising...</td><td>A sync you started is running. The Sync button is dimmed until it finishes.</td></tr>
+            <tr><td>GitHub Sync complete: 1 commit sent to GitHub.</td><td>Your saved changes in the folder were committed (as "Sync files with notepad.md") and sent, together with any commits already made on the branch.</td></tr>
+            <tr><td>GitHub Sync complete: 1 commit received from GitHub.</td><td>GitHub had new commits and the folder had no local changes, so they were brought in. Open tabs without unsaved changes show the new text. Files the commits deleted are kept as copies (see <a href="#ghsync">GitHub Sync</a>).</td></tr>
+            <tr><td>GitHub Sync complete. Nothing to send.</td><td>The folder and GitHub already match.</td></tr>
+            <tr><td>GitHub Sync: Up to date with GitHub.</td><td>A check found nothing new on either side.</td></tr>
+            <tr><td>GitHub Sync: GitHub has 1 new commit.</td><td>A check (on start-up, for example) found commits on GitHub you don't have. Nothing was changed: click Sync to bring them in.</td></tr>
+            <tr><td>GitHub Sync: 1 local commit not on GitHub yet.</td><td>A check found commits here that GitHub doesn't have. Click Sync to send them.</td></tr>
+            <tr><td>... 2 uncommitted changes in the folder.</td><td>Added to a check's message: saved files in the folder that a sync would commit.</td></tr>
+            <tr><td>GitHub Sync: Stopped.</td><td>The sync was stopped because GitHub Sync was turned off or its settings changed while it ran. Nothing was left half done.</td></tr>
+          </tbody>
+        </table>
+        <h3 id="ghsync-msg-first" tabindex="-1">Nothing synced: something to do first</h3>
+        <table>
+          <thead>
+            <tr><th scope="col">Message</th><th scope="col">What it means, and what to do</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Save or close edited sync files first.</td><td>A tab with unsaved changes holds a file in the folder. notepad.md never saves for you: save the tab (<kbd>Ctrl+S</kbd>) or close it, then sync.</td></tr>
+            <tr><td>GitHub has 1 new commit and the folder has local changes, so nothing was synced. ...</td><td>Both sides changed. Your files are left exactly as they are. Either pull with Git yourself, or undo the folder's changes (for example delete a file you just added), then sync again.</td></tr>
+            <tr><td>Remote history changed: local and GitHub both have new commits. Check the repository.</td><td>The branch has commits here and on GitHub that the other side doesn't have. GitHub Sync never merges or rebases: combine them with Git (for example <code>git pull</code>, then <code>git push</code>), then sync again.</td></tr>
+            <tr><td>Remote history changed during the sync. Sync again.</td><td>Someone pushed to GitHub while your sync ran, so nothing was sent. Sync again.</td></tr>
+            <tr><td>Some changes in the sync folder are staged in Git. ...</td><td>Something in the folder was added with <code>git add</code>. Commit or unstage it with Git first, so GitHub Sync doesn't mix it up with its own commit.</td></tr>
+            <tr><td>A file in the folder is open in another program, so nothing was pulled. ...</td><td>Windows wouldn't let a file be replaced (another program, or OneDrive or antivirus, had it open). Close it or wait a moment, then sync again.</td></tr>
+            <tr><td>A file in the folder changed while syncing ... / couldn't be written ... / The repository changed while syncing ...</td><td>Something else wrote to the folder or the repository during the sync, so it stopped before changing anything. Sync again.</td></tr>
+            <tr><td>Another Git program is using the repository right now. Try again shortly.</td><td>Git's lock file is there (another Git program, or one that crashed). Wait and try again. If it never clears, close other Git tools and check the repository with Git.</td></tr>
+            <tr><td>Another notepad.md window is syncing this repository. ... / GitHub Sync is already running.</td><td>Only one sync runs at a time. Wait for it to finish.</td></tr>
+            <tr><td>A merge (or rebase, cherry-pick, revert, bisect) is in progress in the repository. Finish or abort it first.</td><td>Git is in the middle of an operation in this repository. Finish it or abort it with Git, then sync.</td></tr>
+            <tr><td>The repository has unresolved merge conflicts.</td><td>Resolve the conflicts with Git and commit, then sync.</td></tr>
+            <tr><td>A new file from GitHub would replace a file Git doesn't track ...</td><td>A file in the folder that Git ignores or doesn't track has the same name as a new file on GitHub. Rename or move your file, then sync.</td></tr>
+            <tr><td>A local commit changes files outside the sync folder, so nothing was pushed. Push it with Git yourself.</td><td>When the Local Repository Folder is a folder inside the repository, GitHub Sync only sends commits that stay inside it. Push that commit with Git.</td></tr>
+            <tr><td>A new commit on GitHub changes files outside the sync folder, so nothing was pulled. ...</td><td>The same rule for incoming commits. Bring them in with Git yourself (for example <code>git pull</code> in a terminal), then sync again.</td></tr>
+            <tr><td>GitHub has too many new commits ... / GitHub's new commits change too many files ... / are too large ... / A new file from GitHub is too large ...</td><td>GitHub Sync has fixed limits so a sync stays quick and safe. Bring them in with Git yourself (for example <code>git pull</code> in a terminal), then sync again.</td></tr>
+            <tr><td>There are too many local commits to check. Push them with Git yourself.</td><td>The same kind of limit for local commits. Push with Git, then sync.</td></tr>
+            <tr><td>GitHub's new commits change .gitattributes, which GitHub Sync can't pull. ...</td><td>That file changes how Git treats other files, so it is left to Git. Bring them in with Git yourself (for example <code>git pull</code> in a terminal), then sync again.</td></tr>
+          </tbody>
+        </table>
+        <h3 id="ghsync-msg-setup" tabindex="-1">Setup, Git and sign-in</h3>
+        <table>
+          <thead>
+            <tr><th scope="col">Message</th><th scope="col">What it means, and what to do</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Enter the Remote URL / Choose the Local Repository Folder in Settings &gt; GitHub Sync.</td><td>A setting is still blank. Fill it in on the GitHub Sync page of Settings.</td></tr>
+            <tr><td>Some GitHub Sync settings need fixing.</td><td>A setting was refused (its message is shown under it in Settings). Correct it there.</td></tr>
+            <tr><td>Git wasn't found on PATH. ... / git.exe wasn't found at the Git binary path. / The Git binary path must be ...</td><td>Install Git for Windows, or set <strong>Git binary path</strong> to the folder that contains <code>git.exe</code> (such as <code>C:\Program Files\Git\cmd</code>) or to <code>git.exe</code> itself.</td></tr>
+            <tr><td>Git 2.40 or later is needed. Update Git for Windows.</td><td>The installed Git is too old. Install the current Git for Windows.</td></tr>
+            <tr><td>The Local Repository Folder doesn't exist. / is a link or junction. / isn't inside a Git repository.</td><td>Choose the folder again with Browse: the folder made by <code>git clone</code>, or a folder inside it. Choose the real folder, not a shortcut, link or junction.</td></tr>
+            <tr><td>No remote in the repository points to the Remote URL.</td><td>The repository's remote (usually <code>origin</code>) has a different address. Check the address with <code>git remote -v</code> and enter the same one. GitHub Sync never changes remotes.</td></tr>
+            <tr><td>More than one remote ... / The matching remote has more than one URL. / ... pushes to a different repository (pushurl).</td><td>The remotes are set up in a way that makes it unclear where a sync would go, so it doesn't guess. Tidy the remotes with Git.</td></tr>
+            <tr><td>The branch tracks a different remote from the Remote URL. / The branch's upstream isn't a branch on the matching remote.</td><td>The current branch follows another remote or branch. Switch to the branch you sync, or set its upstream with Git.</td></tr>
+            <tr><td>The branch doesn't exist on GitHub yet.</td><td>Push the branch once with Git (<code>git push -u origin main</code>, for example), then sync.</td></tr>
+            <tr><td>The branch has no commits yet.</td><td>The repository is empty. Make a first commit (on GitHub, add a README), then sync.</td></tr>
+            <tr><td>The repository isn't on a branch (detached HEAD).</td><td>Switch to a branch with Git (<code>git switch main</code>, for example).</td></tr>
+            <tr><td>Git doesn't know your name and email yet. Set user.name and user.email in Git first.</td><td>Commits need a name and email. Run <code>git config --global user.name "Your Name"</code> and <code>git config --global user.email "you@example.com"</code> once.</td></tr>
+            <tr><td>GitHub didn't accept the sign-in. Check that Git can reach this repository from a terminal (git fetch).</td><td>notepad.md never shows a sign-in window; it uses Git's own sign-in. Run <code>git fetch</code> in the repository from a terminal once, sign in when asked (Git Credential Manager opens your browser), then sync. Also check the account can see the repository.</td></tr>
+            <tr><td>GitHub couldn't be reached. Check the network connection. / Fetching from GitHub failed.</td><td>No connection to GitHub, or GitHub didn't answer. Try again later.</td></tr>
+            <tr><td>Git is set to sign every commit (commit.gpgSign), which GitHub Sync can't do yet.</td><td>Commit and push with Git yourself, or turn commit signing off for this repository.</td></tr>
+            <tr><td>GitHub Sync is only available in the main window.</td><td>Use the Sync button in the main window.</td></tr>
+          </tbody>
+        </table>
+        <h3 id="ghsync-msg-push" tabindex="-1">Sending to GitHub</h3>
+        <table>
+          <thead>
+            <tr><th scope="col">Message</th><th scope="col">What it means, and what to do</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>GitHub refused the push (for example, the branch is protected).</td><td>GitHub won't take pushes to this branch from this account. Check the branch's protection rules or your access.</td></tr>
+            <tr><td>Pushing to GitHub failed.</td><td>The push didn't get through (often the network). Sync again.</td></tr>
+            <tr><td>Local changes committed. Push failed: ...</td><td>Your changes are now a local commit, but sending it failed for the reason given. Nothing is lost: the next sync sends it.</td></tr>
+            <tr><td>The push didn't finish, so whether GitHub has the changes is unknown. Sync again to check.</td><td>The connection dropped mid-push. Sync again: it checks GitHub first and sends only what is missing.</td></tr>
+          </tbody>
+        </table>
+        <h3 id="ghsync-msg-unsupported" tabindex="-1">Repositories GitHub Sync leaves to Git</h3>
+        <table>
+          <thead>
+            <tr><th scope="col">Message</th><th scope="col">What it means, and what to do</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>... which GitHub Sync doesn't support.</td><td>The repository or the folder uses something GitHub Sync deliberately leaves to Git: a bare or shallow clone, SHA-256 object names, a split or sparse index, a linked worktree, a submodule, another repository inside the folder, links or junctions, Git filters such as Git LFS, alternates, grafts, or Git settings it can't make safe. Use Git for that repository.</td></tr>
+            <tr><td>Some files in the folder are marked assume-unchanged or skip-worktree.</td><td>Git has been told to ignore changes to some files, so GitHub Sync can't see them safely. Clear the marks with Git (<code>git update-index --no-assume-unchanged</code> or <code>--no-skip-worktree</code>).</td></tr>
+            <tr><td>... names the sync folder with different letter case ... / GitHub has two names that differ only in letter case ...</td><td>Windows treats <code>Notes</code> and <code>notes</code> as one name; Git doesn't. Rename one of them with Git so the names really differ.</td></tr>
+            <tr><td>A file in the folder has more than one name (a hard link) ... / A new file from GitHub has a name Windows can't use safely ... / A file name in the repository isn't valid UTF-8.</td><td>A file can't be handled safely on Windows. Rename or remove it with Git.</td></tr>
+            <tr><td>A local commit has no parent ... / A new commit on GitHub has no parent ...</td><td>A second, unrelated history. Sort it out with Git.</td></tr>
+          </tbody>
+        </table>
+        <h3 id="ghsync-msg-other" tabindex="-1">Interrupted syncs and other problems</h3>
+        <table>
+          <thead>
+            <tr><th scope="col">Message</th><th scope="col">What it means, and what to do</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Sync interrupted. Recovery required: check the repository with Git, then choose Clear recovery in Settings &gt; GitHub Sync.</td><td>A sync was cut off part-way (the app closed, or the PC lost power) at a moment when the repository could be half updated. All syncing stops until you look. Check the repository with Git (<code>git status</code>, <code>git log</code>), put right anything that is wrong, then choose <strong>Clear recovery</strong> on the GitHub Sync page of Settings. Clearing changes nothing in the repository.</td></tr>
+            <tr><td>Git couldn't read the repository ... / Git couldn't be run. / The folder's changes couldn't be prepared for a commit.</td><td>Git itself failed. Run <code>git status</code> in the repository from a terminal to see why.</td></tr>
+            <tr><td>Git took too long to answer, so the check was stopped. / The repository is too large for the status check.</td><td>The repository is very large, or something (antivirus, a slow network drive) is slowing Git down.</td></tr>
+            <tr><td>GitHub Sync couldn't use its working folder. / The app's data folder isn't available. / GitHub Sync's own hooks folder isn't empty ...</td><td>A problem with notepad.md's own data folder (<code>%APPDATA%\com.notepadmd.app</code>). Check it exists and can be written; for the hooks folder, empty <code>github-sync\hooks</code> inside it.</td></tr>
+          </tbody>
+        </table>
+      </section>
+
       <section id="find">
         <h2 tabindex="-1">Find and Replace</h2>
         <ul>
@@ -584,7 +761,7 @@ tags: []
         <h2 tabindex="-1">Settings</h2>
         <p>
           <kbd>Ctrl+,</kbd> or File &gt; Settings. Pages: <strong>General</strong>, <strong>Markdown</strong>
-          (Inline title, Expand Properties by Default), <strong>File Types</strong>, <strong>Syntax Validation</strong> and <strong>Properties</strong> (arrow keys
+          (Inline title, Expand Properties by Default), <strong>File Types</strong>, <strong>Syntax Validation</strong>, <strong>Properties</strong> and <strong>GitHub Sync</strong> (arrow keys
           switch pages).
         </p>
         <ul>
@@ -602,6 +779,7 @@ tags: []
             Properties: the names Insert Properties adds, each with an optional starting value, and whether
             new Markdown tabs start with them.
           </li>
+          <li>GitHub Sync: see <a href="#ghsync">GitHub Sync</a>. Its settings are kept apart and are not in Import / Export.</li>
         </ul>
       </section>
 
@@ -662,6 +840,13 @@ tags: []
             <tr>
               <td>Update checks</td>
               <td>A request to GitHub (api.github.com) for the latest release, and the download from GitHub after you agree.</td>
+            </tr>
+            <tr>
+              <td>GitHub Sync</td>
+              <td>
+                Only when turned on: Git (installed on your PC) fetches from and pushes to the repository in
+                Remote URL, signing in with Git's own sign-in. See <a href="#ghsync">GitHub Sync</a>.
+              </td>
             </tr>
             <tr>
               <td>Translate</td>

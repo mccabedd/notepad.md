@@ -218,7 +218,7 @@ async function wikiOpen(path, r, el) {
 function wikiFocusDoc() {
   if (layoutMode === 'preview-only') {
     if (!preview.hasAttribute('tabindex')) preview.tabIndex = -1;
-    preview.focus();
+    focusPreviewKeepingPlace();
   } else editor.focus();
 }
 

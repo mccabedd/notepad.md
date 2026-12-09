@@ -1,5 +1,6 @@
-/* ---------- GitHub Sync (stage 2: status and push) ----------
- * The settings page, the toolbar Sync button and the start-up status check. Everything Git-related
+/* ---------- GitHub Sync (status, push, pull and automatic syncs) ----------
+ * The settings page, the toolbar Sync button, the start-up status check and the automatic syncs
+ * (on start-up and at an interval). Everything Git-related
  * runs in the Rust side (src-tauri/src/ghsync); this file only shows its settings and its reports.
  * The settings live in their own file there (not in the general settings), so nothing here is saved
  * with them. Nothing here saves documents: a sync refuses while an edited tab is in the folder. */
@@ -8,7 +9,18 @@ const ghs = {
   cfg: null, // the saved config, as the Rust side last returned it
   busy: false,
   startupTimer: 0,
+  autoTimer: 0,
+  // When the latest sync finished (any trigger), by the clock and by elapsed running time; the
+  // interval counts from there. Both are kept so a clock set back can't hold syncing off.
+  lastRunAt: Date.now(),
+  lastRunMono: performance.now(),
+  // The latest automatic result that was shown, so the same problem isn't repeated every interval.
+  lastAutoProblem: '',
 };
+
+// How often the interval timer looks whether a sync is due. After sleep the next look runs one
+// overdue sync; missed ones are not caught up.
+const GHS_TICK_MS = 20000;
 
 const ghsEl = (id) => document.getElementById(id);
 
@@ -49,6 +61,8 @@ function ghsSyncToolbar() {
   const on = !!(ghs.cfg && ghs.cfg.enabled);
   ghsEl('tb-ghsync-group').hidden = !on;
   const b = ghsEl('tb-ghsync');
+  // The latest automatic problem stays in the tooltip after its message has gone.
+  b.title = ghs.lastAutoProblem ? `GitHub Sync: sync now\nLast automatic sync: ${ghs.lastAutoProblem}` : 'GitHub Sync: sync now';
   b.classList.toggle('busy', ghs.busy);
   b.setAttribute('aria-busy', String(ghs.busy));
 }
@@ -196,16 +210,19 @@ async function ghsCheck(quiet) {
   showToast(`GitHub Sync: ${r.message}`, nothingToDo ? 2500 : 5000);
 }
 
-/* The sync: commits the folder's saved changes and pushes them. Open tabs with unsaved changes are
- * passed along; if any is inside the folder, nothing runs (the app never saves for you). */
-async function ghsSync() {
+/* The sync: commits the folder's saved changes and pushes them, or brings GitHub's in. Open tabs
+ * with unsaved changes are passed along; if any is inside the folder, nothing runs (the app never
+ * saves for you). `trigger` is 'manual' (the button), 'startup' or 'interval'. The same sync and
+ * the same safety checks run for all three; automatic ones are quieter (see ghsAutoReport). */
+async function ghsSync(trigger) {
+  const auto = trigger === 'startup' || trigger === 'interval';
   if (!ghs.cfg || !ghs.cfg.enabled) return;
   if (ghs.busy) return;
   clearTimeout(ghs.startupTimer);
   const dirtyPaths = docs.filter((d) => d.dirty && d.path).map((d) => d.path);
   ghs.busy = true;
   ghsSyncToolbar();
-  showToast('GitHub Sync: Synchronising...', 60000);
+  if (!auto) showToast('GitHub Sync: Synchronising...', 60000);
   let r;
   try {
     r = await invoke('cmd_ghsync_sync', { dirtyPaths });
@@ -213,6 +230,8 @@ async function ghsSync() {
     r = { ok: false, code: 'failed', message: 'The sync failed.' };
   } finally {
     ghs.busy = false;
+    ghs.lastRunAt = Date.now();
+    ghs.lastRunMono = performance.now();
     ghsSyncToolbar();
   }
   ghsShowRecovery(r);
@@ -222,10 +241,16 @@ async function ghsSync() {
       if (d.path && !d.dirty && r.updated.some((p) => samePath(p, d.path))) await reloadFromDisk(d, { quiet: true });
     }
   }
+  if (auto) {
+    ghsAutoReport(r);
+    return;
+  }
   if (r.code === 'disabled' || r.code === 'cancelled') {
     showToast('GitHub Sync: Stopped.', 1500);
     return;
   }
+  if (r.ok) ghs.lastAutoProblem = '';
+  ghsSyncToolbar();
   if (!r.ok) {
     showToast(`GitHub Sync: ${r.message}`, 7000);
     return;
@@ -236,6 +261,39 @@ async function ghsSync() {
     return;
   }
   showToast(r.code === 'up_to_date' ? 'GitHub Sync complete. Nothing to send.' : `${r.message}`, 3000);
+}
+
+/* What an automatic sync shows. Nothing while it runs and nothing when there was nothing to do.
+ * Changes sent or received are reported like a manual sync (Hide Success Message applies). A
+ * problem is shown once; the same problem again on later syncs stays quiet (it is kept in the
+ * button's tooltip) until something else happens. */
+function ghsAutoReport(r) {
+  if (r.code === 'disabled' || r.code === 'cancelled' || r.code === 'busy') return;
+  if (!r.ok) {
+    const again = r.message === ghs.lastAutoProblem;
+    ghs.lastAutoProblem = r.message;
+    ghsSyncToolbar();
+    if (!again) showToast(`GitHub Sync (automatic): ${r.message}`, 7000);
+    return;
+  }
+  ghs.lastAutoProblem = '';
+  ghsSyncToolbar();
+  if (r.code === 'up_to_date' || ghs.cfg.hideSuccess) return;
+  showToast(r.message, 3000);
+}
+
+/* Whether an interval sync is due: the interval (minutes) has passed since the latest sync, by
+ * the clock or by running time. */
+function ghsIntervalDue(now, mono) {
+  const c = ghs.cfg;
+  if (!c || !c.enabled || !c.intervalMinutes) return false;
+  const ms = c.intervalMinutes * 60000;
+  return now - ghs.lastRunAt >= ms || mono - ghs.lastRunMono >= ms;
+}
+
+function ghsAutoTick() {
+  if (ghs.busy || !ghsIntervalDue(Date.now(), performance.now())) return;
+  ghsSync('interval');
 }
 
 async function ghsBrowse() {
@@ -266,16 +324,23 @@ function wireGhsync() {
   }
   ghsEl('ghs-browse').addEventListener('click', ghsBrowse);
   ghsEl('ghs-test').addEventListener('click', ghsValidate);
-  ghsEl('tb-ghsync').addEventListener('click', ghsSync);
+  ghsEl('tb-ghsync').addEventListener('click', () => ghsSync('manual'));
   ghsEl('ghs-clear-recovery').addEventListener('click', ghsClearRecovery);
 }
 
-/* Called once from init(): loads the settings, shows the toolbar button if sync is on, and (if
- * asked for) checks a few seconds later, so start-up itself never waits on Git or the network. */
+/* Called once from init(), after the session's tabs and any files from the command line are open:
+ * loads the settings, shows the toolbar button if sync is on, and (if asked for) syncs or checks a
+ * few seconds later, so start-up itself never waits on Git or the network. Auto sync on startup
+ * replaces the start-up check when both are on (a sync checks first anyway). The interval timer
+ * always runs but does nothing unless sync is on with an interval; it reads the settings each
+ * time, so a changed interval applies at once. */
 async function initGhsync() {
   wireGhsync();
   await refreshGhsyncPage();
-  if (ghs.cfg && ghs.cfg.enabled && ghs.cfg.checkOnStartup) {
-    ghs.startupTimer = setTimeout(() => ghsCheck(true), 4000);
-  }
+  ghs.lastRunAt = Date.now();
+  ghs.lastRunMono = performance.now();
+  const c = ghs.cfg;
+  if (c && c.enabled && c.autoSyncOnStartup) ghs.startupTimer = setTimeout(() => ghsSync('startup'), 4000);
+  else if (c && c.enabled && c.checkOnStartup) ghs.startupTimer = setTimeout(() => ghsCheck(true), 4000);
+  ghs.autoTimer = setInterval(ghsAutoTick, GHS_TICK_MS);
 }

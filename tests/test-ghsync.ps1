@@ -240,6 +240,40 @@ if (-not (Test-Path $FixtureExe)) {
     $r = J "$P return await clickSync()"
     T 'B16 Sync again: nothing to send' $r ($r -eq 'GitHub Sync complete. Nothing to send.')
 
+    # ---- Automatic syncs ----
+    # tick() backdates the latest sync by just over a minute and runs the interval timer's check.
+    $tick = "const tick = async () => { clearToast(); ghs.lastRunAt -= 61000; ghs.lastRunMono -= 61000; ghsAutoTick(); const started = ghs.busy; await until(() => !ghs.busy, 60000); await new Promise(r=>setTimeout(r,60)); return (started ? '' : 'NOT-STARTED ') + toastText(); }; const setCfg = async (o) => { const r = await invoke('cmd_ghsync_set', { config: { ...(await cfg()), ...o } }); await refreshGhsyncPage(); return Object.keys(r.errors).join(','); };"
+    $A = "$P $tick"
+    $r = J "$A const e = await setCfg({ intervalMinutes: 1, hideSuccess: false }); ghsAutoTick(); return e + '|' + ghs.busy"
+    T 'C01 Interval set, not yet due: no sync' $r ($r -eq '|false')
+    W "$W2\Notes\auto.md" "auto`n"
+    $r = J "$A return await tick()"
+    T 'C02 Interval due: a sync runs and reports what was sent' $r ($r -eq 'GitHub Sync complete: 1 commit sent to GitHub.')
+    T 'C02 GitHub has the commit' "" ((G $remote rev-parse main) -eq (G $W2 rev-parse HEAD))
+    $r = J "$A return await tick()"
+    T 'C03 Interval due, nothing to do: quiet' $r ($r -eq '')
+    $NJ = JS "$W2\Notes\note.md"
+    $r = J "$A await openPath('$NJ'); const d = getActive(); d.content += 'typed'; markDirty(d); const a = await tick(); const tip1 = document.getElementById('tb-ghsync').title; const b = await tick(); return JSON.stringify([a, tip1.includes('Last automatic sync: Save or close edited sync files first.'), b])"
+    T 'C04 A problem is shown once, marked automatic, and kept in the tooltip' $r ($r -eq '["GitHub Sync (automatic): Save or close edited sync files first.",true,""]')
+    $r = J "$A const d = getActive(); d.content = d.savedContent; markDirty(d); const a = await tick(); return JSON.stringify([a, document.getElementById('tb-ghsync').title])"
+    T 'C05 Problem gone: quiet, tooltip cleared' $r ($r -eq '["","GitHub Sync: sync now"]')
+    $r = J "$A await setCfg({ intervalMinutes: 0 }); return await tick()"
+    T 'C06 Interval 0: no sync' $r ($r -eq 'NOT-STARTED ')
+
+    # Auto sync on start-up: syncs instead of only checking.
+    $r = J "$A return await setCfg({ autoSyncOnStartup: true, checkOnStartup: true })"
+    G $O pull -q --ff-only 2>$null | Out-Null
+    W "$O\Notes\remote4.md" "four`n"
+    G $O add -A | Out-Null
+    G $O commit -q -m remote4 | Out-Null
+    G $O push -q 2>$null | Out-Null
+    Stop-App
+    Start-App $fx $null -KeepSession
+    $r = J "$P await until(() => toastText() !== '', 15000); return toastText()"
+    T 'C07 Auto sync on start-up: GitHub''s commit is received a few seconds after start' $r ($r -eq 'GitHub Sync complete: 1 commit received from GitHub.')
+    T 'C07 The file arrived; the branch is at GitHub''s commit' "" ((Test-Path "$W2\Notes\remote4.md") -and (G $W2 rev-parse HEAD) -eq (G $remote rev-parse main))
+    $r = J "$A return await setCfg({ autoSyncOnStartup: false })"
+
     # Turned off again: no button, no start-up check.
     $r = J "$P const r = await invoke('cmd_ghsync_set', { config: { ...(await cfg()), enabled: false } }); await refreshGhsyncPage(); return JSON.stringify([$tbVisible, (await invoke('cmd_ghsync_check')).code])"
     T 'B07 Turned off: button hidden, checks refused' $r ($r -eq '[false,"disabled"]')

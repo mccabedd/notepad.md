@@ -553,6 +553,40 @@ function focusForTyping() {
   setTimeout(go, 60);
 }
 
+/** The preview's caret or selection, if it is in the preview (kept while a dialog borrows the focus). */
+function previewSelection() {
+  const sel = window.getSelection();
+  if (!sel || !sel.rangeCount) return null;
+  const r = sel.getRangeAt(0);
+  return preview.contains(r.startContainer) && preview.contains(r.endContainer) ? r.cloneRange() : null;
+}
+
+/**
+ * Gives the focus back to the preview after a dialog or panel, without moving the view (v2.2.0).
+ * A plain focus() on the editable preview puts the caret at the start of the document and scrolls
+ * to the top. The caret goes back to `saved` (from previewSelection()) when that is still in the
+ * document, else stays where it is, else goes to the top of what is on screen.
+ */
+function focusPreviewKeepingPlace(saved) {
+  const top = preview.scrollTop;
+  const usable = saved && saved.startContainer.isConnected && preview.contains(saved.startContainer) && preview.contains(saved.endContainer);
+  let r = usable ? saved : previewSelection();
+  if (!r && typeof document.caretRangeFromPoint === 'function') {
+    const box = preview.getBoundingClientRect();
+    for (let y = box.top + 8; y < Math.min(box.bottom, box.top + 200) && !r; y += 16) {
+      const c = document.caretRangeFromPoint(box.left + box.width / 2, y);
+      if (c && preview.contains(c.startContainer)) r = c;
+    }
+  }
+  preview.focus({ preventScroll: true });
+  if (r) {
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+  preview.scrollTop = top;
+}
+
 function newUntitledDoc(withProperties) {
   const active = getActive();
   // Settings > Default new tab format; the tab keeps it (saved with the session) whatever the setting says later.

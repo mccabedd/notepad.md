@@ -2415,7 +2415,7 @@ function closeFindBar() {
   clearPreviewFindHighlights();
   scheduleOverlay();
   scheduleSessionSave();
-  if (layoutMode === 'preview-only') preview.focus();
+  if (layoutMode === 'preview-only') focusPreviewKeepingPlace();
   else editor.focus();
 }
 
@@ -2917,7 +2917,7 @@ function onGridKeyDown(e) {
   else if (ctrl && !e.altKey && e.code === 'KeyC') copyRows(selectedRows(), e.shiftKey ? 'numbers' : 'text');
   else if (ctrl && e.shiftKey && !e.altKey && e.code === 'KeyB') toggleSelectedBookmarks();
   else if (e.key === 'Escape') {
-    if (layoutMode === 'preview-only') preview.focus();
+    if (layoutMode === 'preview-only') focusPreviewKeepingPlace();
     else editor.focus();
   } else handled = false;
   if (handled) {

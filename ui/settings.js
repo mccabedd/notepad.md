@@ -385,8 +385,12 @@ function syncSettingsForm() {
   });
 }
 
+// The preview's caret while Settings is open, so closing it doesn't move the document (v2.2.0).
+let settingsPreviewCaret = null;
+
 function openSettings() {
   hideContextMenu();
+  if (settingsEl.classList.contains('hidden')) settingsPreviewCaret = layoutMode === 'preview-only' ? previewSelection() : null;
   hideAbout();
   settingsMessage('');
   syncSettingsForm();
@@ -403,8 +407,10 @@ function openSettings() {
 function closeSettings(keepFocus) {
   if (settingsEl.classList.contains('hidden')) return;
   settingsEl.classList.add('hidden');
+  const caret = settingsPreviewCaret;
+  settingsPreviewCaret = null;
   if (keepFocus === true) return;
-  if (layoutMode === 'preview-only') preview.focus();
+  if (layoutMode === 'preview-only') focusPreviewKeepingPlace(caret);
   else editor.focus();
 }
 
