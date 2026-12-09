@@ -28,7 +28,7 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Vendored libraries are unchanged
         run: ./tests/check-vendor.ps1
@@ -80,7 +80,7 @@ jobs:
           "$hash  $($exe.Name)  (commit $env:GITHUB_SHA)" | Tee-Object -FilePath sha256.txt
           "### $($exe.Name)`nSHA-256 ``$hash```ncommit ``$env:GITHUB_SHA``" >> $env:GITHUB_STEP_SUMMARY
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: notepad.md-exe
           path: |
@@ -98,9 +98,9 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: notepad.md-exe
           path: built
@@ -114,7 +114,7 @@ jobs:
           Get-Content $summary
           if (Select-String -Path $summary -Pattern 'FAIL: [1-9]|TIMED OUT' -Quiet) { throw 'Some app tests failed (see the results artifact)' }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: app-test-results

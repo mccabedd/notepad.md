@@ -83,8 +83,37 @@ fn no_staging_left(dir: &Path) -> bool {
 fn run_search(v: &Vault, scope: &Path, q: &str, contents: bool) -> (Vec<SearchHit>, SearchDone) {
     let token = AtomicBool::new(false);
     let mut hits = vec![];
-    let d = search(v, scope, q, contents, &token, limits(), |h| hits.extend(h));
+    let d = search(v, scope, q, contents, &token, limits(), &HiddenFolders::default(), |h| hits.extend(h));
     (hits, d)
+}
+
+#[test]
+fn search_skips_hidden_folders() {
+    let t = TempDir::new("hidden");
+    t.file("top.md", "needle");
+    t.file("Keep/a.md", "needle");
+    t.file("Copilot/b.md", "needle");
+    t.file(".obsidian/c.md", "needle");
+    t.file("Keep/.dot/d.md", "needle");
+    let v = t.vault();
+    let names = |scope: &Path, h: &HiddenFolders| {
+        let token = AtomicBool::new(false);
+        let mut hits = vec![];
+        let d = search(&v, scope, "needle", true, &token, limits(), h, |x| hits.extend(x));
+        let mut n: Vec<String> = hits.into_iter().map(|x| x.name).collect();
+        n.sort();
+        (n, d.hidden)
+    };
+    let all = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(names(&t.0, &HiddenFolders::default()), (all(&["a.md", "b.md", "c.md", "d.md", "top.md"]), 0));
+    // Listed paths match whatever the case, slashes or trailing separator.
+    let listed = format!("{}/COPILOT/", t.0.to_string_lossy().replace('\\', "/"));
+    let h = HiddenFolders { paths: [hidden_key(&listed)].into_iter().collect(), dots: false };
+    assert_eq!(names(&t.0, &h), (all(&["a.md", "c.md", "d.md", "top.md"]), 1));
+    let h = HiddenFolders { paths: h.paths, dots: true };
+    assert_eq!(names(&t.0, &h), (all(&["a.md", "top.md"]), 3));
+    // The scope itself is always searched, even when it is hidden.
+    assert_eq!(names(&t.0.join("Copilot"), &h), (all(&["b.md"]), 0));
 }
 
 #[test]
@@ -805,7 +834,7 @@ fn a_cancelled_search_stops() {
     }
     let token = AtomicBool::new(true);
     let mut got = 0;
-    let d = search(&t.vault(), &t.0, "needle", true, &token, limits(), |h| got += h.len());
+    let d = search(&t.vault(), &t.0, "needle", true, &token, limits(), &HiddenFolders::default(), |h| got += h.len());
     assert!(d.cancelled);
     assert_eq!(got, 0);
 }
@@ -935,7 +964,7 @@ fn bench_search() {
         let mut first = None;
         let mut hits = 0;
         let q = if contents { "needle" } else { "topic 7" };
-        let d = search(&v, &t.0, q, contents, &token, limits(), |h| {
+        let d = search(&v, &t.0, q, contents, &token, limits(), &HiddenFolders::default(), |h| {
             first.get_or_insert(start.elapsed());
             hits += h.len();
         });
@@ -955,7 +984,7 @@ fn bench_search() {
     let root = t.0.clone();
     let worker = std::thread::spawn(move || {
         let v = Vault::open(&root).unwrap();
-        let d = search(&v, &root, "zzz-not-there", true, &t2, limits(), |_| {});
+        let d = search(&v, &root, "zzz-not-there", true, &t2, limits(), &HiddenFolders::default(), |_| {});
         (Instant::now(), d.cancelled)
     });
     std::thread::sleep(Duration::from_millis(50));
@@ -971,7 +1000,7 @@ fn bench_search() {
             let tok = begin_search(1000 + i);
             std::thread::spawn(move || {
                 let v = Vault::open(&root).unwrap();
-                with_worker(&tok, || search(&v, &root, "needle", true, &tok, limits(), |_| {}));
+                with_worker(&tok, || search(&v, &root, "needle", true, &tok, limits(), &HiddenFolders::default(), |_| {}));
                 end_search(&tok);
             })
         })

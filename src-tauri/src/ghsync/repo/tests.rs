@@ -119,6 +119,34 @@ impl Drop for Fx {
     }
 }
 
+/// The 8.3 short form of `p`, or None when the drive doesn't keep short names.
+fn short_path(p: &Path) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+    let wide: Vec<u16> = p.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut buf = vec![0u16; 1024];
+    // SAFETY: `wide` is NUL-terminated and outlives the call; `buf` is a valid buffer.
+    let n = unsafe { GetShortPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buf)) } as usize;
+    let s = PathBuf::from(String::from_utf16_lossy(buf.get(..n).filter(|_| n > 0)?));
+    (s != p).then_some(s)
+}
+
+#[test]
+fn short_path_folders_work() {
+    // GitHub's Windows runners have TEMP under C:\Users\RUNNER~1, and Git reports long paths.
+    let Some(mut f) = fixture_named("main", "LongFolderName") else { return };
+    let Some(short) = short_path(&f.folder()) else {
+        eprintln!("short-path test skipped: no 8.3 names for {}", f.folder().display());
+        return;
+    };
+    assert_eq!(norm(&long_path(&short)), norm(&long_path(&f.folder())));
+    f.work = short.parent().unwrap().to_path_buf();
+    f.folder_name = short.file_name().unwrap().to_string_lossy().into();
+    let r = f.check(true);
+    assert!(r.ok && r.state == Some("equal"), "{r:?}");
+}
+
 #[test]
 fn equal() {
     let Some(f) = fixture() else { return };

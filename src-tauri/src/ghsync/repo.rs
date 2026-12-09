@@ -165,9 +165,31 @@ pub(super) struct Found {
     pub config: Vec<(String, String, String)>,
 }
 
+/// `p` with any 8.3 short names (C:\Users\RUNNER~1\...) expanded, so it compares equal to the
+/// long path Git reports. Unchanged if Windows can't expand it.
+pub(super) fn long_path(p: &Path) -> String {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::GetLongPathNameW;
+    let wide: Vec<u16> = p.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut buf = vec![0u16; 512];
+    for _ in 0..2 {
+        // SAFETY: `wide` is NUL-terminated and outlives the call; `buf` is a valid buffer.
+        let n = unsafe { GetLongPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buf)) } as usize;
+        if n == 0 {
+            break;
+        }
+        if n < buf.len() {
+            return String::from_utf16_lossy(&buf[..n]);
+        }
+        buf = vec![0u16; n];
+    }
+    p.to_string_lossy().to_string()
+}
+
 /// Everything short of the network. Read-only.
 pub(super) fn discover(c: &Ctx, folder: &Path, setting: &RepoUrl) -> Result<Found, Report> {
-    let fs = folder.to_string_lossy().to_string();
+    let fs = long_path(folder);
     if !folder.is_dir() {
         return Err(Report::blocked("folder_missing", "The Local Repository Folder doesn't exist."));
     }
