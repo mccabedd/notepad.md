@@ -59,13 +59,16 @@ const DEFAULT_SETTINGS = {
   vaultExpanded: [], // open folders in the tree (paths, at most VAULT_MAX_EXPANDED)
   vaultBookmarks: [], // [{ path, dir }]
   vaultSearchMode: 'names', // 'names' or 'contents'
+  vaultHidden: [], // folders hidden in the Vault panel (full paths, v2.2.2)
+  vaultShowHidden: false, // Show Hidden Folders: hidden folders are shown dimmed (v2.2.2)
+  vaultHideDots: false, // Settings > General: hide folders whose name starts with a dot (v2.2.2)
   propertiesTemplate: ['type', 'status', 'tags'], // Toolbar > Insert Properties (props-insert.js)
   propertiesTemplateValues: [], // optional starting values, [[name, value]] (v2.1.8, props-insert.js)
   autoInsertProperties: false, // Settings > Properties: new Markdown tabs start with the template (v2.1.9, props-insert.js)
 };
 
 /** Settings > Reset leaves these alone: they are data and state, not preferences. */
-const SETTINGS_KEPT_ON_RESET = ['logLayouts', 'navWidth', 'vaultRoot', 'vaultExpanded', 'vaultBookmarks'];
+const SETTINGS_KEPT_ON_RESET = ['logLayouts', 'navWidth', 'vaultRoot', 'vaultExpanded', 'vaultBookmarks', 'vaultHidden'];
 
 let settings = { ...DEFAULT_SETTINGS };
 let appliedOutline = null; // settings.outline when the left panel was last laid out (see applyOutlineVisibility)
@@ -126,6 +129,9 @@ function loadSettings(saved) {
   settings.vaultBookmarks = Array.isArray(settings.vaultBookmarks)
     ? settings.vaultBookmarks.filter((b) => b && typeof b.path === 'string' && b.path).map((b) => ({ path: b.path, dir: !!b.dir })).slice(0, 200)
     : [];
+  settings.vaultHidden = Array.isArray(settings.vaultHidden) ? settings.vaultHidden.filter((p) => typeof p === 'string' && p).slice(0, 1000) : [];
+  settings.vaultShowHidden = settings.vaultShowHidden === true;
+  settings.vaultHideDots = settings.vaultHideDots === true;
   // Before the Vault, the Outline had the left side to itself: an open Outline opens the panel on it.
   if (saved && typeof saved === 'object' && saved.navOpen === undefined && saved.outline === true) {
     settings.navOpen = true;
@@ -325,6 +331,13 @@ const LIVE_SETTINGS = {
     },
   },
   lineNumbers: { get: () => lineNumbersVisible, set: (v) => setLineNumbersVisible(v) },
+  vaultHideDots: {
+    get: () => !!settings.vaultHideDots,
+    set: (v) => {
+      settings.vaultHideDots = !!v;
+      if (typeof vaultHiddenChanged === 'function') vaultHiddenChanged();
+    },
+  },
   toolbar: { get: () => !toolbarEl.classList.contains('hidden'), set: (v) => setToolbarVisible(v) },
   spellEnabled: {
     get: () => spell.enabled,

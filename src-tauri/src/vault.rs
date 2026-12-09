@@ -1605,6 +1605,8 @@ pub struct SearchDone {
     dir_limited: usize,
     /// Stopped after looking at the most files and folders one search may look at.
     visit_limited: bool,
+    /// Folders hidden in the Vault panel that were left out (v2.2.2).
+    hidden: usize,
     /// Stopped at the most results one search shows.
     result_limited: bool,
     /// Files and folders looked at.
@@ -1816,9 +1818,29 @@ fn search_file(path: &Path, expected: &str, q: &[char], budget: u64, token: &Ato
     }
 }
 
+/// Folders the user hid in the Vault panel (v2.2.2): not listed in results and not searched inside.
+/// `paths` are full folder paths (see `hidden_key`); `dots` hides every folder whose name starts
+/// with a dot. The scope itself is always searched, even when it is one of them.
+#[derive(Default)]
+pub struct HiddenFolders {
+    pub paths: std::collections::HashSet<String>,
+    pub dots: bool,
+}
+
+/// Lower case, backslashes, no trailing backslash: how hidden folder paths are compared.
+fn hidden_key(p: &str) -> String {
+    p.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+}
+
+impl HiddenFolders {
+    fn hides(&self, path: &str, name: &str) -> bool {
+        (self.dots && name.starts_with('.')) || (!self.paths.is_empty() && self.paths.contains(&hidden_key(path)))
+    }
+}
+
 /// Walks `scope` (links not followed, hidden items skipped, folders in Explorer order) and reports
 /// matches through `emit` in batches. Stops as soon as `token` is set.
-pub fn search(v: &Vault, scope: &Path, query: &str, contents: bool, token: &AtomicBool, lim: Limits, mut emit: impl FnMut(Vec<SearchHit>)) -> SearchDone {
+pub fn search(v: &Vault, scope: &Path, query: &str, contents: bool, token: &AtomicBool, lim: Limits, hidden: &HiddenFolders, mut emit: impl FnMut(Vec<SearchHit>)) -> SearchDone {
     let mut done = SearchDone {
         limit_list: lim.list,
         limit_file_bytes: lim.file_bytes,
@@ -1896,6 +1918,10 @@ pub fn search(v: &Vault, scope: &Path, query: &str, contents: bool, token: &Atom
                 done.visit_limited = true;
                 done.truncated = true;
                 break 'walk;
+            }
+            if e.dir && !e.link && hidden.hides(&e.path, &e.name) {
+                done.hidden += 1;
+                continue;
             }
             let ekey = format!("{key}\\{}", e.name.to_lowercase());
             if e.link {
@@ -2065,7 +2091,7 @@ fn with_worker<T>(token: &AtomicBool, f: impl FnOnce() -> T) -> Option<T> {
 /// Starts a search (every earlier one stops). Matches arrive as "vault-search" events
 /// ({gen, hits}); the returned summary says when it is complete and whether it is complete.
 #[tauri::command]
-pub async fn cmd_vault_search(app: tauri::AppHandle, root: String, scope: String, query: String, mode: String, gen: u64) -> Result<SearchDone, String> {
+pub async fn cmd_vault_search(app: tauri::AppHandle, root: String, scope: String, query: String, mode: String, gen: u64, hidden: Option<Vec<String>>, hide_dots: Option<bool>) -> Result<SearchDone, String> {
     // A query that can't be used is reported before the Vault is even opened (nothing is read).
     if let Err(e) = props::parse_query(&query) {
         return Ok(SearchDone { gen, query_error: true, error: Some(e), ..Default::default() });
@@ -2075,8 +2101,9 @@ pub async fn cmd_vault_search(app: tauri::AppHandle, root: String, scope: String
     let r = blocking(move || {
         let v = Vault::open(Path::new(&root))?;
         let lim = limits();
+        let hidden = HiddenFolders { paths: hidden.unwrap_or_default().iter().map(|p| hidden_key(p)).collect(), dots: hide_dots.unwrap_or(false) };
         let done = with_worker(&t2, || {
-            search(&v, Path::new(&scope), &query, mode == "contents", &t2, lim, |hits| {
+            search(&v, Path::new(&scope), &query, mode == "contents", &t2, lim, &hidden, |hits| {
                 let _ = app.emit("vault-search", SearchBatch { gen, hits });
             })
         });

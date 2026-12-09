@@ -413,7 +413,8 @@ async function vaultSetExpanded(node, open) {
 
 function vaultFlatten() {
   const rows = [];
-  const walk = (n) => {
+  const show = !!settings.vaultShowHidden;
+  const walk = (n, dim) => {
     if (vault.edit && vault.edit.kind !== 'rename' && vault.edit.parentKey === n.key) rows.push({ kind: 'new', depth: n.depth + 1 });
     if (n.loading && !n.children) rows.push({ kind: 'note', depth: n.depth + 1, text: 'Loading...' });
     if (n.error) rows.push({ kind: 'note', error: true, depth: n.depth + 1, text: n.error });
@@ -421,8 +422,10 @@ function vaultFlatten() {
     for (const k of n.children) {
       const c = vault.nodes.get(k);
       if (!c) continue;
-      rows.push({ kind: 'node', key: k, depth: c.depth });
-      if (c.dir && !c.link && vault.expanded.has(k)) walk(c);
+      const hid = vaultIsHiddenFolder(c);
+      if (hid && !show) continue;
+      rows.push({ kind: 'node', key: k, depth: c.depth, dim: dim || hid });
+      if (c.dir && !c.link && vault.expanded.has(k)) walk(c, dim || hid);
     }
     if (n.truncated) rows.push({ kind: 'note', depth: n.depth + 1, text: 'Only the first 20,000 items are listed.' });
     if (n.listErrors)
@@ -430,7 +433,7 @@ function vaultFlatten() {
     if (n === vault.root && !n.children.length && !n.error && !(vault.edit && vault.edit.parentKey === n.key))
       rows.push({ kind: 'note', depth: 0, text: 'This folder is empty.' });
   };
-  if (vault.root) walk(vault.root);
+  if (vault.root) walk(vault.root, false);
   vault.rows = rows;
 }
 
@@ -537,6 +540,10 @@ function vaultRenderWindow() {
     if (r.kind === 'node') {
       const n = vault.nodes.get(r.key);
       el = vaultRowEl(n, r.depth);
+      if (r.dim) {
+        el.classList.add('vault-hidden');
+        if (vaultIsHiddenFolder(n)) el.title = 'Hidden folder (shown because Show Hidden Folders is on)';
+      }
       if (n.key === vault.selKey) {
         el.classList.add('selected');
         el.setAttribute('aria-selected', 'true');
@@ -1325,6 +1332,9 @@ function vaultShowMenu(n, x, y) {
         'sep',
         { label: 'Show in system explorer', action: () => vaultReveal(n.path) },
         'sep',
+        vaultHideMenuItem(n),
+        vaultShowHiddenMenuItem(),
+        'sep',
         { label: 'Rename...', gesture: 'F2', action: () => vaultStartRename(n) },
         { label: 'Delete', icon: '✕', gesture: 'Del', action: () => vaultDelete(n) },
       ]
@@ -1358,6 +1368,7 @@ function vaultShowRootMenu(x, y) {
       { label: 'Show in system explorer', action: () => vaultReveal(r.path) },
       { label: 'Copy path', submenu: vaultCopyPathMenu(r.path) },
       { label: 'Refresh', icon: '⟳', action: () => vaultRefresh() },
+      vaultShowHiddenMenuItem(),
       'sep'
     );
   }
@@ -1807,7 +1818,8 @@ async function vaultRunSearch() {
   // Results are opened only inside the folder this search looked in (see vaultOpenFile).
   vault.search.scope = scope;
   try {
-    const done = await vinvoke('cmd_vault_search', { scope, query, mode, gen });
+    const hide = !settings.vaultShowHidden;
+    const done = await vinvoke('cmd_vault_search', { scope, query, mode, gen, hidden: hide ? settings.vaultHidden : [], hideDots: hide && !!settings.vaultHideDots });
     if (gen !== vault.search.gen) return;
     vault.search.done = done;
     if (done && done.query_error) vault.search.error = done.error || 'This search can’t be run.';
@@ -2213,6 +2225,81 @@ function wireVaultSearch() {
     showContextMenu(e.clientX, e.clientY, items);
   });
   listen('vault-search', (event) => vaultOnSearchBatch(event.payload));
+}
+
+/* ---------- Hidden folders (v2.2.2) ----------
+ * Folders the user chose to hide (right-click > Hide Folder), and, with Settings > General > Hide
+ * folders starting with a dot, every folder named ".something". They are left out of the tree and of
+ * Vault search unless Show Hidden Folders is on, when they are shown dimmed. Nothing on disk changes:
+ * the list is kept in notepad.md's own settings (full paths, so each Vault keeps its own). */
+
+let vaultHiddenKeys = null; // Set of vkey(path), rebuilt when settings.vaultHidden changes
+let vaultHiddenFrom = null;
+
+function vaultHiddenSet() {
+  if (vaultHiddenFrom !== settings.vaultHidden) {
+    vaultHiddenFrom = settings.vaultHidden;
+    vaultHiddenKeys = new Set((settings.vaultHidden || []).map((p) => vkey(vNorm(p))));
+  }
+  return vaultHiddenKeys;
+}
+
+/** A folder hidden by itself (not one inside a hidden folder). The Vault folder is never hidden. */
+function vaultIsHiddenFolder(n) {
+  if (!n || !n.dir || n === vault.root) return false;
+  if (settings.vaultHideDots && n.name.startsWith('.')) return true;
+  return vaultHiddenSet().has(n.key);
+}
+
+/** Hidden by the dot setting alone: Unhide Folder can't show it, the setting must be turned off. */
+function vaultHiddenByDot(n) {
+  return !!settings.vaultHideDots && n.name.startsWith('.') && !vaultHiddenSet().has(n.key);
+}
+
+function vaultHideMenuItem(n) {
+  if (vaultIsHiddenFolder(n)) {
+    if (vaultHiddenByDot(n))
+      return { label: 'Unhide Folder', disabled: true, title: 'Hidden because its name starts with a dot: turn off Settings > General > Vault > Hide folders starting with a dot to show it.' };
+    return { label: 'Unhide Folder', action: () => vaultSetHidden(n, false) };
+  }
+  return { label: 'Hide Folder', action: () => vaultSetHidden(n, true) };
+}
+
+function vaultShowHiddenMenuItem() {
+  const on = !!settings.vaultShowHidden;
+  const n = (settings.vaultHidden || []).length;
+  return {
+    label: 'Show Hidden Folders',
+    icon: on ? '✓' : '',
+    title: on ? 'Hidden folders are shown dimmed; click to hide them again' : 'Show the folders you hid, dimmed' + (n ? ' (' + n + ' hidden)' : ''),
+    action: () => vaultSetShowHidden(!on),
+  };
+}
+
+function vaultSetHidden(n, hide) {
+  const list = (settings.vaultHidden || []).filter((p) => vkey(vNorm(p)) !== n.key);
+  if (hide) list.push(n.path);
+  settings.vaultHidden = list;
+  scheduleSessionSave();
+  if (hide && !settings.vaultShowHidden) {
+    // The selection goes with it when it was the folder or inside it.
+    if (vault.selKey && (vault.selKey === n.key || isUnder(vault.selKey, n.key))) vault.selKey = null;
+    showToast('"' + n.name + '" is hidden. Right-click the tree and choose Show Hidden Folders to see it again.', 4000);
+  }
+  vaultHiddenChanged();
+}
+
+function vaultSetShowHidden(on) {
+  settings.vaultShowHidden = !!on;
+  scheduleSessionSave();
+  vaultHiddenChanged();
+}
+
+/** The tree (and a search already shown, which is run again) follow a change to what is hidden. */
+function vaultHiddenChanged() {
+  if (vault.state !== 'ok') return;
+  renderVault();
+  if (vault.search.active && !vault.search.running && vault.search.query) vaultRunSearch();
 }
 
 /* ---------- Vault bookmarks (files and folders, not line bookmarks) ---------- */

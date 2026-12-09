@@ -316,6 +316,11 @@
           <p class="note">The default view is used for new Plain Text tabs and for text, BBCode and .markdown files you open; new Markdown tabs always start in Edit Only. A saved .md note opens in Preview Only when its Properties have tags, otherwise in Edit Only; code and config files always open in Edit Only. Font sizes are set under Editor and Preview; Ctrl+mouse wheel zooms one tab, and Ctrl+0 puts it back to 100%.</p>
         </section>
         <section>
+          <h3>Vault</h3>
+          <label class="check"><input type="checkbox" data-s="vaultHideDots" /> Hide folders starting with a dot (<code>.obsidian</code>, <code>.git</code>...)</label>
+          <p class="note">Hidden folders are left out of the Vault panel and Vault search. To hide any other folder, right-click it in the Vault panel and choose Hide Folder; right-click the tree and choose Show Hidden Folders to see them again (dimmed). Nothing on disk is changed.</p>
+        </section>
+        <section>
           <h3>Spelling</h3>
           <label class="check"><input type="checkbox" data-s="spellEnabled" /> Check spelling <kbd>F7</kbd></label>
           <label class="row">Language <select data-s="spellLang"><option value="en_GB">English (UK)</option><option value="en_US">English (US)</option></select></label>
@@ -485,7 +490,7 @@
       </div>
       <div class="about-body">
         <img src="app-icon.png" alt="" width="64" height="64" />
-        <div class="about-name">notepad.md <span id="about-version">v2.2.1</span></div>
+        <div class="about-name">notepad.md <span id="about-version">v2.2.2</span></div>
         <a href="https://github.com/mccabedd/notepad.md" id="about-link">https://github.com/mccabedd/notepad.md</a>
         <div>Created by David McCabe</div>
         <div class="about-buttons">

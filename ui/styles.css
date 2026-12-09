@@ -3311,6 +3311,7 @@ body.nav-resizing * {
 .vault-row.link .vault-name,
 .vault-hit.link .vault-name { font-style: italic; color: var(--fg-muted); }
 .vault-status.hidden { display: none; }
+.vault-row.vault-hidden { opacity: 0.5; } /* a hidden folder (and what is in it), shown by Show Hidden Folders */
 
 .vault-body,
 .vault-results {
