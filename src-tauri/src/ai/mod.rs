@@ -10,10 +10,13 @@
 //! - No lock is held during a network request. A result is applied only if the profile's settings
 //!   (endpoint, key) are still the ones it was sent with.
 
+pub mod chat;
 pub mod endpoint;
+pub mod history;
 pub mod models;
 pub mod providers;
 pub mod secrets;
+pub mod sse;
 pub mod transport;
 
 use std::collections::{BTreeMap, HashMap};
@@ -125,6 +128,9 @@ struct State {
     gens: Mutex<HashMap<&'static str, u64>>,
     /// Per profile: the cancel flag of the discovery request in flight (at most one per profile).
     inflight: Mutex<HashMap<&'static str, Arc<AtomicBool>>>,
+    /// Chat requests in flight, by request id.
+    chats: Mutex<HashMap<u64, ChatEntry>>,
+    next_chat: AtomicU64,
     /// Serialises read-modify-write of the model cache file.
     cache_lock: Mutex<()>,
 }
@@ -136,6 +142,8 @@ fn state() -> &'static State {
         revision: AtomicU64::new(1),
         gens: Mutex::new(HashMap::new()),
         inflight: Mutex::new(HashMap::new()),
+        chats: Mutex::new(HashMap::new()),
+        next_chat: AtomicU64::new(1),
         cache_lock: Mutex::new(()),
     })
 }
@@ -267,6 +275,7 @@ fn bump_gen(p: Provider) {
     if let Some(c) = lock(&state().inflight).get(p.id()) {
         c.store(true, Ordering::SeqCst);
     }
+    cancel_chats(|e| e.provider == p);
 }
 
 fn gen_of(p: Provider) -> u64 {
@@ -290,6 +299,9 @@ fn commit(old: &Config, next: Config) -> Result<Config, String> {
     if old.enabled && !next.enabled {
         cancel_all();
     } else {
+        if old.provider != next.provider {
+            cancel_chats(|_| true);
+        }
         for p in Provider::ALL {
             let (a, b) = (old.profiles.get(p), next.profiles.get(p));
             if a.base_url != b.base_url || a.key_generation != b.key_generation {
@@ -449,8 +461,14 @@ fn refresh(p: Provider, force: bool) -> ModelsView {
 
 /* ---------------- commands (main window only) ---------------- */
 
+/// Which windows may use the AI Assistant: the main window only. Not the Help window, and not an
+/// Advanced Find pop-out either, though the app-wide check (`help::invoke_allowed`) lets those in.
+fn ai_window_allowed(label: &str) -> bool {
+    label == "main"
+}
+
 fn main_only(window: &tauri::WebviewWindow) -> Result<(), String> {
-    if window.label() == "main" {
+    if ai_window_allowed(window.label()) {
         Ok(())
     } else {
         Err("The AI Assistant is only available in the main window.".into())
@@ -636,6 +654,289 @@ pub fn cmd_ai_cancel(window: tauri::WebviewWindow, profile: String) -> Result<()
     Ok(())
 }
 
+/* ---------------- chat (Stage 2) ---------------- */
+
+/// The most turns and text the page may send with one request (before trimming to the budget).
+const MAX_CHAT_TURNS_IN: usize = 2000;
+const MAX_CHAT_TEXT_IN: usize = 8 * 1024 * 1024;
+/// Chat requests in flight at once (all conversations).
+const MAX_CHATS: usize = 4;
+
+struct ChatEntry {
+    cancel: Arc<AtomicBool>,
+    provider: Provider,
+    conversation: String,
+}
+
+/// Cancels the chat requests that match. Their workers stop curl and send a final "cancelled".
+fn cancel_chats(matches: impl Fn(&ChatEntry) -> bool) {
+    for e in lock(&state().chats).values() {
+        if matches(e) {
+            e.cancel.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Cancels every chat request (the main window is closing, or the page is unloading).
+pub fn cancel_all_chats() {
+    cancel_chats(|_| true);
+}
+
+/// Cancels the chat requests of a conversation (it was deleted, or the page switched away).
+pub fn cancel_conversation(conversation: &str) {
+    cancel_chats(|e| e.conversation == conversation);
+}
+
+fn conversation_id_is_valid(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// The input budget (tokens) for `model`: what its context window leaves after the reply, capped.
+fn input_budget(c: &Config, p: Provider, ep: &Endpoint, model: &str, max_out: u32) -> (u64, u32) {
+    let cache = {
+        let _g = lock(&state().cache_lock);
+        models::load()
+    };
+    let m = models::scoped(&cache, p.id(), ep.identity(), c.profiles.get(p).key_generation).and_then(|e| e.models.iter().find(|m| m.id == model).cloned());
+    let max_out = match m.as_ref().and_then(|m| m.output_limit) {
+        Some(l) if l > 0 && l < max_out as u64 => l as u32,
+        _ => max_out,
+    };
+    let budget = match m.and_then(|m| m.context_window) {
+        Some(w) if w > max_out as u64 + 1000 => (w - max_out as u64 - 1000).min(chat::MAX_INPUT_BUDGET),
+        _ => chat::DEFAULT_INPUT_BUDGET,
+    };
+    (budget, max_out)
+}
+
+/// Starts a chat request: returns its id at once and streams events on `on_event`:
+/// `start`, any number of `delta`, then exactly one `done`. Only the given turns are sent (the
+/// conversation's own messages); no document, selection or Vault content is ever attached here.
+#[tauri::command]
+pub fn cmd_ai_chat_start(window: tauri::WebviewWindow, conversation_id: String, turns: Vec<chat::Turn>, on_event: tauri::ipc::Channel<serde_json::Value>) -> Result<u64, String> {
+    main_only(&window)?;
+    let c = current();
+    if !c.enabled {
+        return Err("The AI Assistant is off.".into());
+    }
+    if !conversation_id_is_valid(&conversation_id) {
+        return Err("Unknown conversation.".into());
+    }
+    if turns.len() > MAX_CHAT_TURNS_IN || turns.iter().map(|t| t.text.len()).sum::<usize>() > MAX_CHAT_TEXT_IN {
+        return Err("The conversation is too long to send. Start a new conversation.".into());
+    }
+    let p = Provider::from_id(&c.provider).ok_or("Choose a provider in Settings > AI Assistant first.")?;
+    let model = c.profiles.get(p).model.clone();
+    if model.is_empty() {
+        return Err("Choose a model in Settings > AI Assistant first.".into());
+    }
+    let ep = profile_endpoint(&c, p).map_err(str::to_string)?;
+    let key = secrets::load(p.id(), ep.identity());
+    if p != Provider::Compatible && key.is_none() {
+        return Err("Enter an API key in Settings > AI Assistant first.".into());
+    }
+    let (budget, max_tokens) = input_budget(&c, p, &ep, &model, c.max_output_tokens);
+    let (turns, omitted) = chat::prepare_turns(&turns, budget);
+    if turns.is_empty() {
+        return Err("There is no message to send.".into());
+    }
+    let request = chat::ChatRequest { provider: p, endpoint: ep, model: model.clone(), system: c.custom_instructions.clone(), turns, max_tokens };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let id = {
+        let mut chats = lock(&state().chats);
+        // One request per conversation: a newer one replaces it.
+        for e in chats.values() {
+            if e.conversation == conversation_id {
+                e.cancel.store(true, Ordering::SeqCst);
+            }
+        }
+        if chats.values().filter(|e| !e.cancel.load(Ordering::SeqCst)).count() >= MAX_CHATS {
+            return Err("Too many replies are being written at once. Wait for one to finish.".into());
+        }
+        let id = state().next_chat.fetch_add(1, Ordering::SeqCst);
+        chats.insert(id, ChatEntry { cancel: cancel.clone(), provider: p, conversation: conversation_id });
+        id
+    };
+    let generation = gen_of(p);
+    let _ = on_event.send(serde_json::json!({ "type": "start", "requestId": id, "provider": p.id(), "model": model, "omittedTurns": omitted }));
+    std::thread::spawn(move || {
+        // Text is passed on only while the request is current: not cancelled, and the profile's
+        // endpoint and key unchanged since it started.
+        let live = |cancel: &AtomicBool| !cancel.load(Ordering::SeqCst) && gen_of(p) == generation;
+        let mut on_text = |t: &str| -> bool {
+            if !live(&cancel) {
+                return false;
+            }
+            on_event.send(serde_json::json!({ "type": "delta", "requestId": id, "text": t })).is_ok()
+        };
+        let mut outcome = chat::stream(&request, key.as_deref(), &cancel, &mut on_text);
+        drop(key);
+        if !live(&cancel) {
+            outcome = chat::Outcome { status: "cancelled", finish: None, usage: outcome.usage, error: None };
+        }
+        lock(&state().chats).remove(&id);
+        let _ = on_event.send(serde_json::json!({
+            "type": "done",
+            "requestId": id,
+            "status": outcome.status,
+            "finish": outcome.finish,
+            "usage": outcome.usage,
+            "usageState": outcome.usage.state(),
+            "error": outcome.error,
+        }));
+    });
+    Ok(id)
+}
+
+/// Stops a chat request. Its final event says "cancelled".
+#[tauri::command]
+pub fn cmd_ai_chat_cancel(window: tauri::WebviewWindow, request_id: u64) -> Result<(), String> {
+    main_only(&window)?;
+    if let Some(e) = lock(&state().chats).get(&request_id) {
+        e.cancel.store(true, Ordering::SeqCst);
+    }
+    Ok(())
+}
+
+/// Stops every chat request (the page is unloading).
+#[tauri::command]
+pub fn cmd_ai_chat_cancel_all(window: tauri::WebviewWindow) -> Result<(), String> {
+    main_only(&window)?;
+    cancel_all_chats();
+    Ok(())
+}
+
+/// How many chat requests are still running (their workers haven't finished). For tests.
+#[tauri::command]
+pub fn cmd_ai_chat_active(window: tauri::WebviewWindow) -> Result<usize, String> {
+    main_only(&window)?;
+    Ok(lock(&state().chats).len())
+}
+
+/* ---------------- chat history (Stage 2) ---------------- */
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryList {
+    /// History is on in Settings.
+    enabled: bool,
+    /// History is off: how many saved conversations are hidden (until cleared).
+    hidden_count: usize,
+    /// The file can't be read: why (history is read-only until cleared).
+    problem: Option<String>,
+    conversations: Vec<history::Summary>,
+}
+
+fn require_enabled() -> Result<Config, String> {
+    let c = current();
+    if !c.enabled {
+        return Err("The AI Assistant is off.".into());
+    }
+    Ok(c)
+}
+
+fn require_history() -> Result<Config, String> {
+    let c = require_enabled()?;
+    if !c.history_enabled {
+        return Err("Chat history is off in Settings > AI Assistant.".into());
+    }
+    Ok(c)
+}
+
+/// The saved conversations, newest first, matching `query` (title or text) when given.
+#[tauri::command]
+pub fn cmd_ai_history_list(window: tauri::WebviewWindow, query: String) -> Result<HistoryList, String> {
+    main_only(&window)?;
+    let c = require_enabled()?;
+    let mut h = lock(history::global());
+    let days = c.history_retention_days;
+    if !c.history_enabled {
+        return Ok(HistoryList { enabled: false, hidden_count: h.count(days), problem: None, conversations: vec![] });
+    }
+    match h.list(days, &query) {
+        Ok(conversations) => Ok(HistoryList { enabled: true, hidden_count: 0, problem: None, conversations }),
+        Err(p) => Ok(HistoryList { enabled: true, hidden_count: 0, problem: Some(history::problem_message(p)), conversations: vec![] }),
+    }
+}
+
+#[tauri::command]
+pub fn cmd_ai_history_get(window: tauri::WebviewWindow, id: String) -> Result<Option<history::Conversation>, String> {
+    main_only(&window)?;
+    let c = require_history()?;
+    lock(history::global()).get(c.history_retention_days, &id).map_err(history::problem_message)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PutResult {
+    saved: bool,
+    title: Option<String>,
+}
+
+/// Saves a conversation. With history off nothing is written ({saved: false}).
+#[tauri::command]
+pub fn cmd_ai_history_put(window: tauri::WebviewWindow, conversation: history::Conversation) -> Result<PutResult, String> {
+    main_only(&window)?;
+    let c = require_enabled()?;
+    if !c.history_enabled {
+        return Ok(PutResult { saved: false, title: None });
+    }
+    let title = lock(history::global()).put(c.history_retention_days, conversation)?;
+    Ok(PutResult { saved: title.is_some(), title })
+}
+
+#[tauri::command]
+pub fn cmd_ai_history_rename(window: tauri::WebviewWindow, id: String, title: String) -> Result<String, String> {
+    main_only(&window)?;
+    let c = require_history()?;
+    lock(history::global()).rename(c.history_retention_days, &id, &title)
+}
+
+/// Deletes a conversation, stopping its reply first if one is being written.
+#[tauri::command]
+pub fn cmd_ai_history_delete(window: tauri::WebviewWindow, id: String) -> Result<(), String> {
+    main_only(&window)?;
+    let c = require_history()?;
+    cancel_conversation(&id);
+    lock(history::global()).delete(c.history_retention_days, &id)
+}
+
+/// Deletes all chat history (works with history or the assistant off). Stops replies in progress.
+#[tauri::command]
+pub fn cmd_ai_history_clear(window: tauri::WebviewWindow) -> Result<(), String> {
+    main_only(&window)?;
+    cancel_all_chats();
+    lock(history::global()).clear()
+}
+
+/// Exports a conversation as Markdown to a file the user picks. Returns the path, or None when the
+/// dialog was cancelled.
+#[tauri::command]
+pub async fn cmd_ai_history_export(window: tauri::WebviewWindow, id: String) -> Result<Option<String>, String> {
+    main_only(&window)?;
+    let c = require_history()?;
+    let conv = lock(history::global()).get(c.history_retention_days, &id).map_err(history::problem_message)?.ok_or("The conversation wasn't found.")?;
+    let md = history::to_markdown(&conv);
+    let name: String = conv.title.chars().map(|ch| if r#"\/:*?"<>|"#.contains(ch) || ch.is_control() { ' ' } else { ch }).collect();
+    let name = format!("{}.md", name.trim().trim_end_matches('.').chars().take(80).collect::<String>().trim());
+    let name = if name == ".md" { "Conversation.md".to_string() } else { name };
+    let path = match fixture_export_path() {
+        Some(p) => Some(p),
+        None => crate::savedialog::cmd_save_dialog(window, vec![crate::savedialog::Filter::new("Markdown", &["md"])], Some(name)).await?,
+    };
+    let Some(path) = path else { return Ok(None) };
+    crate::fileio::save_file(std::path::Path::new(&path), md.as_bytes())?;
+    Ok(Some(path))
+}
+
+/// Test builds only: export writes here instead of asking (the e2e suite can't drive the dialog).
+fn fixture_export_path() -> Option<String> {
+    if !cfg!(feature = "ai-fixture") {
+        return None;
+    }
+    std::env::var("NOTEPADMD_AI_EXPORT_PATH").ok().filter(|p| !p.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -712,5 +1013,16 @@ mod tests {
             assert!(!v.contains("SENTINEL"), "{v}");
             assert!(v.contains(r#""openai":"saved""#), "{v}");
         });
+    }
+
+    #[test]
+    fn only_the_main_window_may_use_the_assistant() {
+        assert!(ai_window_allowed("main"));
+        for label in ["popout-0", "popout-17", "help", "", "Main", "main2", " main"] {
+            assert!(!ai_window_allowed(label), "{label}");
+        }
+        // Independent of the app-wide check, which lets the Advanced Find pop-outs in.
+        assert!(crate::help::invoke_allowed("popout-0"));
+        assert!(!crate::help::invoke_allowed("help"));
     }
 }

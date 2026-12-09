@@ -23,6 +23,12 @@ pub struct Filter {
     extensions: Vec<String>,
 }
 
+impl Filter {
+    pub fn new(name: &str, extensions: &[&str]) -> Self {
+        Filter { name: name.into(), extensions: extensions.iter().map(|e| e.to_string()).collect() }
+    }
+}
+
 unsafe fn show(owner: isize, filters: &[Filter], default_path: Option<&str>) -> windows::core::Result<Option<String>> {
     unsafe {
         let dlg: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;

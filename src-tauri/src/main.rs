@@ -602,6 +602,17 @@ fn main() {
             ai::cmd_ai_refresh_models,
             ai::cmd_ai_test_connection,
             ai::cmd_ai_cancel,
+            ai::cmd_ai_chat_start,
+            ai::cmd_ai_chat_cancel,
+            ai::cmd_ai_chat_cancel_all,
+            ai::cmd_ai_chat_active,
+            ai::cmd_ai_history_list,
+            ai::cmd_ai_history_get,
+            ai::cmd_ai_history_put,
+            ai::cmd_ai_history_rename,
+            ai::cmd_ai_history_delete,
+            ai::cmd_ai_history_clear,
+            ai::cmd_ai_history_export,
         ]))
         .setup(|app| {
             build_main_window(app)?;
@@ -951,6 +962,7 @@ fn main() {
                 return;
             }
             if let WindowEvent::Destroyed = event {
+                ai::cancel_all_chats();
                 close_popouts(window.app_handle());
                 help::close(window.app_handle());
                 return;

@@ -193,6 +193,7 @@ async function aiSave(next) {
   }
   const providerChanged = res.view.config.provider !== ai.view.config.provider;
   ai.view = res.view;
+  aiChatSync(ai.view.config);
   const typed = { baseUrl: aiEl('ai-baseurl').value, maxOutputTokens: aiEl('ai-max-tokens').value, customInstructions: aiEl('ai-instructions').value };
   aiSyncForm();
   aiShowErrors(res.errors);
@@ -316,6 +317,7 @@ async function refreshAiPage() {
   } catch (_) {
     return;
   }
+  aiChatSync(ai.view.config);
   ai.keyFor = ''; // reopening Settings starts with an empty key field
   aiShowErrors(null);
   aiStatus('');
@@ -327,6 +329,7 @@ async function resetAi() {
   if (ai.busy && aiProfile()) invoke('cmd_ai_cancel', { profile: aiProfile() }).catch(() => {});
   try {
     ai.view = await invoke('cmd_ai_reset');
+    aiChatSync(ai.view.config);
   } catch (e) {
     aiStatus(typeof e === 'string' ? e : 'The AI settings could not be reset.', true);
     await refreshAiPage();
@@ -400,7 +403,9 @@ async function initAi() {
   try {
     on = await invoke('cmd_ai_enabled');
   } catch (_) {
+    aiChatSync(null);
     return;
   }
   if (on) await refreshAiPage();
+  else aiChatSync(null);
 }

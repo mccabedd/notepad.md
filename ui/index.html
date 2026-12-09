@@ -76,6 +76,10 @@
     <div class="tb-group" id="tb-ghsync-group" hidden>
       <button id="tb-ghsync" title="GitHub Sync: sync now" aria-label="GitHub Sync: sync now"><span class="ghsync-icon" aria-hidden="true"></span></button>
     </div>
+    <!-- AI Assistant: only shown while it is turned on in Settings > AI Assistant (ai-chat.js). -->
+    <div class="tb-group" id="tb-ai-group" role="group" aria-label="AI Assistant" hidden>
+      <button id="tb-ai" title="Show the AI Assistant" aria-label="AI Assistant" aria-pressed="false" aria-controls="ai-panel"><svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><path d="M3.5 4.5h13a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H9l-3.5 3v-3h-2a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M10 6.5l.8 1.9 1.9.8-1.9.8-.8 1.9-.8-1.9-1.9-.8 1.9-.8z" fill="currentColor"/></svg></button>
+    </div>
     <div class="tb-spacer"></div>
     <!-- Font size: its own group outside the ordered command sequence (Pack 6 item 12 compatibility
          decision), between the free space and Delete; Delete stays at the far right. -->
@@ -154,6 +158,33 @@
       <div class="preview-pane" id="preview-pane">
         <div class="line-numbers hidden" id="line-numbers-preview"></div>
         <div id="preview" class="preview" contenteditable="true" spellcheck="false"></div>
+      </div>
+    </div>
+
+    <!-- AI Assistant chat (ai-chat.js): only while the assistant is on; documents are never sent. -->
+    <div class="ai-panel hidden" id="ai-panel" role="complementary" aria-label="AI Assistant">
+      <div id="ai-splitter" class="ai-splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="ai-panel" aria-label="Resize the AI Assistant panel" title="Drag to resize (or use the arrow keys)"></div>
+      <div class="ai-head">
+        <span class="ai-title" id="ai-title">AI Assistant</span>
+        <span class="ai-unsaved" id="ai-unsaved" title="Chat history is off in Settings, so this conversation is kept only until you close the window" hidden>Not saved</span>
+        <span class="nav-head-spacer"></span>
+        <button type="button" class="ai-head-btn" id="ai-history-btn" aria-pressed="false" title="Saved conversations">History</button>
+        <button type="button" class="ai-head-btn" id="ai-new" title="Start a new conversation">New</button>
+        <button type="button" class="nav-icon" id="ai-close" title="Close the AI Assistant" aria-label="Close the AI Assistant"><svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+      </div>
+      <div class="ai-hist hidden" id="ai-hist">
+        <input type="search" id="ai-hist-search" placeholder="Search conversations" aria-label="Search conversations" />
+        <p class="ai-hist-status" id="ai-hist-status" role="status"></p>
+        <ul class="ai-hist-list" id="ai-hist-list" aria-label="Saved conversations"></ul>
+        <button type="button" class="ai-hist-clear" id="ai-hist-clear" hidden>Clear all history…</button>
+      </div>
+      <div class="ai-log" id="ai-log" role="log" aria-label="Conversation" tabindex="0"></div>
+      <div class="ai-live" id="ai-live" aria-live="polite" aria-atomic="true"></div>
+      <div class="ai-status" id="ai-status" role="alert" hidden></div>
+      <div class="ai-composer" id="ai-composer">
+        <textarea id="ai-input" rows="3" aria-label="Message to the assistant" placeholder="Ask anything (Enter sends, Shift+Enter for a new line)"></textarea>
+        <button type="button" id="ai-send" class="ai-send">Send</button>
+        <button type="button" id="ai-stop" class="ai-stop" hidden>Stop</button>
       </div>
     </div>
 
@@ -588,6 +619,7 @@
   <script src="vault.js"></script>
   <script src="ghsync.js"></script>
   <script src="ai-settings.js"></script>
+  <script src="ai-chat.js"></script>
   <script src="wikilinks.js"></script>
   <script src="preview-blocks.js"></script>
   <script src="renderer.js"></script>

@@ -118,7 +118,9 @@ function applyNavLayout() {
 function navMaxWidth() {
   const side = document.getElementById('sidebar');
   const sideW = side && !side.classList.contains('hidden') ? side.offsetWidth : 0;
-  return window.innerWidth - NAV_MIN_EDITOR - sideW;
+  const ai = document.getElementById('ai-panel');
+  const aiW = ai && !ai.classList.contains('hidden') ? ai.offsetWidth : 0;
+  return window.innerWidth - NAV_MIN_EDITOR - sideW - aiW;
 }
 
 /** The width shown: the preferred one, narrowed only while the window is too small for it. */

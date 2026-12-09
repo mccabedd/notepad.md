@@ -52,6 +52,8 @@ const DEFAULT_SETTINGS = {
   navOpen: false, // the left panel is shown
   navView: 'vault', // 'vault' or 'outline'
   navWidth: 240, // px, the width last set by dragging its edge (the window may show it narrower for now)
+  aiOpen: false, // the AI Assistant panel is shown (only while the assistant is on), ai-chat.js
+  aiWidth: 360, // px, its width, set by dragging its edge
   previewProps: true, // up to v2.1.7: the last Properties toggle anywhere; kept for a downgrade, no longer read
   propsExpandDefault: false, // Settings > Markdown: the Properties section starts expanded (v2.1.8)
   inlineTitle: false, // Settings > Markdown: Show Inline Title, above Properties (v2.1.8)
@@ -68,7 +70,7 @@ const DEFAULT_SETTINGS = {
 };
 
 /** Settings > Reset leaves these alone: they are data and state, not preferences. */
-const SETTINGS_KEPT_ON_RESET = ['logLayouts', 'navWidth', 'vaultRoot', 'vaultExpanded', 'vaultBookmarks', 'vaultHidden'];
+const SETTINGS_KEPT_ON_RESET = ['logLayouts', 'navWidth', 'aiWidth', 'vaultRoot', 'vaultExpanded', 'vaultBookmarks', 'vaultHidden'];
 
 let settings = { ...DEFAULT_SETTINGS };
 let appliedOutline = null; // settings.outline when the left panel was last laid out (see applyOutlineVisibility)
@@ -124,6 +126,8 @@ function loadSettings(saved) {
   settings.propsExpandDefault = settings.propsExpandDefault === true;
   settings.inlineTitle = settings.inlineTitle === true;
   settings.autoInsertProperties = settings.autoInsertProperties === true;
+  settings.aiOpen = settings.aiOpen === true;
+  settings.aiWidth = Number.isFinite(settings.aiWidth) ? Math.min(2000, Math.max(260, Math.round(settings.aiWidth))) : 360;
   settings.navWidth = Number.isFinite(settings.navWidth) ? Math.min(2000, Math.max(180, Math.round(settings.navWidth))) : 240;
   settings.vaultExpanded = Array.isArray(settings.vaultExpanded) ? settings.vaultExpanded.filter((p) => typeof p === 'string' && p).slice(0, 500) : [];
   settings.vaultBookmarks = Array.isArray(settings.vaultBookmarks)
@@ -781,12 +785,17 @@ function settingsMessage(text, isError) {
   settingsMsg.title = text;
 }
 
+/** Never exported or imported: the AI Assistant panel's state (the assistant's own settings live apart, in ai-config.json). */
+const SETTINGS_NOT_EXPORTED = ['aiOpen', 'aiWidth'];
+
 function exportableSettings() {
+  const kept = { ...settings };
+  SETTINGS_NOT_EXPORTED.forEach((k) => delete kept[k]);
   return {
     app: 'notepad.md',
     kind: 'settings',
     version: 1,
-    settings: { ...settings },
+    settings: kept,
     theme: themeOverride || 'system',
     lineNumbers: lineNumbersVisible,
     toolbar: !toolbarEl.classList.contains('hidden'),
@@ -817,7 +826,9 @@ function applyImportedSettings(data) {
     if (!v.ok) throw new Error('The file’s Properties template is not valid: ' + v.error);
   }
   // Files from before the new-tab format setting existed mean Markdown new tabs (the old behaviour).
-  loadSettings({ ...settings, ...data.settings, newTabFormat: data.settings.newTabFormat === undefined ? 'markdown' : data.settings.newTabFormat });
+  const incoming = { ...data.settings };
+  SETTINGS_NOT_EXPORTED.forEach((k) => delete incoming[k]);
+  loadSettings({ ...settings, ...incoming, newTabFormat: data.settings.newTabFormat === undefined ? 'markdown' : data.settings.newTabFormat });
   if (['system', 'light', 'dark'].includes(data.theme)) {
     themeOverride = data.theme === 'system' ? null : data.theme;
     applyTheme();
