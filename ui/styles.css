@@ -3743,8 +3743,8 @@ body.vault-dragging.vault-drop-no * {
 }
 
 /* ---------- AI Assistant panel (ai-chat.js) ---------- */
-#tb-ai-group[hidden] { display: none; }
-#tb-ai.active { background: var(--border); }
+/* The AI Assistant button in the right-hand bar: styled like the layout buttons; .active while the chat is shown. */
+.sidebar #tb-ai[hidden] { display: none; }
 .ai-panel {
   position: relative;
   flex: 0 0 auto;
@@ -3971,6 +3971,42 @@ body.vault-dragging.vault-drop-no * {
 }
 .ai-send { background: var(--accent); border-color: var(--accent); color: #fff; }
 .ai-send[hidden], .ai-stop[hidden] { display: none; }
+/* Stage 4: the Edit toggle and proposed changes */
+.ai-edit-intent {
+  flex: 0 0 auto;
+  font: inherit;
+  padding: 5px 9px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.ai-edit-intent.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.ai-edit-intent[hidden] { display: none; }
+.ai-edit-tag { font-size: 11px; color: var(--accent); margin-top: 3px; }
+.ai-edits { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; }
+.ai-edit { border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+.ai-edit.pending { border-color: var(--accent); }
+.ai-edit.failed { border-color: #d13438; }
+.ai-edit-head { font-weight: 600; font-size: 12px; overflow-wrap: anywhere; }
+.ai-edit-review summary { cursor: pointer; font-size: 12px; color: var(--fg-muted); margin: 3px 0; }
+.ai-hunk { margin: 4px 0; }
+.ai-hunk-line { font-size: 11px; color: var(--fg-muted); }
+.ai-hunk pre {
+  margin: 1px 0;
+  padding: 3px 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 240px;
+  overflow: auto;
+  font-size: 12px;
+  border-radius: 3px;
+}
+.ai-del { background: rgba(209, 52, 56, 0.12); text-decoration: line-through; text-decoration-color: rgba(209, 52, 56, 0.5); }
+.ai-ins { background: rgba(16, 124, 16, 0.13); }
+.ai-edit-refused { font-size: 12px; color: var(--fg-muted); }
+.ai-edit-refused ul { margin: 2px 0 0 16px; padding: 0; }
 .ai-hist {
   flex: 1 1 auto;
   min-height: 0;

@@ -120,8 +120,11 @@ T 'Untitled: default name with extension; open-tab, folder, path, reserved and b
 T 'Nothing escaped the Vault folder' (Test-Path "$sp\escape.md") (-not (Test-Path "$sp\escape.md") -and -not (Test-Path "$V\CON.md"))
 
 # SIMULATED: a file appears between the check and the commit; a write failure
+$hk = J "return await invoke('cmd_vault_test_faults', { faults: 'save_race' }).then(()=>invoke('cmd_vault_test_faults', { faults: '' })).then(()=>'yes', e=>String(e))"
+if ($hk -ne 'yes') { T "SIMULATED race: NOT RUN (this build has no file-changing test hooks: $hk; run the suite with a test-hooks build)" $hk $false } else {
 $r = J "$P await invoke('cmd_vault_test_faults', { faults: 'save_race' }); const d = makeDoc(null, 'race text', {}); addDocAndActivate(d); d.dirty = true; const p = saveDocToVault(d); await nameBox('Race.md'); const [, m] = await nameBox(null); const ok = await p; await invoke('cmd_vault_test_faults', { faults: '' }); return JSON.stringify([m.includes('not replaced'), ok, d.path, d.dirty])"
 T 'SIMULATED race: a file created under the name after the check survives; the tab keeps its state' $r ($r -eq '[true,false,null,true]' -and ([IO.File]::ReadAllText("$V\Race.md") -eq 'created by someone else'))
+}
 $r = J "$P await invoke('cmd_vault_test_faults', { faults: 'save_write_fail' }); const d = makeDoc(null, 'fail text', {}); addDocAndActivate(d); d.dirty = true; const p = saveDocToVault(d); await nameBox('Fail.md'); const t = await okMsg(); const ok = await p; await invoke('cmd_vault_test_faults', { faults: '' }); return JSON.stringify([t.includes('not saved'), ok, d.path, d.dirty, d.content])"
 $stray = @(Get-ChildItem $V -Force -Filter '.notepadmd-save-*').Count
 T 'SIMULATED write failure: error shown, nothing written, no staging file left, buffer and dirty state kept' "$r stray=$stray" ($r -eq '[true,false,null,true,"fail text"]' -and -not (Test-Path "$V\Fail.md") -and $stray -eq 0)

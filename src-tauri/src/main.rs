@@ -5,6 +5,7 @@ mod fileio;
 mod ghsync;
 mod help;
 mod instance;
+mod job;
 mod linkmenu;
 mod printpdf;
 mod savedialog;
@@ -611,6 +612,10 @@ fn main() {
             ai::cmd_ai_chat_cancel,
             ai::cmd_ai_chat_cancel_all,
             ai::cmd_ai_chat_active,
+            ai::cmd_ai_edit_apply,
+            ai::cmd_ai_edit_target,
+            ai::cmd_ai_edit_reject,
+            ai::cmd_ai_edit_forget,
             ai::cmd_ai_history_list,
             ai::cmd_ai_history_get,
             ai::cmd_ai_history_put,

@@ -425,6 +425,7 @@ pub fn read_file(v: &Vault, scope: Option<&Path>, p: &Path, max: u64) -> Result<
     if attr_tag(&f).map_err(|e| friendly_error(&e))?.attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
         return Err("That is a folder, not a file".into());
     }
+    #[cfg(any(test, feature = "test-hooks"))]
     if fault("open-swap").is_some() {
         // Simulated: the note's folder is moved away (to be replaced by a junction) after the
         // check. The held handle must make that fail; if it ever succeeds, say so loudly.
@@ -509,11 +510,25 @@ pub(crate) fn fault(name: &str) -> Option<String> {
     })
 }
 
-/// Test only: sets the simulated faults and limits ("" clears them). Refused in normal use.
+/// Faults that change, replace or delete files (in the Vault or beside it). These are compiled only
+/// into test builds (feature `test-hooks`, or unit tests): in a distribution build the code that
+/// would do it is not there, so no environment variable can turn it on.
+pub(crate) const DESTRUCTIVE_FAULTS: [&str; 8] = ["open-swap", "save_race", "copy-corrupt", "source-write", "source-add", "place-taken", "wiki-swap", "ai-source-swap"];
+
+/// Test only: sets the simulated faults and limits ("" clears them). Refused in normal use; a
+/// fault that changes files is refused in a build without the `test-hooks` feature.
 #[tauri::command]
 pub fn cmd_vault_test_faults(faults: String) -> Result<(), String> {
     if !hooks_enabled() {
         return Err("Test hooks are off.".into());
+    }
+    if !cfg!(any(test, feature = "test-hooks")) {
+        for f in faults.split(',') {
+            let k = f.split_once('=').map(|(k, _)| k).unwrap_or(f).trim();
+            if DESTRUCTIVE_FAULTS.contains(&k) {
+                return Err(format!("The test hook {k} is not in this build."));
+            }
+        }
     }
     #[cfg(not(test))]
     {
@@ -871,6 +886,7 @@ pub fn save_new_in_root(v: &Vault, name: &str, bytes: &[u8]) -> Result<PathBuf, 
         let _ = fs::remove_file(&stage);
         return Err(friendly_error(&e));
     }
+    #[cfg(any(test, feature = "test-hooks"))]
     if fault("save_race").is_some() {
         // Simulated: another program creates the target between the check and the commit.
         let _ = fs::write(&target, b"created by someone else");
@@ -1122,7 +1138,7 @@ fn at(stage: &Path, rel: &Path) -> PathBuf {
 
 /// Writes the tree into `stage` (which must not exist: everything is created exclusively).
 fn write_out(t: &mut Tree, stage: &Path) -> Result<(), String> {
-    let corrupt = fault("copy-corrupt").is_some();
+    let corrupt = cfg!(any(test, feature = "test-hooks")) && fault("copy-corrupt").is_some();
     for n in t.nodes.iter_mut() {
         let dst = at(stage, &n.rel);
         if n.dir {
@@ -1301,6 +1317,7 @@ fn copy_checked(src: &Path, src_key: &str, dest_dir: &Path, naming: Naming, mode
         e
     };
     write_out(&mut t, &stage).map_err(fail)?;
+    #[cfg(any(test, feature = "test-hooks"))]
     if fault("source-write").is_some() {
         // Simulated: another program rewrites the first file with different bytes of the same
         // size after it was copied. In a move this is refused by Windows (the file is held).
@@ -1315,6 +1332,7 @@ fn copy_checked(src: &Path, src_key: &str, dest_dir: &Path, naming: Naming, mode
     }
     verify(&mut t, &stage).map_err(fail)?;
     if mode == Mode::Move {
+        #[cfg(any(test, feature = "test-hooks"))]
         if fault("source-add").is_some() && is_dir {
             let _ = fs::write(src.join("added during move.md"), "simulated"); // simulated
         }
@@ -1325,6 +1343,7 @@ fn copy_checked(src: &Path, src_key: &str, dest_dir: &Path, naming: Naming, mode
             return Err(fail("Something in it changed while it was being moved. Nothing was moved; try again.".into()));
         }
     }
+    #[cfg(any(test, feature = "test-hooks"))]
     if let Some(n) = fault("place-taken") {
         let _ = fs::write(dest_dir.join(if n.is_empty() { name_of(src) } else { n }), "simulated"); // simulated
     }

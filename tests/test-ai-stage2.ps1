@@ -189,18 +189,18 @@ try {
     Start-Sleep -Seconds 3
     $mem0 = Main-MB
 
-    # C01 Off: no toolbar button, no panel, nothing written.
-    $r = J "$P return JSON.stringify([E('tb-ai-group').hidden, E('ai-panel').classList.contains('hidden'), aiChat.on])"
-    T 'C01 Assistant off: toolbar group and panel hidden' $r ($r -eq '[true,true,false]')
+    # C01 Off: no AI button (it is in the right-hand bar, hidden), no panel, nothing written.
+    $r = J "$P return JSON.stringify([E('tb-ai').hidden, getComputedStyle(E('tb-ai')).display, E('ai-panel').classList.contains('hidden'), aiChat.on])"
+    T 'C01 Assistant off: the AI button and panel hidden' $r ($r -eq '[true,"none",true,false]')
 
     $r = Setup-Ai 'compatible' $base $false
     T 'C02 Turned on with the compatible endpoint and a model' $r ($r -eq 'true|compatible|mock-model|true')
-    $r = J "$P return JSON.stringify([E('tb-ai-group').hidden, E('tb-ai').getAttribute('aria-pressed'), E('ai-panel').classList.contains('hidden'), E('tb-ai-group').getAttribute('role')])"
-    T 'C02 Toolbar toggle appears in its own group; panel still closed' $r ($r -eq '[false,"false",true,"group"]')
+    $r = J "$P const b = E('tb-ai'); return JSON.stringify([b.hidden, b.getAttribute('aria-pressed'), E('ai-panel').classList.contains('hidden'), b.parentElement.id, b.previousElementSibling && b.previousElementSibling.id, !!E('tb-ai-group'), !!document.querySelector('.toolbar #tb-ai'), b.title])"
+    T 'C02 The AI button appears in the right-hand bar below MD (none on the toolbar); panel still closed' $r ($r -eq '[false,"false",true,"sidebar","preview-mode-btn",false,false,"AI Assistant"]')
 
-    # C03 Open from the toolbar: focus goes to the composer; Close returns it to the toggle.
+    # C03 Open from the right-hand bar: focus goes to the composer; Close returns it to the toggle.
     $r = J "$P const prev = document.activeElement; E('tb-ai').click(); await pause(200); const a = [document.activeElement.id, E('tb-ai').getAttribute('aria-pressed'), settings.aiOpen, E('ai-panel').getAttribute('role'), !!E('ai-panel').getAttribute('aria-label') || !!E('ai-panel').getAttribute('aria-labelledby')]; E('ai-close').click(); await pause(200); a.push(document.activeElement === prev && prev !== document.body, E('ai-panel').classList.contains('hidden')); return JSON.stringify(a)"
-    T 'C03 Open focuses the composer; Close hides it and returns focus where it was (toolbar buttons never take focus in this app)' $r ($r -eq '["ai-input","true",true,"complementary",true,true,true]')
+    T 'C03 Open focuses the composer; Close hides it and returns focus where it was (right-hand bar buttons never take focus in this app)' $r ($r -eq '["ai-input","true",true,"complementary",true,true,true]')
     $r = J "$P const btns = ['ai-history-btn', 'ai-new', 'ai-close', 'ai-send', 'ai-stop', 'ai-splitter', 'ai-input']; return btns.filter(id => !(E(id).getAttribute('aria-label') || E(id).textContent.trim() || E(id).title)).join(',') || 'all labelled'"
     T 'C03 Every control in the panel has a label' $r ($r -eq 'all labelled')
 
@@ -264,7 +264,7 @@ try {
     # C12 Switching conversation, turning off, changing provider: each stops the reply in flight.
     $r = J "$P await send('Switch @slow'); await streaming(); const oldId = aiChat.conv.id; E('ai-new').click(); await until(async () => (await active()) === 0, 5000); await pause(300); const h = await invoke('cmd_ai_history_get', { id: oldId }); return JSON.stringify([aiChat.req, aiChat.conv.id !== oldId, aiChat.conv.messages.length, await active(), h.messages[h.messages.length - 1].state, document.activeElement.id])"
     T 'C12 New conversation mid-reply: the reply stops and is saved as stopped' $r ($r -eq '[null,true,0,0,"cancelled","ai-input"]')
-    $r = J "$P await send('Off @slow'); await streaming(); openSettings(); showSettingsTab('ai'); await pause(300); await setChk('ai-enabled', false); await until(async () => !aiChat.req, 5000); const a = [aiChat.req, last().state, E('tb-ai-group').hidden, E('ai-panel').classList.contains('hidden')]; await pause(500); let act; try { act = await invoke('cmd_ai_chat_active'); } catch (e) { act = 'refused'; } a.push(act); await setChk('ai-enabled', true); closeSettings(); await pause(300); a.push(await active(), E('tb-ai-group').hidden, E('ai-panel').classList.contains('hidden')); return JSON.stringify(a)"
+    $r = J "$P await send('Off @slow'); await streaming(); openSettings(); showSettingsTab('ai'); await pause(300); await setChk('ai-enabled', false); await until(async () => !aiChat.req, 5000); const a = [aiChat.req, last().state, E('tb-ai').hidden, E('ai-panel').classList.contains('hidden')]; await pause(500); let act; try { act = await invoke('cmd_ai_chat_active'); } catch (e) { act = 'refused'; } a.push(act); await setChk('ai-enabled', true); closeSettings(); await pause(300); a.push(await active(), E('tb-ai').hidden, E('ai-panel').classList.contains('hidden')); return JSON.stringify(a)"
     T 'C12 Turning the assistant off mid-reply stops it and hides the panel; on again restores it' $r ($r -match '^\[null,"cancelled",true,true,(0|"refused"),0,false,false\]$')
     $r = J "$P await send('Provider @slow'); await streaming(); openSettings(); showSettingsTab('ai'); await pause(300); await setVal('ai-provider', 'openai'); await until(async () => !aiChat.req, 5000); await pause(300); const a = [aiChat.req, last().state, await active()]; await setVal('ai-provider', 'compatible'); closeSettings(); return JSON.stringify(a)"
     T 'C12 Changing the provider mid-reply stops it' $r ($r -eq '[null,"cancelled",0]')

@@ -7,7 +7,6 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
-use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -15,16 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
-use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32};
-use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-};
-use windows::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+use crate::job::{Job, CREATE_SUSPENDED};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const CREATE_SUSPENDED: u32 = 0x0000_0004;
 
 /// Machine output larger than this is refused (the run fails closed rather than parse a cut-off list).
 pub const STDOUT_CAP: usize = 16 * 1024 * 1024;
@@ -44,66 +36,6 @@ pub enum RunError {
     Timeout,
     Cancelled,
     TooMuchOutput,
-}
-
-/// A Job Object that kills its processes when closed.
-struct Job(HANDLE);
-
-impl Job {
-    fn new() -> Option<Job> {
-        unsafe {
-            let h = CreateJobObjectW(None, windows::core::PCWSTR::null()).ok()?;
-            let job = Job(h);
-            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            SetInformationJobObject(
-                job.0,
-                JobObjectExtendedLimitInformation,
-                &info as *const _ as *const core::ffi::c_void,
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            )
-            .ok()?;
-            Some(job)
-        }
-    }
-    fn kill_all(&self) {
-        unsafe {
-            let _ = TerminateJobObject(self.0, 1);
-        }
-    }
-}
-
-impl Drop for Job {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = CloseHandle(self.0);
-        }
-    }
-}
-
-/// Resumes the (single) suspended start-up thread of a process created with CREATE_SUSPENDED.
-fn resume_process(pid: u32) -> bool {
-    unsafe {
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) else {
-            return false;
-        };
-        let mut entry = THREADENTRY32 { dwSize: std::mem::size_of::<THREADENTRY32>() as u32, ..Default::default() };
-        let mut resumed = false;
-        let mut ok = Thread32First(snap, &mut entry).is_ok();
-        while ok {
-            if entry.th32OwnerProcessID == pid {
-                if let Ok(t) = OpenThread(THREAD_SUSPEND_RESUME, false, entry.th32ThreadID) {
-                    if ResumeThread(t) != u32::MAX {
-                        resumed = true;
-                    }
-                    let _ = CloseHandle(t);
-                }
-            }
-            ok = Thread32Next(snap, &mut entry).is_ok();
-        }
-        let _ = CloseHandle(snap);
-        resumed
-    }
 }
 
 fn drain<R: Read + Send + 'static>(mut r: R, cap: usize, over: Arc<AtomicBool>) -> std::thread::JoinHandle<Vec<u8>> {
@@ -203,8 +135,7 @@ impl Git {
         }
         let mut child = cmd.spawn().map_err(|_| RunError::Spawn)?;
         // Into the job before it runs a single instruction, so nothing it starts can escape the job.
-        let assigned = unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())).is_ok() };
-        if !assigned || !resume_process(child.id()) {
+        if !job.adopt(&child) {
             let _ = child.kill();
             let _ = child.wait();
             return Err(RunError::Supervise);

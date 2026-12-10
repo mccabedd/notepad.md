@@ -94,10 +94,13 @@ if (-not $X) {
     T 'SIMULATED removal failure after 1 item: partial; every open tab points at a file that exists; exactly 1 followed' $r ($r -eq '[true,3,true,1]')
 
     # SIMULATED: the source changes while it is being copied (same size): the move is abandoned.
+    $hk = J "return await invoke('cmd_vault_test_faults', { faults: 'source-add' }).then(()=>invoke('cmd_vault_test_faults', { faults: '' })).then(()=>'yes', e=>String(e))"
+    if ($hk -ne 'yes') { T "SIMULATED item added to the folder during the move: NOT RUN (this build has no file-changing test hooks: $hk; run the suite with a test-hooks build)" $hk $false } else {
     $before = @(Get-ChildItem $X -Force).Count
     $r = J "$P await vaultRefresh(); await faults('source-add'); const p = vaultMove('$VJ\\AbortDir', '$XJ'); const t = await answer('ok'); const ok = await p; await faults(''); return JSON.stringify([ok, t])"
     $after = @(Get-ChildItem $X -Force).Count
     T 'SIMULATED item added to the folder during the move: move abandoned, source kept, no staging left behind' "$r entries $before->$after" ($r -match '^\[false,".+"\]$' -and (Test-Path "$V\AbortDir\f.md") -and $after -eq $before)
+    }
 
     # Faults are refused without the test switch: checked in a run of the app started without it (end of suite).
 }

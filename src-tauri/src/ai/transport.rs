@@ -10,6 +10,10 @@
 //!   bounded: past `max_bytes` the child is killed. The caller's cancel flag and the deadline are
 //!   checked every 50 ms; either kills the child. The child is always reaped.
 //! - Errors are classified; they never carry curl's or the server's text (which could echo a key).
+//! - curl starts suspended and is put in a Windows Job Object (the one GitHub Sync uses) before it
+//!   runs, so it and anything it starts end with the request or with the app.
+//! - Before the first request, `curl --version` must show 7.67.0 or later with HTTPS and SSL;
+//!   otherwise nothing is sent and the error says which curl was found.
 
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
@@ -17,6 +21,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+use crate::job::{Job, CREATE_SUSPENDED};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
@@ -62,6 +68,10 @@ pub enum TransportError {
     Protocol,
     /// Some other curl failure (its exit code).
     Other(i32),
+    /// curl.exe is older than the oldest supported version, or can't do HTTPS (what it reported).
+    Unsupported(String),
+    /// curl.exe started but couldn't be put under supervision (a Job Object), so it was stopped.
+    Supervise,
 }
 
 impl TransportError {
@@ -75,6 +85,8 @@ impl TransportError {
             TransportError::Tls => "tls",
             TransportError::Protocol => "protocol",
             TransportError::Other(_) => "transport",
+            TransportError::Unsupported(_) => "curl_unsupported",
+            TransportError::Supervise => "curl_supervise",
         }
     }
 
@@ -88,6 +100,11 @@ impl TransportError {
             TransportError::Tls => "A secure connection couldn't be made (the certificate or TLS check failed).".into(),
             TransportError::Protocol => "The server's reply wasn't understood.".into(),
             TransportError::Other(c) => format!("The request failed (curl exit {}).", c),
+            TransportError::Unsupported(v) => format!(
+                "Windows' curl.exe ({v}) is too old or can't make HTTPS connections. The AI Assistant needs curl {}.{}.{} or later with HTTPS (Windows 10 1803 and later include it). No request was sent.",
+                CURL_MIN.0, CURL_MIN.1, CURL_MIN.2
+            ),
+            TransportError::Supervise => "Windows' curl.exe couldn't be started under supervision, so it was stopped and no request was sent.".into(),
         }
     }
 }
@@ -200,9 +217,82 @@ fn map_exit(code: Option<i32>) -> TransportError {
     }
 }
 
-fn kill(child: &mut Child) {
+fn kill(child: &mut Child, job: &Job) {
+    job.kill_all();
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// The oldest curl the options used here work with (--no-progress-meter arrived in 7.67.0).
+pub const CURL_MIN: (u32, u32, u32) = (7, 67, 0);
+
+/// Checks `curl --version` output: new enough, with HTTPS and SSL. Err: what it reported, shortly.
+pub fn check_curl_version(out: &str) -> Result<(), String> {
+    let first = out.lines().next().unwrap_or("").trim();
+    let mut words = first.split_whitespace();
+    let ver = match (words.next(), words.next()) {
+        (Some("curl"), Some(v)) => v,
+        _ => return Err("version not recognised".into()),
+    };
+    let nums: Vec<u32> = ver.split(|c: char| !c.is_ascii_digit()).take(3).map(|n| n.parse().unwrap_or(0)).collect();
+    let got = (nums.first().copied().unwrap_or(0), nums.get(1).copied().unwrap_or(0), nums.get(2).copied().unwrap_or(0));
+    let shown = format!("curl {ver}");
+    if got < CURL_MIN {
+        return Err(shown);
+    }
+    let list = |prefix: &str| -> Vec<String> {
+        out.lines().find_map(|l| l.trim().strip_prefix(prefix)).map(|r| r.split_whitespace().map(|w| w.to_ascii_lowercase()).collect()).unwrap_or_default()
+    };
+    if !list("Protocols:").iter().any(|p| p == "https") || !list("Features:").iter().any(|f| f == "ssl") {
+        return Err(format!("{shown}, without HTTPS"));
+    }
+    Ok(())
+}
+
+/// Runs `curl.exe --version` once per run (supervised, bounded) and checks it. NoCurl when it can't
+/// be run at all; that is not remembered, so a later request tries again.
+fn curl_supported() -> Result<(), TransportError> {
+    static CHECKED: std::sync::OnceLock<Result<(), TransportError>> = std::sync::OnceLock::new();
+    if let Some(r) = CHECKED.get() {
+        return r.clone();
+    }
+    let job = Job::new().ok_or(TransportError::Supervise)?;
+    let mut child = Command::new(crate::system::system_tool("curl.exe"))
+        .args(["-q", "--version"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
+        .spawn()
+        .map_err(|_| TransportError::NoCurl)?;
+    if !job.adopt(&child) {
+        kill(&mut child, &job);
+        return Err(TransportError::Supervise);
+    }
+    let Some(mut stdout) = child.stdout.take() else {
+        kill(&mut child, &job);
+        return Err(TransportError::NoCurl);
+    };
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = (&mut stdout).take(64 * 1024).read_to_end(&mut out);
+        out
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                kill(&mut child, &job);
+                let _ = reader.join();
+                return Err(TransportError::NoCurl);
+            }
+        }
+    }
+    let out = reader.join().unwrap_or_default();
+    let r = check_curl_version(&String::from_utf8_lossy(&out)).map_err(TransportError::Unsupported);
+    CHECKED.get_or_init(|| r).clone()
 }
 
 /// Called with the status and each piece of the body; returning false stops the request.
@@ -214,28 +304,35 @@ pub fn send(req: &Request, cancel: &AtomicBool, mut on_body: Option<BodySink>) -
     if cancel.load(Ordering::SeqCst) {
         return Err(TransportError::Cancelled);
     }
+    curl_supported()?;
+    // In a Job Object (as Git is for GitHub Sync): if notepad.md exits or crashes, Windows ends curl.
+    let job = Job::new().ok_or(TransportError::Supervise)?;
     let mut child = Command::new(crate::system::system_tool("curl.exe"))
         .args(curl_args(req))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
+        .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
         .spawn()
         .map_err(|_| TransportError::NoCurl)?;
+    if !job.adopt(&child) {
+        kill(&mut child, &job);
+        return Err(TransportError::Supervise);
+    }
     {
         let Some(mut stdin) = child.stdin.take() else {
-            kill(&mut child);
+            kill(&mut child, &job);
             return Err(TransportError::NoCurl);
         };
         if stdin.write_all(curl_config(req).as_bytes()).is_err() {
             drop(stdin);
-            kill(&mut child);
+            kill(&mut child, &job);
             return Err(TransportError::NoCurl);
         }
         // Dropping stdin closes it, so curl starts.
     }
     let Some(mut stdout) = child.stdout.take() else {
-        kill(&mut child);
+        kill(&mut child, &job);
         return Err(TransportError::NoCurl);
     };
     let (tx, rx) = mpsc::channel::<Option<Vec<u8>>>();
@@ -300,7 +397,7 @@ pub fn send(req: &Request, cancel: &AtomicBool, mut on_body: Option<BodySink>) -
     };
     match outcome {
         Err(e) => {
-            kill(&mut child);
+            kill(&mut child, &job);
             let _ = reader.join();
             Err(e)
         }
@@ -322,6 +419,27 @@ pub fn send(req: &Request, cancel: &AtomicBool, mut on_body: Option<BodySink>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn curl_version_check() {
+        let good = "curl 8.4.0 (Windows) libcurl/8.4.0 Schannel WinIDN\nRelease-Date: 2023-10-11\nProtocols: dict file ftp ftps http https imap\nFeatures: AsynchDNS HSTS IPv6 Kerberos Largefile NTLM SPNEGO SSL SSPI threadsafe Unicode UnixSockets\n";
+        assert_eq!(check_curl_version(good), Ok(()));
+        assert_eq!(check_curl_version(&good.replace("8.4.0", "7.67.0")), Ok(()));
+        assert_eq!(check_curl_version(&good.replace("8.4.0", "7.55.1")), Err("curl 7.55.1".into()));
+        assert_eq!(check_curl_version(&good.replace("8.4.0", "7.66.9")), Err("curl 7.66.9".into()));
+        assert_eq!(check_curl_version(&good.replace(" https", "")), Err("curl 8.4.0, without HTTPS".into()));
+        assert_eq!(check_curl_version(&good.replace(" SSL ", " ")), Err("curl 8.4.0, without HTTPS".into()));
+        assert!(check_curl_version("").is_err());
+        assert!(check_curl_version("not curl at all").is_err());
+        let e = TransportError::Unsupported("curl 7.55.1".into());
+        assert_eq!(e.code(), "curl_unsupported");
+        assert!(e.message().contains("7.67.0") && e.message().contains("No request was sent"));
+    }
+
+    #[test]
+    fn the_system_curl_is_supported() {
+        assert_eq!(curl_supported(), Ok(()));
+    }
 
     fn req(url: &str) -> Request {
         Request {

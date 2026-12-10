@@ -12,6 +12,7 @@
 
 pub mod chat;
 pub mod context;
+pub mod edit;
 pub mod endpoint;
 pub mod history;
 pub mod models;
@@ -288,6 +289,7 @@ fn cancel_all() {
         bump_gen(p);
     }
     context::clear();
+    edit::clear();
 }
 
 /// Applies a settings change: saves it, bumps the revision and cancels what it invalidates.
@@ -301,6 +303,10 @@ fn commit(old: &Config, next: Config) -> Result<Config, String> {
     if old.enabled && !next.enabled {
         cancel_all();
     } else {
+        // Write access off: no proposal made while it was on can be applied any more.
+        if old.write_enabled && !next.write_enabled {
+            edit::clear();
+        }
         if old.provider != next.provider {
             cancel_chats(|_| true);
         }
@@ -728,6 +734,9 @@ fn check_items(items: &[context::ItemIn]) -> Result<(), String> {
     if items.len() > 64 || items.iter().any(|i| i.text.len() > context::MAX_EDITOR_IN || i.label.len() > 4096 || i.reference.len() > 64) {
         return Err("The attached context is too large to prepare.".into());
     }
+    if items.iter().filter_map(|i| i.full.as_ref()).map(|f| f.len()).sum::<usize>() > 8 * edit::MAX_TARGET_BYTES {
+        return Err("The attached documents are too large to prepare.".into());
+    }
     Ok(())
 }
 
@@ -738,7 +747,8 @@ pub fn cmd_ai_context_prepare(window: tauri::WebviewWindow, items: Vec<context::
     main_only(&window)?;
     let c = require_enabled()?;
     check_items(&items)?;
-    Ok(context::compose(&items, context_limit(&c).0))
+    let comp = context::compose(&items, context_limit(&c).0);
+    Ok(if c.write_enabled { comp } else { comp.read_only() })
 }
 
 /// Reads Vault files the user chose, through the checked Vault reader. `hidden`: the Vault
@@ -836,6 +846,7 @@ pub fn cmd_ai_chat_start(
     conversation_id: String,
     turns: Vec<chat::Turn>,
     context: Option<Vec<context::ItemIn>>,
+    edit_intent: Option<bool>,
     on_event: tauri::ipc::Channel<serde_json::Value>,
 ) -> Result<u64, String> {
     main_only(&window)?;
@@ -860,31 +871,51 @@ pub fn cmd_ai_chat_start(
         return Err("Enter an API key in Settings > AI Assistant first.".into());
     }
     let (budget, max_tokens) = input_budget(&c, p, &ep, &model, c.max_output_tokens);
-    let items = context.unwrap_or_default();
+    let mut items = context.unwrap_or_default();
     check_items(&items)?;
+    let write = c.write_enabled;
+    if !write {
+        // Read-only: the whole texts are not kept at all.
+        for i in &mut items {
+            i.full = None;
+        }
+    }
     let comp = context::compose(&items, context::limit_for(budget));
+    let comp = if write { comp } else { comp.read_only() };
     let block = context::render(&comp, &context::nonce());
+    // Stage 4: what a proposal in the reply may be bound to (nothing in read-only mode).
+    let targets = if write { edit::targets(&comp) } else { Vec::new() };
+    let intent = write && edit_intent == Some(true);
+    let preamble = if write { context::PREAMBLE_WRITE } else { context::PREAMBLE };
+    let rules = if write { edit::RULES } else { "" };
     // The sources and the preamble come out of the conversation's share of the budget.
-    let ctx_tokens = (block.chars().count() + context::PREAMBLE.len()).div_ceil(chat::CHARS_PER_TOKEN) as u64;
+    let ctx_tokens = (block.chars().count() + preamble.len() + rules.len()).div_ceil(chat::CHARS_PER_TOKEN) as u64;
     let (mut turns, omitted) = chat::prepare_turns(&turns, budget.saturating_sub(ctx_tokens).max(budget / 4));
     if turns.is_empty() {
         return Err("There is no message to send.".into());
     }
-    let system = if comp.sources.is_empty() {
+    let system = if comp.sources.is_empty() && !write {
         c.custom_instructions.clone()
     } else {
-        if let Some(last) = turns.last_mut() {
-            last.text = format!("{block}{}", last.text);
+        let mut parts: Vec<&str> = Vec::new();
+        if !comp.sources.is_empty() {
+            if let Some(last) = turns.last_mut() {
+                last.text = format!("{block}{}", last.text);
+            }
+            parts.push(preamble);
         }
-        if c.custom_instructions.trim().is_empty() {
-            context::PREAMBLE.to_string()
-        } else {
-            format!("{}\n\n{}", context::PREAMBLE, c.custom_instructions)
+        if write {
+            parts.push(rules);
         }
+        if !c.custom_instructions.trim().is_empty() {
+            parts.push(&c.custom_instructions);
+        }
+        parts.join("\n\n")
     };
     let sources = source_meta(&comp);
     let skipped = serde_json::to_value(&comp.skipped).unwrap_or_default();
     let request = chat::ChatRequest { provider: p, endpoint: ep, model: model.clone(), system, turns, max_tokens };
+    let conv_for_edits = conversation_id.clone();
     let cancel = Arc::new(AtomicBool::new(false));
     let id = {
         let mut chats = lock(&state().chats);
@@ -907,9 +938,14 @@ pub fn cmd_ai_chat_start(
         // Text is passed on only while the request is current: not cancelled, and the profile's
         // endpoint and key unchanged since it started.
         let live = |cancel: &AtomicBool| !cancel.load(Ordering::SeqCst) && gen_of(p) == generation;
+        // The reply is kept (bounded) only when it may hold proposals.
+        let mut reply = String::new();
         let mut on_text = |t: &str| -> bool {
             if !live(&cancel) {
                 return false;
+            }
+            if write && reply.len() + t.len() <= edit::MAX_REPLY_BYTES {
+                reply.push_str(t);
             }
             on_event.send(serde_json::json!({ "type": "delta", "requestId": id, "text": t })).is_ok()
         };
@@ -919,6 +955,19 @@ pub fn cmd_ai_chat_start(
             outcome = chat::Outcome { status: "cancelled", finish: None, usage: outcome.usage, error: None };
         }
         lock(&state().chats).remove(&id);
+        // Proposals: only from a complete reply, and only while write access is still on.
+        let (mut shown, mut refused) = (Vec::new(), Vec::new());
+        if write && outcome.status == "complete" && reply.len() < edit::MAX_REPLY_BYTES {
+            let now = current();
+            if now.enabled && now.write_enabled {
+                let (ps, r) = edit::parse(&reply, &targets, &conv_for_edits, intent);
+                shown = ps.iter().map(edit::Proposal::shown).collect();
+                refused = r;
+                edit::keep(ps);
+            }
+        }
+        drop(reply);
+        drop(targets);
         let _ = on_event.send(serde_json::json!({
             "type": "done",
             "requestId": id,
@@ -927,9 +976,79 @@ pub fn cmd_ai_chat_start(
             "usage": outcome.usage,
             "usageState": outcome.usage.state(),
             "error": outcome.error,
+            "proposals": shown,
+            "refused": refused,
+            "editIntent": intent,
         }));
     });
     Ok(id)
+}
+
+/// Applies a proposal (Stage 4): it is used up whatever the outcome. `doc`, `path`, `text`: the
+/// target tab as it is now (the page's own state, after any pending edit was taken in). Returns the
+/// text to put in the tab, or the new note; nothing is written to disk.
+#[tauri::command]
+pub fn cmd_ai_edit_apply(
+    window: tauri::WebviewWindow,
+    id: String,
+    doc: Option<String>,
+    path: Option<String>,
+    text: Option<String>,
+    auto: bool,
+    root: Option<String>,
+) -> Result<edit::Applied, String> {
+    main_only(&window)?;
+    let c = require_enabled()?;
+    if !c.write_enabled {
+        edit::clear();
+        return Err("Write access is off in Settings > AI Assistant.".into());
+    }
+    if id.len() > 64 || text.as_ref().is_some_and(|t| t.len() > edit::MAX_TARGET_BYTES) {
+        return Err("This change has expired.".into());
+    }
+    let now = match (&doc, &text) {
+        (Some(d), Some(t)) => Some(edit::Now { doc: d, path: path.as_deref().unwrap_or(""), text: t }),
+        _ => None,
+    };
+    edit::apply(&id, now, auto, c.approval_required, root.as_deref())
+}
+
+/// A proposal for a Vault file chosen by name: checks the file again (same Vault as `root`, the
+/// folder now; still inside it without links; same file and bytes) and returns it read through
+/// that check, for the page to open (or reuse) its tab before applying. Nothing is written.
+#[tauri::command]
+pub async fn cmd_ai_edit_target(window: tauri::WebviewWindow, id: String, root: Option<String>) -> Result<serde_json::Value, String> {
+    main_only(&window)?;
+    let c = require_enabled()?;
+    if !c.write_enabled {
+        edit::clear();
+        return Err("Write access is off in Settings > AI Assistant.".into());
+    }
+    if id.len() > 64 {
+        return Err("This change has expired.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (path, bytes, st) = edit::vault_target(&id, root.as_deref())?;
+        let (content, encoding) = crate::fileio::decode(&bytes)?;
+        Ok(serde_json::json!({ "path": path, "content": content, "encoding": encoding, "mtime": st.mtime, "size": st.size }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Rejects a proposal (it can't be applied afterwards).
+#[tauri::command]
+pub fn cmd_ai_edit_reject(window: tauri::WebviewWindow, id: String) -> Result<bool, String> {
+    main_only(&window)?;
+    Ok(edit::reject(&id))
+}
+
+/// Forgets a conversation's proposals (a new or another conversation was opened, or it was deleted).
+#[tauri::command]
+pub fn cmd_ai_edit_forget(window: tauri::WebviewWindow, conversation_id: String) -> Result<usize, String> {
+    main_only(&window)?;
+    edit::forget_conversation(&conversation_id);
+    Ok(edit::pending())
 }
 
 /// Stops a chat request. Its final event says "cancelled".

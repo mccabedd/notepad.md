@@ -166,7 +166,6 @@ function aiSyncPanel() {
   if (b) {
     b.setAttribute('aria-pressed', show ? 'true' : 'false');
     b.classList.toggle('active', show);
-    b.title = show ? 'Hide the AI Assistant' : 'Show the AI Assistant';
   }
   if (show) {
     aiApplyWidth();
@@ -306,6 +305,7 @@ function acMessageEl(m, index, last) {
   }
   box.appendChild(body);
   if (m.role === 'user' && m.sources && m.sources.length) box.appendChild(acSourcesEl(m));
+  if (m.role === 'user' && m.editIntent) box.appendChild(aeText('div', 'ai-edit-tag', 'Edit request'));
   const note = acStateNote(m);
   if (note) {
     const n = document.createElement('div');
@@ -334,6 +334,7 @@ function acMessageEl(m, index, last) {
       acts.appendChild(again);
     }
     if (acts.childNodes.length) box.appendChild(acts);
+    if (m.edits) box.appendChild(aeCardsEl(m));
   }
   box.dataset.index = String(index);
   return box;
@@ -478,13 +479,14 @@ async function aiSend() {
   if (!text.trim()) return;
   input.value = '';
   const conv = aiChat.conv;
-  conv.messages.push({ id: acId(), role: 'user', text, at: Date.now(), state: 'complete' });
+  const intent = aeTakeIntent();
+  conv.messages.push({ id: acId(), role: 'user', text, at: Date.now(), state: 'complete', editIntent: intent || undefined });
   acCtx.last = context.length ? { convId: conv.id, items: context } : null;
-  acStart(context);
+  acStart(context, intent);
 }
 
 /** Starts a reply to everything before it, with the context attached to the last message. */
-function acStart(context) {
+function acStart(context, intent) {
   const conv = aiChat.conv;
   const msg = { id: acId(), role: 'assistant', text: '', at: Date.now(), state: 'incomplete', streaming: true, model: acModel() };
   const turns = acTurnsUpTo(conv.messages.length);
@@ -503,7 +505,9 @@ function acStart(context) {
   acAnnounce('The assistant is replying.');
   const channel = new window.__TAURI__.core.Channel();
   channel.onmessage = (ev) => acOnEvent(token, ev);
-  invoke('cmd_ai_chat_start', { conversationId: conv.id, turns, context: context && context.length ? context : null, onEvent: channel }).then(
+  // Stage 4: with write access on, each attached tab carries its whole text as it is now.
+  const items = aeAttachFull(context);
+  invoke('cmd_ai_chat_start', { conversationId: conv.id, turns, context: items && items.length ? items : null, editIntent: !!intent, onEvent: channel }).then(
     (id) => {
       if (aiChat.req && aiChat.req.token === token) aiChat.req.requestId = id;
       else invoke('cmd_ai_chat_cancel', { requestId: id }).catch(() => {}); // stopped before it began
@@ -560,7 +564,9 @@ function acFinish(ev) {
   if (m.state === 'error' && !m.text) m.text = '';
   const conv = aiChat.conv && aiChat.conv.id === r.convId ? aiChat.conv : null;
   if (conv) conv.updated = Date.now();
+  const edits = conv ? aeTakeFinish(m, ev) : null;
   acRenderAll();
+  if (edits) aeAutoApply(m);
   if (conv) acSave();
   const note = m.state === 'complete' ? 'Reply finished.' : acStateNote(m);
   acAnnounce(note || 'Reply finished.');
@@ -583,7 +589,8 @@ function acRegenerate() {
   if (!msgs.some((m) => m.role === 'user')) return acRenderAll();
   // The same context as when it was asked (this session only; from history, none is attached).
   const last = acCtx.last && acCtx.last.convId === aiChat.conv.id ? acCtx.last.items : null;
-  acStart(last);
+  const u = msgs[msgs.length - 1];
+  acStart(last, !!(u && u.role === 'user' && u.editIntent && aeWriteOn()));
 }
 
 async function acCopy(id) {
@@ -600,6 +607,7 @@ async function acCopy(id) {
 /** Starts a new, empty conversation (stopping any reply). */
 function aiNewConversation() {
   aiStop();
+  aeForget(aiChat.conv);
   aiChat.conv = acNewConversation();
   aiChat.notice = '';
   acEl('ai-status').hidden = true;
@@ -693,6 +701,7 @@ async function acOpenConversation(id) {
   }
   if (!c) return acLoadHistory();
   aiStop();
+  aeForget(aiChat.conv);
   aiChat.conv = c;
   aiChat.notice = '';
   acShowHistory(false);
@@ -758,6 +767,7 @@ async function acDelete(li) {
   if (!(await appAsk('Delete "' + name + '" from history? This cannot be undone.', { title: 'Delete Conversation', kind: 'warning' }))) return;
   if (aiChat.conv && aiChat.conv.id === id) {
     aiStop();
+    aeForget(aiChat.conv);
     aiChat.conv = acNewConversation();
     acRenderAll();
   }
@@ -773,6 +783,7 @@ async function acDelete(li) {
 async function acClearAll() {
   if (!(await appAsk('Delete all saved AI conversations from this PC? This cannot be undone.', { title: 'Clear History', kind: 'warning' }))) return;
   aiStop();
+  aeForget(aiChat.conv);
   try {
     await invoke('cmd_ai_history_clear');
   } catch (e) {
@@ -798,6 +809,7 @@ function acWire() {
   acEl('ai-new').addEventListener('click', aiNewConversation);
   acEl('ai-history-btn').addEventListener('click', () => acShowHistory(!aiChat.histOpen));
   acEl('ai-send').addEventListener('click', aiSend);
+  acEl('ai-edit-intent').addEventListener('click', aeToggleIntent);
   acEl('ai-stop').addEventListener('click', () => {
     aiStop();
     acEl('ai-input').focus();
@@ -825,6 +837,7 @@ function acWire() {
       acOpenSource(src);
       return;
     }
+    if (b.dataset.act.startsWith('ae-')) return aeAct(b, box);
     if (b.dataset.act === 'copy') acCopy(box.dataset.id);
     else if (b.dataset.act === 'regenerate') acRegenerate();
   });
@@ -873,7 +886,8 @@ function aiChatSync(config) {
   if (!aiChat.conv) aiChat.conv = acNewConversation();
   acWire();
   acCtxSync(config);
-  acEl('tb-ai-group').hidden = !on;
+  aeSyncToggle();
+  acEl('tb-ai').hidden = !on;
   aiSyncPanel();
   if (on && historyChanged && acHistoryOn()) acSave(); // turning history on saves the open conversation
   if (aiChat.histOpen && on) acLoadHistory();

@@ -76,10 +76,6 @@
     <div class="tb-group" id="tb-ghsync-group" hidden>
       <button id="tb-ghsync" title="GitHub Sync: sync now" aria-label="GitHub Sync: sync now"><span class="ghsync-icon" aria-hidden="true"></span></button>
     </div>
-    <!-- AI Assistant: only shown while it is turned on in Settings > AI Assistant (ai-chat.js). -->
-    <div class="tb-group" id="tb-ai-group" role="group" aria-label="AI Assistant" hidden>
-      <button id="tb-ai" title="Show the AI Assistant" aria-label="AI Assistant" aria-pressed="false" aria-controls="ai-panel"><svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><path d="M3.5 4.5h13a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H9l-3.5 3v-3h-2a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M10 6.5l.8 1.9 1.9.8-1.9.8-.8 1.9-.8-1.9-1.9-.8 1.9-.8z" fill="currentColor"/></svg></button>
-    </div>
     <div class="tb-spacer"></div>
     <!-- Font size: its own group outside the ordered command sequence (Pack 6 item 12 compatibility
          decision), between the free space and Delete; Delete stays at the far right. -->
@@ -207,6 +203,7 @@
       </div>
       <div class="ai-composer" id="ai-composer">
         <textarea id="ai-input" rows="3" aria-label="Message to the assistant" placeholder="Ask anything (Enter sends, Shift+Enter for a new line)"></textarea>
+        <button type="button" id="ai-edit-intent" class="ai-edit-intent" aria-pressed="false" hidden>Edit</button>
         <button type="button" id="ai-send" class="ai-send">Send</button>
         <button type="button" id="ai-stop" class="ai-stop" hidden>Stop</button>
       </div>
@@ -228,6 +225,9 @@
       <span class="sidebar-sep"></span>
       <!-- Preview mode for this tab: Markdown <-> BBCode (label shows the current mode). -->
       <button id="preview-mode-btn" class="mode-btn" title="Preview mode for this tab">MD</button>
+      <!-- AI Assistant: only shown while it is turned on in Settings > AI Assistant (ai-chat.js). It shows and hides the chat
+           panel on its own, apart from the layout buttons above. -->
+      <button id="tb-ai" class="ai-side-btn" title="AI Assistant" aria-label="AI Assistant" aria-pressed="false" aria-controls="ai-panel" hidden><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M3.5 4.5h13a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H9l-3.5 3v-3h-2a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M10 6.5l.8 1.9 1.9.8-1.9.8-.8 1.9-.8-1.9-1.9-.8 1.9-.8z" fill="currentColor"/></svg></button>
     </div>
   </div>
 
@@ -497,8 +497,8 @@
               <p class="note" id="ai-status" role="status"></p>
             </div>
             <div class="row ghs-row"><label for="ai-context">Default context</label><select id="ai-context"><option value="none">None</option><option value="selection">Selection</option><option value="document">Current document</option><option value="tabs">Open tabs</option><option value="vaultFiles">Chosen Vault files</option><option value="vaultSearch">Vault search</option></select></div>
-            <div class="row ghs-row"><span><b>Allow edits</b><span class="ghs-desc">Let the assistant propose changes to documents. Off: it only answers.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-write" /></div>
-            <div class="row ghs-row"><span><b>Ask before applying changes</b><span class="ghs-desc">Show each proposed change for approval first.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-approval" /></div>
+            <div class="row ghs-row"><span><b>Allow edits</b><span class="ghs-desc">Let the assistant propose changes to the open tabs you attach, and new notes. It never saves, deletes or renames files. Off: it only answers.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-write" /></div>
+            <div class="row ghs-row"><span><b>Ask before applying changes</b><span class="ghs-desc">Show each proposed change for approval first. Off: a change you ask for with Edit is applied without asking (still unsaved, and undoable).</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-approval" /></div>
             <div class="row ghs-row"><span><b>Web search</b><span class="ghs-desc">Let the provider search the web, where it offers this (may cost extra).</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-web" /></div>
             <div class="row ghs-row"><label for="ai-max-tokens">Response limit (tokens)</label><input type="number" id="ai-max-tokens" min="256" max="65536" step="1" /></div>
             <p class="note error" id="ai-max-tokens-err" role="alert" hidden></p>
@@ -645,6 +645,7 @@
   <script src="ai-settings.js"></script>
   <script src="ai-chat.js"></script>
   <script src="ai-context.js"></script>
+  <script src="ai-edit.js"></script>
   <script src="wikilinks.js"></script>
   <script src="preview-blocks.js"></script>
   <script src="renderer.js"></script>

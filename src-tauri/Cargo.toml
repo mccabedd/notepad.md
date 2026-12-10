@@ -30,6 +30,9 @@ update-fixture = []
 ghsync-fixture = []
 # Test builds only: NOTEPADMD_AI_FIXTURE_URL=http://127.0.0.1:<port> stands in for the AI providers' hosts.
 ai-fixture = []
+# Test builds only: compiles in the fault hooks that change, replace or delete files (simulated races,
+# swaps, corruption). Without it they are not in the program at all, whatever the environment says.
+test-hooks = []
 
 [[bin]]
 name = "notepad-md"

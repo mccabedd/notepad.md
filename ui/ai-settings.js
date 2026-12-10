@@ -81,6 +81,7 @@ function aiSyncForm() {
   aiEl('ai-context').value = c.defaultContext;
   aiEl('ai-write').checked = c.writeEnabled;
   aiEl('ai-approval').checked = c.approvalRequired;
+  aiEl('ai-approval').disabled = !c.writeEnabled; // it only means something with edits allowed
   aiEl('ai-web').checked = c.webSearch;
   aiEl('ai-max-tokens').value = String(c.maxOutputTokens);
   aiEl('ai-history').checked = c.historyEnabled;

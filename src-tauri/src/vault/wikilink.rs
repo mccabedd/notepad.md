@@ -333,6 +333,7 @@ pub fn read_note(v: &Vault, p: &Path, max: u64) -> Result<Vec<u8>, String> {
     if attr_tag(&f).map_err(|e| friendly_error(&e))?.attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
         return Err("That is a folder, not a note.".into());
     }
+    #[cfg(any(test, feature = "test-hooks"))]
     if fault("wiki-swap").is_some() {
         // Simulated: something replaces the file after it was resolved. The handle keeps the
         // checked file; the replacement must fail (delete sharing is denied) and nothing else opens.
