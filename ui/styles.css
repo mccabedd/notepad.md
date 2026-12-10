@@ -3842,6 +3842,7 @@ body.vault-dragging.vault-drop-no * {
 }
 .ai-log.hidden,
 .ai-composer.hidden,
+.ai-ctx.hidden,
 .ai-hist.hidden { display: none; }
 .ai-empty { color: var(--fg-muted); padding: 12px 2px; }
 .ai-msg { margin: 0 0 12px; }
@@ -3880,6 +3881,65 @@ body.vault-dragging.vault-drop-no * {
 }
 .ai-status { font-size: 12px; color: #d13438; padding: 4px 10px; }
 .ai-status[hidden] { display: none; }
+.ai-ctx {
+  border-top: 1px solid var(--border);
+  padding: 6px 8px 0;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 45vh;
+  overflow-y: auto;
+}
+.ai-ctx-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ai-ctx-row[hidden], .ai-ctx-list[hidden], .ai-ctx button[hidden] { display: none; }
+.ai-ctx select, .ai-ctx input[type="search"] {
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 4px;
+  min-width: 0;
+}
+.ai-ctx input[type="search"] { flex: 1 1 auto; }
+.ai-ctx-summary { flex: 1 1 auto; min-width: 0; color: var(--fg-muted); overflow-wrap: anywhere; }
+.ai-ctx-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.ai-ctx-item { border: 1px solid var(--border); border-radius: 4px; padding: 3px 6px; }
+.ai-ctx-item.skipped { color: var(--fg-muted); border-style: dashed; }
+.ai-ctx-head { display: flex; gap: 6px; align-items: baseline; min-width: 0; }
+.ai-ctx-label { font-weight: 600; }
+.ai-ctx-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-ctx-meta { color: var(--fg-muted); white-space: nowrap; }
+.ai-ctx-remove { font: inherit; border: none; background: none; color: var(--fg-muted); cursor: pointer; padding: 0 2px; }
+.ai-ctx-item summary { cursor: pointer; color: var(--fg-muted); }
+.ai-ctx-text {
+  margin: 2px 0 0;
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: Consolas, 'Cascadia Mono', monospace;
+  font-size: 11px;
+  background: var(--bg);
+  border-radius: 3px;
+  padding: 3px 5px;
+}
+.ai-sources { font-size: 12px; color: var(--fg-muted); margin-top: 3px; overflow-wrap: anywhere; }
+.ai-cite {
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.3;
+  padding: 0 4px;
+  margin: 0 1px;
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  background: none;
+  color: var(--accent);
+  cursor: pointer;
+  vertical-align: baseline;
+}
+.ai-cite:hover, .ai-cite:focus-visible { background: var(--accent); color: #fff; }
 .ai-composer {
   display: flex;
   gap: 6px;

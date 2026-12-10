@@ -55,6 +55,78 @@ pub struct Message {
     /// How the reply finished ("stop", "length", "content_filter", "other").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish: Option<String>,
+    /// The sources attached to a user message, or cited by a reply (Stage 3). Never their text:
+    /// only what is needed to name them and find them again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<SourceMeta>,
+}
+
+/// A source kept with a message: its label ("S1"...), what it was, and how to find it again.
+/// A Vault source keeps the Vault folder's identity, its relative path and the file's identity,
+/// all checked again before it is opened. An editor source keeps its tab and, if saved, its path
+/// and the file's identity when sent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SourceMeta {
+    pub label: String,
+    /// "vault" or "editor".
+    pub kind: String,
+    pub name: String,
+    pub folder: String,
+    /// "excerpt", "selection" or "document".
+    pub part: String,
+    pub unsaved: bool,
+    pub hidden: bool,
+    pub truncated: bool,
+    pub bytes: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub vault: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub rel: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub fid: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub doc: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub path: String,
+}
+
+pub const MAX_SOURCES_PER_MESSAGE: usize = 8;
+
+/// Brings a message's sources within bounds; drops any that can't be right.
+fn sanitize_sources(v: &mut Vec<SourceMeta>) {
+    v.retain(|s| {
+        let n = s.label.strip_prefix('S').unwrap_or("");
+        (s.kind == "vault" || s.kind == "editor") && !n.is_empty() && n.len() <= 2 && n.chars().all(|c| c.is_ascii_digit())
+    });
+    v.truncate(MAX_SOURCES_PER_MESSAGE);
+    for s in v.iter_mut() {
+        cut_chars(&mut s.name, 200);
+        cut_chars(&mut s.folder, 1000);
+        if !["excerpt", "selection", "document"].contains(&s.part.as_str()) {
+            s.part = "document".into();
+        }
+        cut_chars(&mut s.vault, 2000);
+        cut_chars(&mut s.rel, 2000);
+        if s.fid.len() > 32 || !s.fid.chars().all(|c| c.is_ascii_hexdigit()) {
+            s.fid.clear();
+        }
+        if s.doc.len() > 40 || !s.doc.chars().all(|c| c.is_ascii_alphanumeric()) {
+            s.doc.clear();
+        }
+        cut_chars(&mut s.path, 2000);
+        if s.kind == "vault" {
+            s.doc.clear();
+            s.path.clear();
+        } else {
+            // A saved editor file keeps its identity, checked before a closed tab is reopened.
+            s.vault.clear();
+            s.rel.clear();
+            if s.path.is_empty() {
+                s.fid.clear();
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,6 +242,7 @@ pub fn sanitize(mut c: Conversation) -> Result<Conversation, &'static str> {
                 m.finish = None;
             }
         }
+        sanitize_sources(&mut m.sources);
         out.push(m);
     }
     c.messages = out;
@@ -250,6 +323,14 @@ pub fn to_markdown(c: &Conversation) -> String {
         }
         out.push_str(m.text.trim_end());
         out.push('\n');
+        if !m.sources.is_empty() {
+            let names: Vec<String> = m
+                .sources
+                .iter()
+                .map(|s| if s.folder.is_empty() { format!("[{}] {}", s.label, s.name) } else { format!("[{}] {} ({})", s.label, s.name, s.folder) })
+                .collect();
+            out.push_str(&format!("\n_Sources: {}_\n", names.join("; ")));
+        }
         match m.state.as_str() {
             "incomplete" => out.push_str("\n_(incomplete)_\n"),
             "cancelled" => out.push_str("\n_(stopped)_\n"),
@@ -450,7 +531,7 @@ mod tests {
     }
 
     fn msg(id: &str, role: Role, text: &str) -> Message {
-        Message { id: id.into(), role, text: text.into(), at: now_ms(), state: "complete".into(), error: None, model: None, finish: None }
+        Message { id: id.into(), role, text: text.into(), at: now_ms(), state: "complete".into(), error: None, model: None, finish: None, sources: vec![] }
     }
 
     fn conv(id: &str, updated: u64, first: &str) -> Conversation {
@@ -463,6 +544,37 @@ mod tests {
             model: "m".into(),
             messages: vec![msg("m1", Role::User, first), msg("m2", Role::Assistant, "reply")],
         }
+    }
+
+    #[test]
+    fn sources_keep_only_safe_metadata_never_text() {
+        let mut srcs = vec![serde_json::json!({"label":"S1","kind":"vault","name":"plan.md","folder":"Projects","part":"excerpt","bytes":10,
+            "vault":"vault-key","rel":"Projects|plan.md","fid":"00ab","doc":"doc3","path":"C:|x.md","text":"SECRET BODY","ref":"v1"})];
+        srcs.push(serde_json::json!({"label":"S2","kind":"editor","name":"Untitled","part":"selection","unsaved":true,"doc":"doc7","vault":"x","rel":"y","fid":"ff","text":"SECRET 2"}));
+        srcs.push(serde_json::json!({"label":"S3","kind":"vault","name":"bad id","fid":"zz-not-hex","doc":"../x"}));
+        srcs.push(serde_json::json!({"label":"X1","kind":"vault","name":"bad label"}));
+        srcs.push(serde_json::json!({"label":"S4","kind":"shell","name":"bad kind"}));
+        srcs.push(serde_json::json!({"label":"S5","kind":"editor","name":"odd part","part":"<script>","path":"C:|saved.md","fid":"0a1b"}));
+        for i in 6..20 {
+            srcs.push(serde_json::json!({"label":format!("S{i}"),"kind":"editor","name":"n"}));
+        }
+        let raw = serde_json::json!({"id":"c1","title":"","created":1,"updated":1,"provider":"openai","model":"m","messages":[
+            {"id":"m1","role":"user","text":"q","at":1,"state":"complete","sources":srcs},
+            {"id":"m2","role":"assistant","text":"a [S1]","at":2,"state":"complete"}]});
+        let c = sanitize(serde_json::from_value(raw).unwrap()).unwrap();
+        let s = &c.messages[0].sources;
+        assert_eq!(s.len(), MAX_SOURCES_PER_MESSAGE);
+        assert_eq!(s.iter().map(|x| x.label.as_str()).collect::<Vec<_>>()[..4], ["S1", "S2", "S3", "S5"]);
+        assert_eq!((s[0].rel.as_str(), s[0].fid.as_str(), s[0].doc.as_str(), s[0].path.as_str()), ("Projects|plan.md", "00ab", "", ""));
+        assert_eq!((s[1].doc.as_str(), s[1].vault.as_str(), s[1].rel.as_str(), s[1].fid.as_str(), s[1].unsaved), ("doc7", "", "", "", true));
+        assert_eq!((s[2].fid.as_str(), s[2].doc.as_str()), ("", ""));
+        assert_eq!(s[3].part, "document");
+        // A saved editor source keeps its path and identity.
+        assert_eq!((s[3].path.as_str(), s[3].fid.as_str()), ("C:|saved.md", "0a1b"));
+        let out = serde_json::to_string(&c).unwrap();
+        assert!(!out.contains("SECRET") && !out.contains("\"ref\""), "{out}");
+        assert!(c.messages[1].sources.is_empty() && !out.contains("\"sources\":[]"));
+        assert!(to_markdown(&c).contains("_Sources: [S1] plan.md (Projects);"));
     }
 
     #[test]

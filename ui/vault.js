@@ -1343,6 +1343,7 @@ function vaultShowMenu(n, x, y) {
     : [
         { label: 'Open in new tab', action: () => vaultOpenFile(n.path) },
         { label: 'Open to the left', action: () => vaultOpenLeft(n.path) },
+        ...(typeof aiAttachVaultFile === 'function' && aiChat.on ? [{ label: 'Attach to AI chat', action: () => aiAttachVaultFile(n.path) }] : []),
         'sep',
         { label: 'Make a copy', action: () => vaultCopy(n) },
         { label: 'Move file to...', action: () => vaultMovePrompt(n) },

@@ -161,7 +161,7 @@
       </div>
     </div>
 
-    <!-- AI Assistant chat (ai-chat.js): only while the assistant is on; documents are never sent. -->
+    <!-- AI Assistant chat (ai-chat.js): only while the assistant is on. Document context only as chosen in the picker (ai-context.js). -->
     <div class="ai-panel hidden" id="ai-panel" role="complementary" aria-label="AI Assistant">
       <div id="ai-splitter" class="ai-splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="ai-panel" aria-label="Resize the AI Assistant panel" title="Drag to resize (or use the arrow keys)"></div>
       <div class="ai-head">
@@ -181,6 +181,30 @@
       <div class="ai-log" id="ai-log" role="log" aria-label="Conversation" tabindex="0"></div>
       <div class="ai-live" id="ai-live" aria-live="polite" aria-atomic="true"></div>
       <div class="ai-status" id="ai-status" role="alert" hidden></div>
+      <div class="ai-ctx" id="ai-ctx" role="group" aria-label="Context sent with your message">
+        <div class="ai-ctx-row">
+          <label for="ai-ctx-mode">Context</label>
+          <select id="ai-ctx-mode">
+            <option value="none">None</option>
+            <option value="selection">Selection</option>
+            <option value="document">Current document</option>
+            <option value="tabs">Open tabs</option>
+            <option value="vaultFiles">Chosen Vault files</option>
+            <option value="vaultSearch">Vault search</option>
+          </select>
+          <button type="button" class="ai-head-btn" id="ai-ctx-add" hidden>Add file…</button>
+        </div>
+        <div class="ai-ctx-row" id="ai-ctx-search" hidden>
+          <input type="search" id="ai-ctx-query" placeholder="Search the Vault for context" aria-label="Search the Vault for context" maxlength="500" />
+          <button type="button" class="ai-head-btn" id="ai-ctx-find">Find</button>
+          <button type="button" class="ai-head-btn" id="ai-ctx-cancel" hidden>Stop</button>
+        </div>
+        <div class="ai-ctx-row">
+          <span class="ai-ctx-summary" id="ai-ctx-summary" role="status">Nothing from your documents is sent.</span>
+          <button type="button" class="ai-head-btn" id="ai-ctx-toggle" aria-controls="ai-ctx-list" aria-expanded="false" hidden>Show</button>
+        </div>
+        <ul class="ai-ctx-list" id="ai-ctx-list" aria-label="Sources that will be sent" hidden></ul>
+      </div>
       <div class="ai-composer" id="ai-composer">
         <textarea id="ai-input" rows="3" aria-label="Message to the assistant" placeholder="Ask anything (Enter sends, Shift+Enter for a new line)"></textarea>
         <button type="button" id="ai-send" class="ai-send">Send</button>
@@ -620,6 +644,7 @@
   <script src="ghsync.js"></script>
   <script src="ai-settings.js"></script>
   <script src="ai-chat.js"></script>
+  <script src="ai-context.js"></script>
   <script src="wikilinks.js"></script>
   <script src="preview-blocks.js"></script>
   <script src="renderer.js"></script>

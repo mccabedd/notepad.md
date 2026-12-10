@@ -214,7 +214,7 @@ pub fn send(req: &Request, cancel: &AtomicBool, mut on_body: Option<BodySink>) -
     if cancel.load(Ordering::SeqCst) {
         return Err(TransportError::Cancelled);
     }
-    let mut child = Command::new("curl.exe")
+    let mut child = Command::new(crate::system::system_tool("curl.exe"))
         .args(curl_args(req))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -334,6 +334,18 @@ mod tests {
             connect_timeout: Duration::from_secs(10),
             max_bytes: 1000,
         }
+    }
+
+    #[test]
+    fn curl_is_run_from_system32_by_full_path() {
+        // A bare "curl.exe" would be looked for in the app's own folder first.
+        let p = crate::system::system_tool("curl.exe");
+        assert!(p.is_absolute(), "{p:?}");
+        let s = p.to_string_lossy().to_lowercase();
+        assert!(s.ends_with(r"\system32\curl.exe"), "{s}");
+        assert!(p.is_file(), "{p:?}");
+        let c = crate::system::system_tool("certutil.exe");
+        assert!(c.is_absolute() && c.is_file(), "{c:?}");
     }
 
     #[test]

@@ -1,7 +1,8 @@
 /* ---------- AI Assistant: the chat panel (Stage 2) ----------
- * A panel on the right (opposite the Vault) for a standalone chat with the provider chosen in
- * Settings > AI Assistant. Nothing from the open documents is sent: a request carries only the
- * conversation typed here (and the custom instructions from Settings).
+ * A panel on the right (opposite the Vault) for a chat with the provider chosen in Settings > AI
+ * Assistant. A request carries the conversation typed here, the custom instructions from Settings
+ * and, only when chosen in the composer's context picker (None by default), the document context
+ * shown in its preview (ai-context.js).
  *
  * - The toolbar button and the panel exist only while the assistant is on.
  * - One reply at a time per conversation. Each request gets its own token; events from a request
@@ -299,11 +300,12 @@ function acMessageEl(m, index, last) {
     body.classList.add('ai-plain');
     body.textContent = m.text;
   } else if (m.text) {
-    body.appendChild(acRender(m.text));
+    body.appendChild(acLinkCitations(acRender(m.text), m.sources));
   } else if (m.streaming) {
     body.innerHTML = '<span class="ai-typing">Thinking…</span>';
   }
   box.appendChild(body);
+  if (m.role === 'user' && m.sources && m.sources.length) box.appendChild(acSourcesEl(m));
   const note = acStateNote(m);
   if (note) {
     const n = document.createElement('div');
@@ -352,7 +354,7 @@ function acRenderAll() {
   if (!msgs.length) {
     const empty = document.createElement('div');
     empty.className = 'ai-empty';
-    empty.textContent = 'Ask a question to start. Only what you type here is sent: your documents are not.';
+    empty.textContent = 'Ask a question to start. What you type here is sent, with only the context chosen below (None sends nothing from your documents).';
     log.appendChild(empty);
   }
   if (aiChat.notice) {
@@ -382,7 +384,7 @@ function acRenderStream() {
   const box = log.querySelector('.ai-msg[data-id="' + r.msg.id + '"] .ai-body');
   if (!box) return acRenderAll();
   const stick = acNearBottom(log);
-  box.replaceChildren(acRender(r.msg.text));
+  box.replaceChildren(acLinkCitations(acRender(r.msg.text), r.msg.sources));
   if (stick) log.scrollTop = log.scrollHeight; // a reader who scrolled up keeps their place
 }
 
@@ -417,6 +419,8 @@ function acForStore(conv) {
         else if (m.error) out.error = m.error;
         if (m.model) out.model = m.model;
         if (m.finish) out.finish = m.finish;
+        // Which sources were attached (names and references only: never their text).
+        if (m.sources && m.sources.length) out.sources = m.sources.map(({ text, ...meta }) => meta);
         return out;
       }),
   };
@@ -457,19 +461,30 @@ function acTurnsUpTo(end) {
     .map((m) => ({ role: m.role, text: m.text }));
 }
 
-function aiSend() {
-  if (!aiChat.on || aiChat.req) return;
+let acSending = false;
+async function aiSend() {
+  if (!aiChat.on || aiChat.req || acSending) return;
   const input = acEl('ai-input');
+  if (!input.value.trim()) return;
+  acSending = true;
+  let context;
+  try {
+    context = await acCtxForSend(); // exactly what the preview shows, or null when it changed
+  } finally {
+    acSending = false;
+  }
+  if (context === null || aiChat.req || !aiChat.on) return;
   const text = input.value;
   if (!text.trim()) return;
   input.value = '';
   const conv = aiChat.conv;
   conv.messages.push({ id: acId(), role: 'user', text, at: Date.now(), state: 'complete' });
-  acStart();
+  acCtx.last = context.length ? { convId: conv.id, items: context } : null;
+  acStart(context);
 }
 
-/** Starts a reply to everything before it. */
-function acStart() {
+/** Starts a reply to everything before it, with the context attached to the last message. */
+function acStart(context) {
   const conv = aiChat.conv;
   const msg = { id: acId(), role: 'assistant', text: '', at: Date.now(), state: 'incomplete', streaming: true, model: acModel() };
   const turns = acTurnsUpTo(conv.messages.length);
@@ -480,14 +495,15 @@ function acStart() {
   aiChat.notice = '';
   acEl('ai-status').hidden = true;
   const token = ++aiChat.seq;
-  const r = { token, requestId: null, convId: conv.id, msg, lastSave: Date.now() };
+  const userMsg = conv.messages[conv.messages.length - 2];
+  const r = { token, requestId: null, convId: conv.id, msg, userMsg, lastSave: Date.now() };
   aiChat.req = r;
   acRenderAll();
   acSave();
   acAnnounce('The assistant is replying.');
   const channel = new window.__TAURI__.core.Channel();
   channel.onmessage = (ev) => acOnEvent(token, ev);
-  invoke('cmd_ai_chat_start', { conversationId: conv.id, turns, onEvent: channel }).then(
+  invoke('cmd_ai_chat_start', { conversationId: conv.id, turns, context: context && context.length ? context : null, onEvent: channel }).then(
     (id) => {
       if (aiChat.req && aiChat.req.token === token) aiChat.req.requestId = id;
       else invoke('cmd_ai_chat_cancel', { requestId: id }).catch(() => {}); // stopped before it began
@@ -506,6 +522,14 @@ function acOnEvent(token, ev) {
   if (ev.type === 'start') {
     if (r.requestId === null) r.requestId = ev.requestId;
     if (ev.model) r.msg.model = ev.model;
+    const sources = acCtxSourcesFrom(ev.sources);
+    if (sources.length) {
+      r.msg.sources = sources;
+      if (r.userMsg && r.userMsg.role === 'user') r.userMsg.sources = sources;
+      acRenderAll();
+    }
+    if (Array.isArray(ev.skipped) && ev.skipped.length)
+      aiChat.notice = ev.skipped.length + ' source' + (ev.skipped.length === 1 ? ' was' : 's were') + ' left out: ' + ev.skipped.map((k) => k.name + ' (' + k.reason + ')').join('; ');
     if (ev.omittedTurns > 0) aiChat.notice = ev.omittedTurns + ' earlier message' + (ev.omittedTurns === 1 ? ' was' : 's were') + " left out because the conversation is longer than the model's limit.";
   } else if (ev.type === 'delta' && typeof ev.text === 'string') {
     r.msg.text += ev.text;
@@ -557,7 +581,9 @@ function acRegenerate() {
   if (i < 0) return;
   msgs.splice(i);
   if (!msgs.some((m) => m.role === 'user')) return acRenderAll();
-  acStart();
+  // The same context as when it was asked (this session only; from history, none is attached).
+  const last = acCtx.last && acCtx.last.convId === aiChat.conv.id ? acCtx.last.items : null;
+  acStart(last);
 }
 
 async function acCopy(id) {
@@ -589,6 +615,7 @@ function acShowHistory(open) {
   acEl('ai-hist').classList.toggle('hidden', !open);
   acEl('ai-log').classList.toggle('hidden', open);
   acEl('ai-composer').classList.toggle('hidden', open);
+  acEl('ai-ctx').classList.toggle('hidden', open);
   const b = acEl('ai-history-btn');
   b.setAttribute('aria-pressed', open ? 'true' : 'false');
   if (open) {
@@ -792,6 +819,12 @@ function acWire() {
     const b = e.target.closest('button[data-act]');
     if (!b) return;
     const box = b.closest('.ai-msg');
+    if (b.dataset.act === 'cite') {
+      const m = aiChat.conv.messages.find((x) => x.id === box.dataset.id);
+      const src = m && m.sources ? m.sources.find((s) => s.label === b.dataset.label) : null;
+      acOpenSource(src);
+      return;
+    }
     if (b.dataset.act === 'copy') acCopy(box.dataset.id);
     else if (b.dataset.act === 'regenerate') acRegenerate();
   });
@@ -839,6 +872,7 @@ function aiChatSync(config) {
   aiChat.on = on;
   if (!aiChat.conv) aiChat.conv = acNewConversation();
   acWire();
+  acCtxSync(config);
   acEl('tb-ai-group').hidden = !on;
   aiSyncPanel();
   if (on && historyChanged && acHistoryOn()) acSave(); // turning history on saves the open conversation

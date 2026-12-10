@@ -318,8 +318,19 @@ impl Vault {
         Ok(Vault { root: root.to_path_buf(), key: final_key(&f).map_err(|e| friendly_error(&e))? })
     }
 
-    fn contains(&self, p: &Path) -> bool {
+    pub(crate) fn contains(&self, p: &Path) -> bool {
         rel_parts(&self.root, p).is_some()
+    }
+
+    /// The Vault folder as it was given.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The Vault folder's real path (links resolved) as a comparison key: what identifies this
+    /// Vault (AI Assistant source references are only resolved against the same one).
+    pub fn key(&self) -> &str {
+        &self.key
     }
 
     /// The real path `p` must have if no link is involved.
@@ -385,6 +396,9 @@ pub struct OpenedFile {
     pub bytes: Vec<u8>,
     pub mtime: u64,
     pub size: u64,
+    /// The file's identity on its volume (volume serial and file index, from the same handle), or
+    /// 0 when Windows doesn't report it: tells a file replaced under the same name from the original.
+    pub id: u128,
 }
 
 /// Reads a file the Vault tree or Vault search pointed at. `p` must be inside the Vault and, when
@@ -432,7 +446,22 @@ pub fn read_file(v: &Vault, scope: Option<&Path>, p: &Path, max: u64) -> Result<
         return Err("File is too large to open (over 100 MB)".into());
     }
     let mtime = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
-    Ok(OpenedFile { bytes, mtime, size: m.len() })
+    Ok(OpenedFile { bytes, mtime, size: m.len(), id: file_identity(&f) })
+}
+
+/// Checks that `p` is a file inside the Vault reached without links, without reading it, and
+/// returns its identity (see `OpenedFile::id`). Used to revalidate an AI Assistant source reference
+/// before it is opened.
+pub fn check_file(v: &Vault, p: &Path) -> Result<u128, String> {
+    match rel_parts(&v.root, p) {
+        Some(r) if !r.is_empty() => {}
+        _ => return Err(OUTSIDE_MSG.into()),
+    }
+    let f = v.pin(p)?;
+    if attr_tag(&f).map_err(|e| friendly_error(&e))?.attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
+        return Err("That is a folder, not a file".into());
+    }
+    Ok(file_identity(&f))
 }
 
 /* ---------------- test hooks ---------------- */
@@ -467,12 +496,12 @@ fn faults() -> String {
 }
 
 #[cfg(test)]
-fn set_faults(s: &str) {
+pub(crate) fn set_faults(s: &str) {
     TEST_FAULTS.with(|f| *f.borrow_mut() = s.to_string());
 }
 
 /// The value of fault `name` ("" for a flag), or None when it is not set.
-fn fault(name: &str) -> Option<String> {
+pub(crate) fn fault(name: &str) -> Option<String> {
     let all = faults();
     all.split(',').find_map(|f| {
         let (k, v) = f.split_once('=').unwrap_or((f, ""));
@@ -527,7 +556,7 @@ impl Default for Limits {
 }
 
 /// The limits in force (tests may lower them).
-fn limits() -> Limits {
+pub(crate) fn limits() -> Limits {
     let mut l = Limits::default();
     let num = |n: &str| fault(n).and_then(|v| v.parse::<u64>().ok());
     if let Some(v) = num("limit-list") {
@@ -979,6 +1008,15 @@ fn has_extra_streams(p: &Path) -> std::io::Result<bool> {
     }
     unsafe { win::FindClose(hf) };
     Ok(extra)
+}
+
+/// Volume serial and file index of what `f` has open (0 when not reported).
+pub(crate) fn file_identity(f: &fs::File) -> u128 {
+    let mut i = win::ByHandleInfo::default();
+    if unsafe { win::GetFileInformationByHandle(h(f), &mut i) } == 0 {
+        return 0;
+    }
+    ((i.volume as u128) << 64) | ((i.index_hi as u128) << 32) | i.index_lo as u128
 }
 
 pub(crate) fn file_links(f: &fs::File) -> u32 {
@@ -1566,24 +1604,24 @@ pub async fn cmd_vault_reveal(path: String) -> Result<(), String> {
 
 #[derive(serde::Serialize, Clone, Debug)]
 pub struct LineHit {
-    line: usize,
+    pub(crate) line: usize,
     /// Column of the match in UTF-16 units (what the editor counts).
-    col: usize,
-    before: String,
-    hit: String,
-    after: String,
+    pub(crate) col: usize,
+    pub(crate) before: String,
+    pub(crate) hit: String,
+    pub(crate) after: String,
 }
 
 #[derive(serde::Serialize, Clone, Debug)]
 pub struct SearchHit {
-    path: String,
-    name: String,
-    dir: bool,
-    link: bool,
+    pub(crate) path: String,
+    pub(crate) name: String,
+    pub(crate) dir: bool,
+    pub(crate) link: bool,
     /// Matching lines (content search), at most MAX_LINES_PER_FILE.
-    lines: Vec<LineHit>,
+    pub(crate) lines: Vec<LineHit>,
     /// All matching lines in the file.
-    count: usize,
+    pub(crate) count: usize,
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -1596,17 +1634,17 @@ struct SearchBatch {
 #[derive(serde::Serialize, Default, Debug)]
 pub struct SearchDone {
     gen: u64,
-    cancelled: bool,
+    pub(crate) cancelled: bool,
     /// The search could not start (scope gone, a link...).
-    error: Option<String>,
+    pub(crate) error: Option<String>,
     /// Any limit below was reached: the search is incomplete.
-    truncated: bool,
+    pub(crate) truncated: bool,
     /// Folders with more entries than the listing limit (only the first ones were looked at).
     dir_limited: usize,
     /// Stopped after looking at the most files and folders one search may look at.
     visit_limited: bool,
     /// Folders hidden in the Vault panel that were left out (v2.2.2).
-    hidden: usize,
+    pub(crate) hidden: usize,
     /// Stopped at the most results one search shows.
     result_limited: bool,
     /// Files and folders looked at.
@@ -1614,7 +1652,7 @@ pub struct SearchDone {
     /// Folders read.
     folders: usize,
     /// Files searched inside (content search).
-    searched: usize,
+    pub(crate) searched: usize,
     /// Text files left out because they are bigger than the size limit.
     too_big: usize,
     /// Files with a text extension that turned out not to be text (left out).
@@ -1632,7 +1670,7 @@ pub struct SearchDone {
     /// A property query (key:value filters): only saved Markdown notes' Properties were checked.
     props: bool,
     /// The query itself could not be used (`error` says why); nothing was searched.
-    query_error: bool,
+    pub(crate) query_error: bool,
     /// Markdown notes whose Properties could not be read (left out, never searched as text).
     meta_invalid: usize,
     meta_first: Option<String>,
@@ -1828,7 +1866,7 @@ pub struct HiddenFolders {
 }
 
 /// Lower case, backslashes, no trailing backslash: how hidden folder paths are compared.
-fn hidden_key(p: &str) -> String {
+pub(crate) fn hidden_key(p: &str) -> String {
     p.replace('/', "\\").trim_end_matches('\\').to_lowercase()
 }
 
@@ -2064,7 +2102,7 @@ fn end_search(token: &Arc<AtomicBool>) {
 }
 
 /// Runs `f` once one of the MAX_SEARCH_WORKERS slots is free. None: stopped while waiting.
-fn with_worker<T>(token: &AtomicBool, f: impl FnOnce() -> T) -> Option<T> {
+pub(crate) fn with_worker<T>(token: &AtomicBool, f: impl FnOnce() -> T) -> Option<T> {
     let (m, cv) = &WORKERS;
     let mut n = m.lock().unwrap_or_else(|e| e.into_inner());
     while *n >= MAX_SEARCH_WORKERS {

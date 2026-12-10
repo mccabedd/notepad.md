@@ -11,6 +11,7 @@
 //!   (endpoint, key) are still the ones it was sent with.
 
 pub mod chat;
+pub mod context;
 pub mod endpoint;
 pub mod history;
 pub mod models;
@@ -286,6 +287,7 @@ fn cancel_all() {
     for p in Provider::ALL {
         bump_gen(p);
     }
+    context::clear();
 }
 
 /// Applies a settings change: saves it, bumps the revision and cancels what it invalidates.
@@ -709,11 +711,133 @@ fn input_budget(c: &Config, p: Provider, ep: &Endpoint, model: &str, max_out: u3
     (budget, max_out)
 }
 
-/// Starts a chat request: returns its id at once and streams events on `on_event`:
-/// `start`, any number of `delta`, then exactly one `done`. Only the given turns are sent (the
-/// conversation's own messages); no document, selection or Vault content is ever attached here.
+/// The context limit (bytes) for the current provider and model, and the input budget it came from.
+fn context_limit(c: &Config) -> (usize, u64) {
+    let budget = Provider::from_id(&c.provider)
+        .and_then(|p| {
+            let model = c.profiles.get(p).model.clone();
+            let ep = profile_endpoint(c, p).ok()?;
+            Some(input_budget(c, p, &ep, &model, c.max_output_tokens).0)
+        })
+        .unwrap_or(chat::DEFAULT_INPUT_BUDGET);
+    (context::limit_for(budget), budget)
+}
+
+/// Checks the page's context items before anything is composed from them.
+fn check_items(items: &[context::ItemIn]) -> Result<(), String> {
+    if items.len() > 64 || items.iter().any(|i| i.text.len() > context::MAX_EDITOR_IN || i.label.len() > 4096 || i.reference.len() > 64) {
+        return Err("The attached context is too large to prepare.".into());
+    }
+    Ok(())
+}
+
+/// Exactly what would be attached to a message now (the preview): the same composition
+/// cmd_ai_chat_start makes from the same items.
 #[tauri::command]
-pub fn cmd_ai_chat_start(window: tauri::WebviewWindow, conversation_id: String, turns: Vec<chat::Turn>, on_event: tauri::ipc::Channel<serde_json::Value>) -> Result<u64, String> {
+pub fn cmd_ai_context_prepare(window: tauri::WebviewWindow, items: Vec<context::ItemIn>) -> Result<context::Composition, String> {
+    main_only(&window)?;
+    let c = require_enabled()?;
+    check_items(&items)?;
+    Ok(context::compose(&items, context_limit(&c).0))
+}
+
+/// Reads Vault files the user chose, through the checked Vault reader. `hidden`: the Vault
+/// panel's hidden folders (a chosen file in one is accepted but labelled hidden).
+#[tauri::command]
+pub async fn cmd_ai_context_files(window: tauri::WebviewWindow, root: String, paths: Vec<String>, hidden: Vec<String>) -> Result<context::FoundList, String> {
+    main_only(&window)?;
+    require_enabled()?;
+    if paths.len() > 64 || hidden.len() > 10_000 {
+        return Err("Too many files.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || context::files(std::path::Path::new(&root), &paths, &hidden)).await.map_err(|e| e.to_string())
+}
+
+/// Searches the Vault for context (AI only: the Vault panel's search is not touched). Hidden and
+/// dot folders are always left out.
+#[tauri::command]
+pub async fn cmd_ai_context_search(window: tauri::WebviewWindow, root: String, query: String, hidden: Vec<String>, gen: u64) -> Result<context::FoundList, String> {
+    main_only(&window)?;
+    require_enabled()?;
+    if hidden.len() > 10_000 {
+        return Err("Too many hidden folders.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || context::search(std::path::Path::new(&root), &query, &hidden, gen)).await.map_err(|e| e.to_string())
+}
+
+/// Stops an AI Vault search.
+#[tauri::command]
+pub fn cmd_ai_context_cancel(window: tauri::WebviewWindow, gen: u64) -> Result<(), String> {
+    main_only(&window)?;
+    context::cancel(gen);
+    Ok(())
+}
+
+/// Opens a cited source, checked again now (see context::open): its path, and with `read` the
+/// file's text read through the handle whose identity was checked (as cmd_vault_open_file gives
+/// it). Works with the assistant off (it only opens a file in the editor, nothing is sent).
+#[tauri::command]
+pub async fn cmd_ai_source_open(window: tauri::WebviewWindow, root: String, source: context::SavedRef, read: bool) -> Result<serde_json::Value, String> {
+    main_only(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let o = context::open(std::path::Path::new(&root), &source, read, crate::MAX_FILE_BYTES)?;
+        let data = match o.file {
+            Some(f) => {
+                let (content, encoding) = crate::fileio::decode(&f.bytes)?;
+                serde_json::json!({ "path": o.path, "content": content, "encoding": encoding, "mtime": f.mtime, "size": f.size })
+            }
+            None => serde_json::Value::Null,
+        };
+        Ok(serde_json::json!({ "path": o.path, "data": data }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// What a message's sources are kept as (no text): shown with the message, saved with history.
+fn source_meta(c: &context::Composition) -> serde_json::Value {
+    serde_json::Value::Array(
+        c.sources
+            .iter()
+            .map(|s| {
+                let mut m = serde_json::json!({
+                    "label": s.label, "kind": s.kind, "name": s.name, "folder": s.folder, "part": s.part,
+                    "unsaved": s.unsaved, "hidden": s.hidden, "truncated": s.truncated, "bytes": s.bytes,
+                });
+                if s.kind == "editor" && context::is_tab_id(&s.reference) {
+                    m["doc"] = s.reference.clone().into();
+                }
+                if s.kind == "editor" && !s.fid.is_empty() {
+                    m["path"] = s.path.clone().into();
+                    m["fid"] = s.fid.clone().into();
+                }
+                if s.kind == "vault" {
+                    if let Some((v, rel, fid)) = context::fid_hex(&s.reference) {
+                        m["ref"] = s.reference.clone().into();
+                        m["vault"] = v.into();
+                        m["rel"] = rel.into();
+                        m["fid"] = fid.into();
+                    }
+                }
+                m
+            })
+            .collect(),
+    )
+}
+
+/// Starts a chat request: returns its id at once and streams events on `on_event`:
+/// `start`, any number of `delta`, then exactly one `done`. The conversation's own messages are
+/// sent, and with the last one the context the user attached (`context`, see context::compose:
+/// editor snapshots, and Vault sources by reference), within the limits. `start` lists the
+/// sources actually attached and any left out.
+#[tauri::command]
+pub fn cmd_ai_chat_start(
+    window: tauri::WebviewWindow,
+    conversation_id: String,
+    turns: Vec<chat::Turn>,
+    context: Option<Vec<context::ItemIn>>,
+    on_event: tauri::ipc::Channel<serde_json::Value>,
+) -> Result<u64, String> {
     main_only(&window)?;
     let c = current();
     if !c.enabled {
@@ -736,11 +860,31 @@ pub fn cmd_ai_chat_start(window: tauri::WebviewWindow, conversation_id: String, 
         return Err("Enter an API key in Settings > AI Assistant first.".into());
     }
     let (budget, max_tokens) = input_budget(&c, p, &ep, &model, c.max_output_tokens);
-    let (turns, omitted) = chat::prepare_turns(&turns, budget);
+    let items = context.unwrap_or_default();
+    check_items(&items)?;
+    let comp = context::compose(&items, context::limit_for(budget));
+    let block = context::render(&comp, &context::nonce());
+    // The sources and the preamble come out of the conversation's share of the budget.
+    let ctx_tokens = (block.chars().count() + context::PREAMBLE.len()).div_ceil(chat::CHARS_PER_TOKEN) as u64;
+    let (mut turns, omitted) = chat::prepare_turns(&turns, budget.saturating_sub(ctx_tokens).max(budget / 4));
     if turns.is_empty() {
         return Err("There is no message to send.".into());
     }
-    let request = chat::ChatRequest { provider: p, endpoint: ep, model: model.clone(), system: c.custom_instructions.clone(), turns, max_tokens };
+    let system = if comp.sources.is_empty() {
+        c.custom_instructions.clone()
+    } else {
+        if let Some(last) = turns.last_mut() {
+            last.text = format!("{block}{}", last.text);
+        }
+        if c.custom_instructions.trim().is_empty() {
+            context::PREAMBLE.to_string()
+        } else {
+            format!("{}\n\n{}", context::PREAMBLE, c.custom_instructions)
+        }
+    };
+    let sources = source_meta(&comp);
+    let skipped = serde_json::to_value(&comp.skipped).unwrap_or_default();
+    let request = chat::ChatRequest { provider: p, endpoint: ep, model: model.clone(), system, turns, max_tokens };
     let cancel = Arc::new(AtomicBool::new(false));
     let id = {
         let mut chats = lock(&state().chats);
@@ -758,7 +902,7 @@ pub fn cmd_ai_chat_start(window: tauri::WebviewWindow, conversation_id: String, 
         id
     };
     let generation = gen_of(p);
-    let _ = on_event.send(serde_json::json!({ "type": "start", "requestId": id, "provider": p.id(), "model": model, "omittedTurns": omitted }));
+    let _ = on_event.send(serde_json::json!({ "type": "start", "requestId": id, "provider": p.id(), "model": model, "omittedTurns": omitted, "sources": sources, "skipped": skipped }));
     std::thread::spawn(move || {
         // Text is passed on only while the request is current: not cancelled, and the profile's
         // endpoint and key unchanged since it started.

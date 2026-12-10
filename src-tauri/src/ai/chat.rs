@@ -34,7 +34,7 @@ pub const MAX_REPLY_CHARS: usize = 400_000;
 /// Turns sent at most (after trimming to the token budget).
 pub const MAX_TURNS: usize = 200;
 /// A rough, conservative characters-per-token figure used for the budget.
-const CHARS_PER_TOKEN: usize = 3;
+pub const CHARS_PER_TOKEN: usize = 3;
 /// The input budget (tokens) when the model's context window isn't known.
 pub const DEFAULT_INPUT_BUDGET: u64 = 24_000;
 /// The input budget is never above this, whatever the model allows.

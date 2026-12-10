@@ -229,7 +229,7 @@ fn endpoint(host: &str, path: &str) -> (String, &'static str) {
 
 /// Runs curl.exe with `config` on stdin; returns (body, HTTP status).
 fn curl(config: &str, proto: &str) -> Result<(String, u16), String> {
-    let mut child = Command::new("curl.exe")
+    let mut child = Command::new(crate::system::system_tool("curl.exe"))
         .args(["-sS", "--proto", proto, "--max-time", "120", "-K", "-", "-w", "\n%{http_code}"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

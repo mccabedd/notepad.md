@@ -79,6 +79,27 @@ fn exe_file_name(exe: &PathBuf) -> String {
     exe.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "notepad.md.exe".into())
 }
 
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
+}
+
+/// A Windows tool (curl.exe, certutil.exe) by its full path in the System32 folder. A bare name
+/// is never run: process creation looks in the app's own folder before System32, so a same-named
+/// program left next to notepad.md (in Downloads, say) would run instead and receive what the app
+/// gives it on stdin (an API key, for one).
+pub fn system_tool(name: &str) -> PathBuf {
+    let mut buf = [0u16; 512];
+    let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    let dir = if n > 0 && n < buf.len() {
+        PathBuf::from(String::from_utf16_lossy(&buf[..n]))
+    } else {
+        // Not expected on any supported Windows. Still an absolute path, never a search.
+        PathBuf::from(r"C:\Windows\System32")
+    };
+    dir.join(name)
+}
+
 #[link(name = "shell32")]
 extern "system" {
     fn SHChangeNotify(event_id: i32, flags: u32, item1: *const core::ffi::c_void, item2: *const core::ffi::c_void);
@@ -488,7 +509,7 @@ pub async fn cmd_download_url(url: String, path: String) -> Result<u64, String> 
         return Err("Only http/https links can be saved.".into());
     }
     let tmp = format!("{}.part", path);
-    let out = err(Command::new("curl.exe")
+    let out = err(Command::new(crate::system::system_tool("curl.exe"))
         .args(["-sSL", "--fail", "--max-time", "600", "-H", USER_AGENT, "-o", &tmp, &url])
         .creation_flags(CREATE_NO_WINDOW)
         .output())

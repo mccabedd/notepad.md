@@ -412,7 +412,7 @@ fn fetch_metadata() -> Result<(Vec<u8>, Source), String> {
         // A distribution build never reads a local release file: no request, no synthetic data.
         return Err(format!("Update checks are turned off: {} is set, and only test builds use it.", OVERRIDE_VAR));
     }
-    let out = Command::new("curl.exe")
+    let out = Command::new(crate::system::system_tool("curl.exe"))
         .args(metadata_curl_args())
         .creation_flags(CREATE_NO_WINDOW)
         .output()
@@ -449,7 +449,7 @@ static INSTALLING: AtomicBool = AtomicBool::new(false);
 
 /// SHA-256 via Windows' built-in certutil (avoids adding a hashing library).
 fn sha256_file(path: &Path) -> Result<String, String> {
-    let out = Command::new("certutil.exe")
+    let out = Command::new(crate::system::system_tool("certutil.exe"))
         .arg("-hashfile")
         .arg(path)
         .arg("SHA256")
@@ -486,7 +486,7 @@ fn download(url: &str, staged: &Path) -> Result<(), String> {
         return std::fs::copy(&src, staged).map(|_| ()).map_err(|e| format!("Download failed ({}).", e));
     }
     let staged_s = staged.to_string_lossy().to_string();
-    let out = Command::new("curl.exe")
+    let out = Command::new(crate::system::system_tool("curl.exe"))
         .args(["-sSL", "--fail", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "5", "--connect-timeout", "15", "--max-time", "600", "-H", USER_AGENT, "-o", &staged_s, url])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
