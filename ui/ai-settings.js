@@ -24,6 +24,8 @@ const AI_FIELDS = {
   model: { input: 'ai-model-manual', err: 'ai-model-err' },
   maxOutputTokens: { input: 'ai-max-tokens', err: 'ai-max-tokens-err' },
   customInstructions: { input: 'ai-instructions', err: 'ai-instructions-err' },
+  spendLimit: { input: 'ai-limit', err: 'ai-limit-err' },
+  rates: { input: 'ai-rate-in', err: 'ai-rates-err' },
 };
 
 const AI_KEY_TEXT = {
@@ -88,6 +90,9 @@ function aiSyncForm() {
   aiEl('ai-retention').value = String(c.historyRetentionDays);
   aiEl('ai-retention').disabled = !c.historyEnabled;
   aiEl('ai-instructions').value = c.customInstructions;
+  aiEl('ai-limit-on').checked = !!c.spendLimitEnabled;
+  aiEl('ai-limit').value = c.spendLimit || '';
+  aiSyncRates();
   if (p) {
     const pr = c.profiles[p];
     const compat = p === 'compatible';
@@ -175,6 +180,8 @@ function aiReadForm() {
     historyEnabled: aiEl('ai-history').checked,
     historyRetentionDays: Number(aiEl('ai-retention').value),
     customInstructions: aiEl('ai-instructions').value,
+    spendLimitEnabled: aiEl('ai-limit-on').checked,
+    spendLimit: aiEl('ai-limit').value.trim(),
   };
   if (p === 'compatible') next.profiles.compatible.baseUrl = aiEl('ai-baseurl').value.trim();
   return next;
@@ -194,8 +201,8 @@ async function aiSave(next) {
   }
   const providerChanged = res.view.config.provider !== ai.view.config.provider;
   ai.view = res.view;
-  aiChatSync(ai.view.config);
-  const typed = { baseUrl: aiEl('ai-baseurl').value, maxOutputTokens: aiEl('ai-max-tokens').value, customInstructions: aiEl('ai-instructions').value };
+  aiChatSync(ai.view.config, ai.view.search);
+  const typed = { baseUrl: aiEl('ai-baseurl').value, maxOutputTokens: aiEl('ai-max-tokens').value, customInstructions: aiEl('ai-instructions').value, spendLimit: aiEl('ai-limit').value };
   aiSyncForm();
   aiShowErrors(res.errors);
   // Fields with errors keep their typed text, so it can be corrected.
@@ -204,8 +211,150 @@ async function aiSave(next) {
     if (typed[name] !== undefined) aiEl(AI_FIELDS[name].input).value = typed[name];
   }
   aiStatus('');
+  aiUsageLoad();
   if (providerChanged || !ai.models || ai.models.profile !== aiProfile()) await aiLoadModels();
   return true;
+}
+
+/* ---------- usage, cost, limit and prices (Stage 5) ----------
+ * Figures come from cmd_ai_usage: notepad.md's own record on this PC (no billing or balance API is
+ * called, and nothing goes over the network). An unknown cost is shown as unknown, never as $0. */
+
+const AI_MODEL_RATES = ['input', 'cachedInput', 'output', 'searchPer1k'];
+const AI_RATE_INPUTS = { input: 'ai-rate-in', cachedInput: 'ai-rate-cached', output: 'ai-rate-out', searchPer1k: 'ai-rate-search' };
+
+function aiRateKey() {
+  const p = aiProfile();
+  const model = p && ai.view ? ai.view.config.profiles[p].model : '';
+  return p && p !== 'compatible' && model ? { provider: p, model } : null;
+}
+
+function aiRateIndex(k) {
+  const rates = (ai.view && ai.view.config.rates) || [];
+  return k ? rates.findIndex((r) => r.provider === k.provider && r.model.trim().toLowerCase() === k.model.trim().toLowerCase()) : -1;
+}
+
+function aiSyncRates() {
+  const k = aiRateKey();
+  const i = aiRateIndex(k);
+  const r = i >= 0 ? ai.view.config.rates[i] : null;
+  aiEl('ai-rates-model').textContent = k ? k.model : 'the chosen model';
+  for (const f of AI_MODEL_RATES) {
+    aiEl(AI_RATE_INPUTS[f]).value = r ? r[f] || '' : '';
+    aiEl(AI_RATE_INPUTS[f]).disabled = !k;
+  }
+  aiEl('ai-rates-save').disabled = !k;
+  aiEl('ai-rates-remove').disabled = !r;
+  aiEl('ai-rates-note').textContent = !k
+    ? aiProfile() === 'compatible'
+      ? "Costs aren't estimated for an OpenAI-compatible endpoint: it has no published prices."
+      : 'Choose a provider and model first.'
+    : 'Dollars per million tokens, from the provider\'s pricing page. They replace the built-in prices for this model' + (r ? ' (in use now).' : '.') + ' Web search is dollars per 1,000 searches (empty: the provider\'s listed price).';
+}
+
+async function aiSaveRates(remove) {
+  const k = aiRateKey();
+  if (!k) return;
+  const next = aiReadForm();
+  next.rates = (next.rates || []).map((r) => ({ ...r })); // a copy: the shown settings change only when saved
+  const i = aiRateIndex(k);
+  if (remove) {
+    if (i >= 0) next.rates.splice(i, 1);
+  } else {
+    const r = { provider: k.provider, model: k.model };
+    for (const f of AI_MODEL_RATES) r[f] = aiEl(AI_RATE_INPUTS[f]).value.trim().replace(/^\$/, '');
+    if (i >= 0) next.rates[i] = r;
+    else next.rates.push(r);
+  }
+  const typed = AI_MODEL_RATES.map((f) => aiEl(AI_RATE_INPUTS[f]).value);
+  const ok = await aiSave(next);
+  // Prices refused keep their typed text, so they can be corrected.
+  if (ok && aiEl('ai-rates-err').hidden === false) AI_MODEL_RATES.forEach((f, j) => (aiEl(AI_RATE_INPUTS[f]).value = typed[j]));
+  else if (ok) aiStatus(remove ? 'Built-in prices are used for this model.' : 'Prices saved.');
+}
+
+function aiUsd(micro) {
+  if (typeof micro !== 'number') return '';
+  if (micro === 0) return '$0.00';
+  if (micro < 100) return '< $0.0001';
+  const d = micro / 1e6;
+  return '$' + (d < 0.01 ? d.toFixed(4) : d < 1 ? d.toFixed(3) : d.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+}
+
+/** "$0.42 estimated, 12 requests" with held and unknown amounts kept apart, never as $0. */
+function aiTotalsText(t) {
+  if (!t || !t.requests) return 'No requests.';
+  const parts = [];
+  const known = t.requests - (t.unknown || 0);
+  if (known > 0 || !t.unknown) parts.push(aiUsd(t.estimated + t.held) + ' estimated' + (t.unknown ? ' (at least)' : ''));
+  if (t.held) parts.push('of which ' + aiUsd(t.held) + ' is the reserved estimate for stopped, failed or interrupted requests that may have been charged (actual cost unknown; counted toward the monthly limit)');
+  if (t.unknown) parts.push(t.unknown + ' request' + (t.unknown === 1 ? '' : 's') + ' of unknown cost');
+  return parts.join('; ') + ' · ' + t.requests + ' request' + (t.requests === 1 ? '' : 's') + '.';
+}
+
+const AI_COST_KIND = { estimate: 'estimated', held: 'reserved estimate (actual cost unknown; counted toward the monthly limit)', unknown: 'unknown', none: 'not charged (not sent, or refused before any work)' };
+
+function aiLastText(r) {
+  if (!r) return 'None yet.';
+  const when = new Date(r.at).toLocaleString();
+  const tok = [];
+  if (typeof r.inputTokens === 'number') tok.push(r.inputTokens.toLocaleString() + ' in');
+  if (typeof r.cachedInputTokens === 'number' && r.cachedInputTokens) tok.push(r.cachedInputTokens.toLocaleString() + ' cached');
+  if (typeof r.outputTokens === 'number') tok.push(r.outputTokens.toLocaleString() + ' out');
+  if (typeof r.reasoningTokens === 'number' && r.reasoningTokens) tok.push(r.reasoningTokens.toLocaleString() + ' reasoning');
+  if (typeof r.webSearchCalls === 'number' && r.webSearchCalls) tok.push(r.webSearchCalls + ' web search' + (r.webSearchCalls === 1 ? '' : 'es'));
+  const cost = r.costKind === 'unknown' || typeof r.cost !== 'number' ? 'cost unknown' : aiUsd(r.cost) + ' ' + (AI_COST_KIND[r.costKind] || 'estimated');
+  return r.model + (r.web ? ' with web search' : '') + ', ' + when + ': ' + (tok.length ? tok.join(', ') + ' tokens; ' : 'tokens not reported; ') + cost + '.';
+}
+
+async function aiUsageLoad() {
+  if (!ai.view || !ai.view.config.enabled) return;
+  let u;
+  try {
+    u = await invoke('cmd_ai_usage');
+  } catch (_) {
+    return;
+  }
+  ai.usage = u;
+  const s = u.summary;
+  aiEl('ai-usage-last').textContent = aiLastText(s.last);
+  aiEl('ai-usage-today').textContent = aiTotalsText(s.today);
+  let month = aiTotalsText(s.month);
+  if (s.reserved) month += ' ' + aiUsd(s.reserved) + ' is set aside for replies being written.';
+  if (typeof s.limit === 'number') {
+    month += ' Limit ' + aiUsd(s.limit);
+    if (typeof s.remaining !== 'number') month += '.';
+    else if (s.remaining <= 0) month += ': reached (estimate). Requests are refused until next month, a higher limit, or a reset.';
+    else month += ': about ' + aiUsd(s.remaining) + ' left (estimate).';
+  }
+  aiEl('ai-usage-month').textContent = month;
+  aiEl('ai-usage-credit').textContent = u.dashboard ? "Not available: providers don't report your balance to an API key. Use the billing page." : "Not available: providers don't report your balance to an API key.";
+  const warn = [];
+  if (s.damaged) warn.push("The usage file couldn't be read, so these figures are incomplete.");
+  else if (s.incomplete) warn.push("This month's figures are incomplete (the usage file couldn't be read earlier).");
+  if (s.writeFailed) warn.push("The latest figures couldn't be saved.");
+  if (warn.length && ai.view.config.spendLimitEnabled) warn.push('While the limit is on, requests are refused until you reset the figures.');
+  aiEl('ai-usage-warn').textContent = warn.join(' ');
+  aiEl('ai-usage-warn').hidden = !warn.length;
+  const price = [];
+  if (!u.provider) price.push('Choose a provider to see costs.');
+  else if (u.provider === 'compatible') price.push("Costs aren't estimated for an OpenAI-compatible endpoint (no published prices).");
+  else if (!u.priced) price.push("This model's price isn't known: its cost shows as unknown. Enter its prices below.");
+  if (u.provider && u.provider !== 'compatible') price.push('Built-in prices were checked on ' + s.pricingChecked + (s.pricingStale ? ', more than 60 days ago: they may be out of date. Check the pricing page.' : '; providers change them, so check the pricing page.'));
+  aiEl('ai-usage-pricing').textContent = price.join(' ');
+  aiEl('ai-usage-billing').hidden = !u.dashboard;
+  aiEl('ai-usage-prices').hidden = !u.pricingPage;
+}
+
+async function aiUsageReset() {
+  try {
+    await invoke('cmd_ai_usage_reset');
+  } catch (e) {
+    aiStatus(typeof e === 'string' ? e : 'The figures could not be reset.', true);
+    return;
+  }
+  aiStatus('Usage figures reset.');
+  await aiUsageLoad();
 }
 
 async function aiLoadModels() {
@@ -318,11 +467,12 @@ async function refreshAiPage() {
   } catch (_) {
     return;
   }
-  aiChatSync(ai.view.config);
+  aiChatSync(ai.view.config, ai.view.search);
   ai.keyFor = ''; // reopening Settings starts with an empty key field
   aiShowErrors(null);
   aiStatus('');
   aiSyncForm();
+  aiUsageLoad();
   await aiLoadModels();
 }
 
@@ -330,7 +480,7 @@ async function resetAi() {
   if (ai.busy && aiProfile()) invoke('cmd_ai_cancel', { profile: aiProfile() }).catch(() => {});
   try {
     ai.view = await invoke('cmd_ai_reset');
-    aiChatSync(ai.view.config);
+    aiChatSync(ai.view.config, ai.view.search);
   } catch (e) {
     aiStatus(typeof e === 'string' ? e : 'The AI settings could not be reset.', true);
     await refreshAiPage();
@@ -393,6 +543,20 @@ function wireAi() {
     if (p) aiSelectModel(ai.view.config.profiles[p].model, true);
   });
   aiEl('ai-refresh').addEventListener('click', () => aiRefresh(true, false));
+  aiEl('ai-limit-on').addEventListener('change', () => aiSave());
+  aiEl('ai-limit').addEventListener('change', () => aiSave());
+  aiEl('ai-limit').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      aiSave();
+    }
+  });
+  aiEl('ai-rates-save').addEventListener('click', () => aiSaveRates(false));
+  aiEl('ai-rates-remove').addEventListener('click', () => aiSaveRates(true));
+  aiEl('ai-usage-reset').addEventListener('click', aiUsageReset);
+  // Official pages only (from the Rust side), opened in the system browser.
+  aiEl('ai-usage-billing').addEventListener('click', () => ai.usage && ai.usage.dashboard && invoke('cmd_open_url', { url: ai.usage.dashboard }).catch(() => {}));
+  aiEl('ai-usage-prices').addEventListener('click', () => ai.usage && ai.usage.pricingPage && invoke('cmd_open_url', { url: ai.usage.pricingPage }).catch(() => {}));
   aiEl('ai-test').addEventListener('click', aiTest);
 }
 

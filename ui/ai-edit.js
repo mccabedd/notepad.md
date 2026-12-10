@@ -39,6 +39,7 @@ function aeSyncToggle() {
 
 function aeToggleIntent() {
   aeState.intent = !aeState.intent;
+  if (aeState.intent && typeof awOff === 'function') awOff(); // Edit and Web are never on together
   aeSyncToggle();
 }
 

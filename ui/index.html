@@ -201,9 +201,11 @@
         </div>
         <ul class="ai-ctx-list" id="ai-ctx-list" aria-label="Sources that will be sent" hidden></ul>
       </div>
+      <p class="ai-web-note" id="ai-web-note" hidden>Web search: only this message is sent, without your documents, attached context or earlier messages. The provider may charge for each search.</p>
       <div class="ai-composer" id="ai-composer">
         <textarea id="ai-input" rows="3" aria-label="Message to the assistant" placeholder="Ask anything (Enter sends, Shift+Enter for a new line)"></textarea>
         <button type="button" id="ai-edit-intent" class="ai-edit-intent" aria-pressed="false" hidden>Edit</button>
+        <button type="button" id="ai-web-toggle" class="ai-edit-intent ai-web-toggle" aria-pressed="false" aria-describedby="ai-web-note" hidden>Web</button>
         <button type="button" id="ai-send" class="ai-send">Send</button>
         <button type="button" id="ai-stop" class="ai-stop" hidden>Stop</button>
       </div>
@@ -499,7 +501,7 @@
             <div class="row ghs-row"><label for="ai-context">Default context</label><select id="ai-context"><option value="none">None</option><option value="selection">Selection</option><option value="document">Current document</option><option value="tabs">Open tabs</option><option value="vaultFiles">Chosen Vault files</option><option value="vaultSearch">Vault search</option></select></div>
             <div class="row ghs-row"><span><b>Allow edits</b><span class="ghs-desc">Let the assistant propose changes to the open tabs you attach, and new notes. It never saves, deletes or renames files. Off: it only answers.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-write" /></div>
             <div class="row ghs-row"><span><b>Ask before applying changes</b><span class="ghs-desc">Show each proposed change for approval first. Off: a change you ask for with Edit is applied without asking (still unsaved, and undoable).</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-approval" /></div>
-            <div class="row ghs-row"><span><b>Web search</b><span class="ghs-desc">Let the provider search the web, where it offers this (may cost extra).</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-web" /></div>
+            <div class="row ghs-row"><span><b>Web search</b><span class="ghs-desc">Let the provider search the web (may cost extra). OpenAI and Anthropic only: Google Gemini and OpenAI-compatible endpoints are chat only.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-web" /></div>
             <div class="row ghs-row"><label for="ai-max-tokens">Response limit (tokens)</label><input type="number" id="ai-max-tokens" min="256" max="65536" step="1" /></div>
             <p class="note error" id="ai-max-tokens-err" role="alert" hidden></p>
             <div class="row ghs-row"><span><b>Keep conversation history</b><span class="ghs-desc">Saved on this PC only.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-history" /></div>
@@ -507,6 +509,31 @@
             <label for="ai-instructions">Custom instructions</label>
             <textarea id="ai-instructions" rows="4" maxlength="4000" spellcheck="true"></textarea>
             <p class="note error" id="ai-instructions-err" role="alert" hidden></p>
+            <h4 class="ai-usage-title">Usage and cost</h4>
+            <p class="note">Estimated from what the provider reports for requests sent from notepad.md on this PC. Not your whole account, and not the bill: the provider's billing page shows what you are actually charged.</p>
+            <dl class="ai-usage" id="ai-usage" aria-live="polite">
+              <dt>Last request</dt><dd id="ai-usage-last">None yet.</dd>
+              <dt>Today</dt><dd id="ai-usage-today">None yet.</dd>
+              <dt>This month</dt><dd id="ai-usage-month">None yet.</dd>
+              <dt>Remaining credit</dt><dd id="ai-usage-credit">Not available: providers don't report your balance to an API key.</dd>
+            </dl>
+            <p class="note error" id="ai-usage-warn" role="alert" hidden></p>
+            <p class="note" id="ai-usage-pricing"></p>
+            <div class="row ghs-row"><span></span><span class="btns"><button id="ai-usage-billing" hidden>Open billing page</button><button id="ai-usage-prices" hidden>Open pricing page</button><button id="ai-usage-reset">Reset figures</button></span></div>
+            <div class="row ghs-row"><span><b>Monthly spending limit</b><span class="ghs-desc">Off by default. Stops notepad.md sending requests once its own estimate for this month reaches the limit.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-limit-on" /></div>
+            <div class="row ghs-row"><label for="ai-limit">Limit (US dollars a month)</label><input type="text" id="ai-limit" inputmode="decimal" maxlength="12" spellcheck="false" autocomplete="off" placeholder="10.00" /></div>
+            <p class="note error" id="ai-limit-err" role="alert" hidden></p>
+            <p class="note">This is not a limit at the provider and not a guarantee: it covers requests from notepad.md only, and works from estimates. Before each request it sets aside the most that request could cost; a request it can't price is refused while the limit is on. A stopped or failed request may still be charged, so its amount stays counted. Set a hard limit on the provider's billing page too.</p>
+            <h4 class="ai-usage-title">Your prices for <span id="ai-rates-model">the chosen model</span></h4>
+            <p class="note" id="ai-rates-note">Dollars per million tokens, from the provider's pricing page. They replace the built-in prices for this model. Web search is dollars per 1,000 searches (empty: the provider's listed price).</p>
+            <div class="ai-rates" id="ai-rates">
+              <label for="ai-rate-in">Input</label><input type="text" id="ai-rate-in" inputmode="decimal" maxlength="12" spellcheck="false" autocomplete="off" />
+              <label for="ai-rate-cached">Cached input</label><input type="text" id="ai-rate-cached" inputmode="decimal" maxlength="12" spellcheck="false" autocomplete="off" placeholder="as input" />
+              <label for="ai-rate-out">Output</label><input type="text" id="ai-rate-out" inputmode="decimal" maxlength="12" spellcheck="false" autocomplete="off" />
+              <label for="ai-rate-search">Web search</label><input type="text" id="ai-rate-search" inputmode="decimal" maxlength="12" spellcheck="false" autocomplete="off" placeholder="listed price" />
+            </div>
+            <div class="row ghs-row"><span></span><span class="btns"><button id="ai-rates-save">Save prices</button><button id="ai-rates-remove">Use built-in prices</button></span></div>
+            <p class="note error" id="ai-rates-err" role="alert" hidden></p>
           </fieldset>
           <p class="note">API keys are encrypted for your Windows account and kept apart from your settings. They are never exported, never shown again after saving, and only sent to the provider they were saved for. Reset to defaults removes them.</p>
         </section>
@@ -582,7 +609,7 @@
       </div>
       <div class="about-body">
         <img src="app-icon.png" alt="" width="64" height="64" />
-        <div class="about-name">notepad.md <span id="about-version">v2.2.2</span></div>
+        <div class="about-name">notepad.md <span id="about-version">v2.2.3</span></div>
         <a href="https://github.com/mccabedd/notepad.md" id="about-link">https://github.com/mccabedd/notepad.md</a>
         <div>Created by David McCabe</div>
         <div class="about-buttons">
@@ -646,6 +673,7 @@
   <script src="ai-chat.js"></script>
   <script src="ai-context.js"></script>
   <script src="ai-edit.js"></script>
+  <script src="ai-web.js"></script>
   <script src="wikilinks.js"></script>
   <script src="preview-blocks.js"></script>
   <script src="renderer.js"></script>

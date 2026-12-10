@@ -28,6 +28,7 @@ const aiChat = {
   config: null, // the AI config from Settings (cmd_ai_get), or null
   conv: null, // { id, title, created, updated, provider, model, messages: [] }
   req: null, // { token, requestId, convId, msg, lastSave }
+  stopped: null, // { token, msg }: the reply last stopped here, waiting for its cost
   seq: 0,
   saveChain: Promise.resolve(),
   renderTimer: 0,
@@ -299,13 +300,15 @@ function acMessageEl(m, index, last) {
     body.classList.add('ai-plain');
     body.textContent = m.text;
   } else if (m.text) {
-    body.appendChild(acLinkCitations(acRender(m.text), m.sources));
+    body.appendChild(acReplyFrag(m));
   } else if (m.streaming) {
     body.innerHTML = '<span class="ai-typing">Thinking…</span>';
   }
   box.appendChild(body);
   if (m.role === 'user' && m.sources && m.sources.length) box.appendChild(acSourcesEl(m));
   if (m.role === 'user' && m.editIntent) box.appendChild(aeText('div', 'ai-edit-tag', 'Edit request'));
+  if (m.role === 'user' && m.webSearch) box.appendChild(aeText('div', 'ai-web-tag', 'Web search (sent alone)'));
+  if (m.role === 'assistant' && m.webSearch && !m.streaming) box.appendChild(awSourcesEl(m));
   const note = acStateNote(m);
   if (note) {
     const n = document.createElement('div');
@@ -334,10 +337,18 @@ function acMessageEl(m, index, last) {
       acts.appendChild(again);
     }
     if (acts.childNodes.length) box.appendChild(acts);
+    const cost = awCostEl(m);
+    if (cost) box.appendChild(cost);
     if (m.edits) box.appendChild(aeCardsEl(m));
   }
   box.dataset.index = String(index);
   return box;
+}
+
+/** A reply as rendered: Vault [S1] buttons, or for a web search reply [W1] links to its pages. */
+function acReplyFrag(m) {
+  if (m.webSearch) return awLinkCitations(acRender(m.streaming ? m.text : awMarkText(m.text, m.webMarks, m.web)), m.web);
+  return acLinkCitations(acRender(m.text), m.sources);
 }
 
 function acNearBottom(log) {
@@ -385,7 +396,7 @@ function acRenderStream() {
   const box = log.querySelector('.ai-msg[data-id="' + r.msg.id + '"] .ai-body');
   if (!box) return acRenderAll();
   const stick = acNearBottom(log);
-  box.replaceChildren(acLinkCitations(acRender(r.msg.text), r.msg.sources));
+  box.replaceChildren(acReplyFrag(r.msg));
   if (stick) log.scrollTop = log.scrollHeight; // a reader who scrolled up keeps their place
 }
 
@@ -422,6 +433,9 @@ function acForStore(conv) {
         if (m.finish) out.finish = m.finish;
         // Which sources were attached (names and references only: never their text).
         if (m.sources && m.sources.length) out.sources = m.sources.map(({ text, ...meta }) => meta);
+        // Stage 5: a web search message or reply, and the pages it cites (number, address, title, host).
+        if (m.webSearch) out.webSearch = true;
+        if (m.webSearch && m.web && m.web.length) out.web = m.web.map((s) => ({ n: s.n, url: s.url, title: s.title, host: s.host }));
         return out;
       }),
   };
@@ -459,7 +473,7 @@ function acTurnsUpTo(end) {
   return aiChat.conv.messages
     .slice(0, end)
     .filter((m) => m.text && m.text.trim() && !m.streaming)
-    .map((m) => ({ role: m.role, text: m.text }));
+    .map((m) => ({ role: m.role, text: m.text, web: m.role === 'assistant' && !!m.webSearch }));
 }
 
 let acSending = false;
@@ -468,9 +482,11 @@ async function aiSend() {
   const input = acEl('ai-input');
   if (!input.value.trim()) return;
   acSending = true;
+  // Stage 5: a web search message goes alone, so the context isn't checked or sent.
+  const web = awState.on && awAllowed() && awSupported();
   let context;
   try {
-    context = await acCtxForSend(); // exactly what the preview shows, or null when it changed
+    context = web ? [] : await acCtxForSend(); // exactly what the preview shows, or null when it changed
   } finally {
     acSending = false;
   }
@@ -479,16 +495,17 @@ async function aiSend() {
   if (!text.trim()) return;
   input.value = '';
   const conv = aiChat.conv;
-  const intent = aeTakeIntent();
-  conv.messages.push({ id: acId(), role: 'user', text, at: Date.now(), state: 'complete', editIntent: intent || undefined });
+  const webOn = awTake() && web;
+  const intent = webOn ? (aeTakeIntent(), false) : aeTakeIntent();
+  conv.messages.push({ id: acId(), role: 'user', text, at: Date.now(), state: 'complete', editIntent: intent || undefined, webSearch: webOn || undefined });
   acCtx.last = context.length ? { convId: conv.id, items: context } : null;
-  acStart(context, intent);
+  acStart(webOn ? [] : context, intent, webOn);
 }
 
 /** Starts a reply to everything before it, with the context attached to the last message. */
-function acStart(context, intent) {
+function acStart(context, intent, web) {
   const conv = aiChat.conv;
-  const msg = { id: acId(), role: 'assistant', text: '', at: Date.now(), state: 'incomplete', streaming: true, model: acModel() };
+  const msg = { id: acId(), role: 'assistant', text: '', at: Date.now(), state: 'incomplete', streaming: true, model: acModel(), webSearch: web || undefined };
   const turns = acTurnsUpTo(conv.messages.length);
   conv.messages.push(msg);
   conv.updated = Date.now();
@@ -506,8 +523,8 @@ function acStart(context, intent) {
   const channel = new window.__TAURI__.core.Channel();
   channel.onmessage = (ev) => acOnEvent(token, ev);
   // Stage 4: with write access on, each attached tab carries its whole text as it is now.
-  const items = aeAttachFull(context);
-  invoke('cmd_ai_chat_start', { conversationId: conv.id, turns, context: items && items.length ? items : null, editIntent: !!intent, onEvent: channel }).then(
+  const items = web ? null : aeAttachFull(context);
+  invoke('cmd_ai_chat_start', { conversationId: conv.id, turns, context: items && items.length ? items : null, editIntent: !!intent && !web, webSearch: !!web, onEvent: channel }).then(
     (id) => {
       if (aiChat.req && aiChat.req.token === token) aiChat.req.requestId = id;
       else invoke('cmd_ai_chat_cancel', { requestId: id }).catch(() => {}); // stopped before it began
@@ -520,6 +537,18 @@ function acStart(context, intent) {
 }
 
 function acOnEvent(token, ev) {
+  // A reply stopped here ends at once; its request's final event still says what it cost.
+  const st = aiChat.stopped;
+  if (st && st.token === token && ev && typeof ev === 'object' && ev.type === 'done') {
+    aiChat.stopped = null;
+    if (ev.cost && typeof ev.cost === 'object') {
+      st.msg.cost = ev.cost;
+      if (ev.usage && typeof ev.usage === 'object') st.msg.usage = ev.usage;
+      acRenderAll();
+    }
+    if (typeof aiUsageLoad === 'function') aiUsageLoad();
+    return;
+  }
   const r = aiChat.req;
   if (!r || r.token !== token || !ev || typeof ev !== 'object') return; // a late event: dropped
   if (r.requestId !== null && ev.requestId !== r.requestId) return;
@@ -564,12 +593,14 @@ function acFinish(ev) {
   if (m.state === 'error' && !m.text) m.text = '';
   const conv = aiChat.conv && aiChat.conv.id === r.convId ? aiChat.conv : null;
   if (conv) conv.updated = Date.now();
+  awTakeFinish(m, ev);
   const edits = conv ? aeTakeFinish(m, ev) : null;
   acRenderAll();
   if (edits) aeAutoApply(m);
   if (conv) acSave();
   const note = m.state === 'complete' ? 'Reply finished.' : acStateNote(m);
   acAnnounce(note || 'Reply finished.');
+  if (typeof aiUsageLoad === 'function') aiUsageLoad(); // the usage figures in Settings (local only)
 }
 
 /** Stops the reply being written; the partial text is kept (tagged Stopped). */
@@ -577,6 +608,7 @@ function aiStop() {
   const r = aiChat.req;
   if (!r) return;
   if (r.requestId !== null) invoke('cmd_ai_chat_cancel', { requestId: r.requestId }).catch(() => {});
+  aiChat.stopped = { token: r.token, msg: r.msg };
   acFinish({ status: 'cancelled' });
 }
 
@@ -590,6 +622,16 @@ function acRegenerate() {
   // The same context as when it was asked (this session only; from history, none is attached).
   const last = acCtx.last && acCtx.last.convId === aiChat.conv.id ? acCtx.last.items : null;
   const u = msgs[msgs.length - 1];
+  // A web search message is asked again the same way, only while web search is still available.
+  if (u && u.role === 'user' && u.webSearch) {
+    if (!awAllowed() || !awSupported()) {
+      const s = acEl('ai-status');
+      s.textContent = 'This message used web search, which is not available now: ' + (awAllowed() ? awReason() : 'it is off in Settings.');
+      s.hidden = false;
+      return acRenderAll();
+    }
+    return acStart([], false, true);
+  }
   acStart(last, !!(u && u.role === 'user' && u.editIntent && aeWriteOn()));
 }
 
@@ -810,6 +852,7 @@ function acWire() {
   acEl('ai-history-btn').addEventListener('click', () => acShowHistory(!aiChat.histOpen));
   acEl('ai-send').addEventListener('click', aiSend);
   acEl('ai-edit-intent').addEventListener('click', aeToggleIntent);
+  acEl('ai-web-toggle').addEventListener('click', awToggle);
   acEl('ai-stop').addEventListener('click', () => {
     aiStop();
     acEl('ai-input').focus();
@@ -876,7 +919,7 @@ function acWire() {
  * Called by Settings > AI Assistant whenever its settings are read or saved (null when they can't
  * be read). Turning the assistant off, or changing the provider, stops the reply being written.
  */
-function aiChatSync(config) {
+function aiChatSync(config, search) {
   const on = !!(config && config.enabled);
   const providerChanged = !!(aiChat.config && config && aiChat.config.provider !== config.provider);
   const historyChanged = !!(aiChat.config && config && aiChat.config.historyEnabled !== config.historyEnabled);
@@ -887,6 +930,7 @@ function aiChatSync(config) {
   acWire();
   acCtxSync(config);
   aeSyncToggle();
+  awSync(config ? search : null);
   acEl('tb-ai').hidden = !on;
   aiSyncPanel();
   if (on && historyChanged && acHistoryOn()) acSave(); // turning history on saves the open conversation

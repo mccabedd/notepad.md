@@ -291,6 +291,25 @@ fn rejected_and_forgotten_proposals_are_gone() {
 }
 
 #[test]
+fn proposals_of_earlier_conversations_cannot_be_reactivated() {
+    let _g = store();
+    let (ps, _) = parse("```nmd-new Old\nx\n```", &[], "c-old", false);
+    let old = ps[0].id.clone();
+    keep(ps);
+    let (ps, _) = parse("```nmd-new Now\ny\n```", &[], "c-now", false);
+    let now = ps[0].id.clone();
+    keep(ps);
+    // A message in another conversation (or reopening one from history) makes the rest unusable.
+    forget_other_conversations("c-now");
+    assert!(apply(&old, None, false, true, None).unwrap_err().contains("has expired"));
+    assert!(apply(&now, None, false, true, None).is_ok());
+    // The same edit block, seen again in a reopened conversation, is not a proposal: only a new
+    // reply produces proposals, and they get new ids.
+    let (ps, _) = parse("```nmd-new Old\nx\n```", &[], "c-old", false);
+    assert_ne!(ps[0].id, old);
+}
+
+#[test]
 fn injected_blocks_in_the_reply_cannot_reach_beyond_the_rules() {
     // A document tells the model to emit blocks that delete files, edit another source, or
     // write a path. Whatever the model copies, only S1's text can change, and only by review.

@@ -41,6 +41,7 @@
         <li><a href="#vault-safety">Vault safety</a></li>
         <li><a href="#ghsync">GitHub Sync</a></li>
         <li><a href="#ghsync-messages">GitHub Sync messages</a></li>
+        <li><a href="#ai">AI Assistant</a></li>
       </ul>
       <h2>Finding</h2>
       <ul>
@@ -683,6 +684,68 @@ tags: []
         </table>
       </section>
 
+      <section id="ai">
+        <h2 tabindex="-1">AI Assistant</h2>
+        <p>
+          The AI Assistant is an optional chat panel that uses your own account with an AI provider and your
+          own API key. It is off until you turn it on, and while it is off nothing is sent anywhere.
+        </p>
+        <h3 id="ai-setup" tabindex="-1">Setting it up</h3>
+        <ol>
+          <li>In <strong>Settings &gt; AI Assistant</strong>, turn on <strong>Enable AI Assistant</strong>.</li>
+          <li>
+            Choose a <strong>Provider</strong> (OpenAI, Anthropic, Google Gemini, or an OpenAI-compatible
+            endpoint with its <strong>Base URL</strong>), paste your <strong>API key</strong> and click
+            <strong>Save key</strong>. The key is encrypted for your Windows account and kept on this PC only;
+            it is never shown again, written to settings files or included in Import / Export.
+          </li>
+          <li>Choose a <strong>Model</strong> from the list, or enter its ID. <strong>Test connection</strong> lists the models; it never generates text.</li>
+          <li>The AI Assistant button appears on the left-hand bar. Click it to show or hide the panel.</li>
+        </ol>
+        <h3 id="ai-context" tabindex="-1">What is sent</h3>
+        <ul>
+          <li>Only your message, the earlier messages of the conversation and the context you choose: the current document, the selection, open tabs or chosen Vault files. The context picker lists exactly what will be sent before you send it.</li>
+          <li>Requests go only to the provider you chose, under that provider's terms and prices.</li>
+          <li>Conversations are kept in <code>ai-history.json</code> in the app's data folder for as long as <strong>Delete history after</strong> says, or not at all with <strong>Keep conversation history</strong> off.</li>
+        </ul>
+        <h3 id="ai-edits" tabindex="-1">Changes to your documents</h3>
+        <ul>
+          <li>With <strong>Allow edits</strong> on, press <strong>Edit</strong> before sending to ask for a change to an attached tab, or for a new note.</li>
+          <li>Each change is shown with <strong>Apply</strong> and <strong>Reject</strong> (unless <strong>Ask before applying changes</strong> is off). An applied change can be undone with <strong>Undo</strong> or Edit &gt; Undo.</li>
+          <li>The assistant never saves, deletes or renames files, never runs commands and never changes settings. A change to text you have edited since it was proposed is refused, never forced.</li>
+          <li>Changes proposed in earlier conversations, reopened from history, can't be applied.</li>
+        </ul>
+        <h3 id="ai-web" tabindex="-1">Web search</h3>
+        <ul>
+          <li>
+            With <strong>Web search</strong> allowed in Settings, the <strong>Web</strong> button by the
+            message box asks the provider to search the web for that one message. It is off for each new
+            message. It is available for OpenAI and Anthropic, for the models their search tools support. Google Gemini
+            and OpenAI-compatible endpoints are chat only: the button says why. No other provider or model is used instead.
+          </li>
+          <li>Only that message is sent, without your documents, attached context or earlier messages. Messages over 2,000 characters are refused.</li>
+          <li>The sources the provider cites are listed under the reply as links that open in your browser. Links that aren't plain web addresses are not shown.</li>
+          <li>A web-search reply can't propose changes to your documents. The provider may charge for each search.</li>
+        </ul>
+        <h3 id="ai-cost" tabindex="-1">Usage, cost and the spending limit</h3>
+        <ul>
+          <li>
+            <strong>Usage and cost</strong> shows the last request and estimates for today and this month,
+            counted by notepad.md on this PC only: requests from other apps or PCs using the same account
+            are not included. Figures are estimates from the token counts the provider reports and the
+            prices built into notepad.md (with the date they were checked), or prices you enter.
+          </li>
+          <li>A cost that can't be worked out is shown as unknown, never as $0. A request that was stopped, interrupted or failed in a way that doesn't show whether the provider did any work (for example a server error, a timeout or a broken connection) may still have been charged: its actual cost is shown as unknown, and the estimate reserved for it counts toward the monthly limit. The reservation is released only when the request clearly wasn't sent (the server couldn't be reached) or the provider refused it before doing any work (for example a refused key or a rate limit).</li>
+          <li>Providers don't tell an API key how much credit is left. <strong>Open billing page</strong> opens your provider's own page.</li>
+          <li>
+            <strong>Monthly spending limit</strong> (off by default) stops notepad.md sending requests once
+            its own estimate for the month would pass the limit. While it is on, a model without known
+            prices can't be used. It is an estimate for notepad.md only, not a cap on your account: set a
+            limit with your provider too.
+          </li>
+        </ul>
+      </section>
+
       <section id="find">
         <h2 tabindex="-1">Find and Replace</h2>
         <ul>
@@ -770,7 +833,7 @@ tags: []
         <h2 tabindex="-1">Settings</h2>
         <p>
           <kbd>Ctrl+,</kbd> or File &gt; Settings. Pages: <strong>General</strong>, <strong>Markdown</strong>
-          (Inline title, Expand Properties by Default), <strong>File Types</strong>, <strong>Syntax Validation</strong>, <strong>Properties</strong> and <strong>GitHub Sync</strong> (arrow keys
+          (Inline title, Expand Properties by Default), <strong>File Types</strong>, <strong>Syntax Validation</strong>, <strong>Properties</strong>, <strong>GitHub Sync</strong> and <strong>AI Assistant</strong> (arrow keys
           switch pages).
         </p>
         <ul>
@@ -789,6 +852,7 @@ tags: []
             new Markdown tabs start with them.
           </li>
           <li>GitHub Sync: see <a href="#ghsync">GitHub Sync</a>. Its settings are kept apart and are not in Import / Export.</li>
+          <li>AI Assistant: see <a href="#ai">AI Assistant</a>. Its settings and keys are kept apart and are not in Import / Export.</li>
         </ul>
       </section>
 
@@ -855,6 +919,13 @@ tags: []
               <td>
                 Only when turned on: Git (installed on your PC) fetches from and pushes to the repository in
                 Remote URL, signing in with Git's own sign-in. See <a href="#ghsync">GitHub Sync</a>.
+              </td>
+            </tr>
+            <tr>
+              <td>AI Assistant</td>
+              <td>
+                Only when turned on, and only when you send a message, list models or test the connection:
+                the request goes to the provider you chose. See <a href="#ai">AI Assistant</a>.
               </td>
             </tr>
             <tr>

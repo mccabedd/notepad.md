@@ -59,6 +59,39 @@ pub struct Message {
     /// only what is needed to name them and find them again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<SourceMeta>,
+    /// Stage 5: a web search message, or a reply written with web search.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub web_search: bool,
+    /// The web pages such a reply cites: number, address, title, host. Checked again when loaded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub web: Vec<WebMeta>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WebMeta {
+    pub n: u32,
+    pub url: String,
+    pub title: String,
+    pub host: String,
+}
+
+/// Keeps only web sources whose address passes the checks, numbered 1..50 and unique.
+fn sanitize_web(v: &mut Vec<WebMeta>) {
+    let mut seen = std::collections::HashSet::new();
+    v.retain_mut(|w| match super::search::safe_url(&w.url) {
+        Some(u) if (1..=super::search::MAX_CITATIONS as u32).contains(&w.n) && seen.insert(w.n) => {
+            w.host = super::search::host_of(&u);
+            w.url = u;
+            w.title = super::search::clean_title(&w.title);
+            if w.title.is_empty() {
+                w.title = w.host.clone();
+            }
+            true
+        }
+        _ => false,
+    });
+    v.truncate(super::search::MAX_CITATIONS);
 }
 
 /// A source kept with a message: its label ("S1"...), what it was, and how to find it again.
@@ -243,6 +276,10 @@ pub fn sanitize(mut c: Conversation) -> Result<Conversation, &'static str> {
             }
         }
         sanitize_sources(&mut m.sources);
+        sanitize_web(&mut m.web);
+        if m.role == Role::User {
+            m.web.clear();
+        }
         out.push(m);
     }
     c.messages = out;
@@ -330,6 +367,14 @@ pub fn to_markdown(c: &Conversation) -> String {
                 .map(|s| if s.folder.is_empty() { format!("[{}] {}", s.label, s.name) } else { format!("[{}] {} ({})", s.label, s.name, s.folder) })
                 .collect();
             out.push_str(&format!("\n_Sources: {}_\n", names.join("; ")));
+        }
+        if !m.web.is_empty() {
+            out.push_str("\nWeb sources:\n\n");
+            for w in &m.web {
+                // The title is page text: kept out of the link's syntax.
+                let title = w.title.replace(['[', ']', '<', '>'], " ");
+                out.push_str(&format!("- [W{}] {} <{}>\n", w.n, title.trim(), w.url));
+            }
         }
         match m.state.as_str() {
             "incomplete" => out.push_str("\n_(incomplete)_\n"),
@@ -531,7 +576,7 @@ mod tests {
     }
 
     fn msg(id: &str, role: Role, text: &str) -> Message {
-        Message { id: id.into(), role, text: text.into(), at: now_ms(), state: "complete".into(), error: None, model: None, finish: None, sources: vec![] }
+        Message { id: id.into(), role, text: text.into(), at: now_ms(), state: "complete".into(), error: None, model: None, finish: None, sources: vec![], web_search: false, web: vec![] }
     }
 
     fn conv(id: &str, updated: u64, first: &str) -> Conversation {

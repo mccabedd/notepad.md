@@ -259,6 +259,8 @@ function setupMarkdownEngine() {
     br: '',
   });
   turndownService.use(turndownPluginGfm.gfm);
+  // Text edited in the preview is escaped only where Markdown would read it differently.
+  turndownService.escape = npEscapeMarkdown;
   // "- item" / "1. item" with one space (Turndown's own rule writes "-   item", which made list
   // indents grow every time the preview was edited). Nested lists are indented to the text.
   turndownService.addRule('compactListItem', {
@@ -337,6 +339,32 @@ function setupMarkdownEngine() {
 }
 
 /* ---------- helpers ---------- */
+
+// Escapes plain text from the preview for the Markdown source. Turndown's own escaping put a
+// backslash before every \, _ and *, so C:\Users\me became C:\\Users\\me and HKEY_CURRENT_USER
+// became HKEY\_CURRENT\_USER in the source. Here:
+//   \  is doubled only before punctuation or at the end (where it would escape what follows);
+//   _  is escaped unless it is inside a word (CommonMark never reads snake_case as emphasis);
+//   *  is escaped unless it stands alone between spaces on one line (a * b);
+// and Turndown's other escapes (line-start #, -, +, >, 1., =, ~~~, and ` [ ]) are kept.
+// The ends of the text count as neither space nor word, so the text next to it is never joined
+// into emphasis or an escape.   tests/check-preview-escape.js
+function npEscapeMarkdown(s) {
+  return s
+    .replace(/\\(?=[!-/:-@[-`{-~]|\n|$)/g, '\\\\')
+    .replace(/\*/g, (m, i, str) => (/[ \t]/.test(str[i - 1] || '') && /[ \t]/.test(str[i + 1] || '') ? m : '\\*'))
+    .replace(/_/g, (m, i, str) => (/[\p{L}\p{N}]/u.test(str[i - 1] || '') && /[\p{L}\p{N}]/u.test(str[i + 1] || '') ? m : '\\_'))
+    .replace(/^-/g, '\\-')
+    .replace(/^\+ /g, '\\+ ')
+    .replace(/^(=+)/g, '\\$1')
+    .replace(/^(#{1,6}) /g, '\\$1 ')
+    .replace(/`/g, '\\`')
+    .replace(/^~~~/g, '\\~~~')
+    .replace(/\[/g, '\\[')
+    .replace(/\]/g, '\\]')
+    .replace(/^>/g, '\\>')
+    .replace(/^(\d+)\. /g, '$1\\. ');
+}
 
 function escapeHtml(s) {
   return s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));

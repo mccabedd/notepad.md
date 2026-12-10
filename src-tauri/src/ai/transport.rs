@@ -60,8 +60,10 @@ pub enum TransportError {
     Cancelled,
     Timeout,
     TooLarge,
-    /// Name lookup or connection failed.
+    /// Name lookup or connection failed: nothing was sent.
     Connect,
+    /// The connection broke after it was made (the request may have been sent).
+    ConnectionLost,
     /// The TLS handshake or certificate check failed.
     Tls,
     /// The reply wasn't HTTP as expected.
@@ -81,13 +83,20 @@ impl TransportError {
             TransportError::Cancelled => "cancelled",
             TransportError::Timeout => "timeout",
             TransportError::TooLarge => "too_large",
-            TransportError::Connect => "connection",
+            TransportError::Connect | TransportError::ConnectionLost => "connection",
             TransportError::Tls => "tls",
             TransportError::Protocol => "protocol",
             TransportError::Other(_) => "transport",
             TransportError::Unsupported(_) => "curl_unsupported",
             TransportError::Supervise => "curl_supervise",
         }
+    }
+
+    /// True only when there is positive evidence that no request reached the server: curl couldn't
+    /// be started or supervised, the name didn't resolve, the connection was refused, or the TLS
+    /// handshake failed (before any HTTP was sent). Everything else may have reached it.
+    pub fn before_send(&self) -> bool {
+        matches!(self, TransportError::NoCurl | TransportError::Supervise | TransportError::Unsupported(_) | TransportError::Connect | TransportError::Tls)
     }
 
     pub fn message(&self) -> String {
@@ -97,6 +106,7 @@ impl TransportError {
             TransportError::Timeout => "The server didn't answer in time.".into(),
             TransportError::TooLarge => "The server's reply was larger than allowed, so it was not read.".into(),
             TransportError::Connect => "The server couldn't be reached. Check the address and your connection.".into(),
+            TransportError::ConnectionLost => "The connection broke before the reply was finished.".into(),
             TransportError::Tls => "A secure connection couldn't be made (the certificate or TLS check failed).".into(),
             TransportError::Protocol => "The server's reply wasn't understood.".into(),
             TransportError::Other(c) => format!("The request failed (curl exit {}).", c),
@@ -206,11 +216,12 @@ fn map_exit(code: Option<i32>) -> TransportError {
     match code {
         Some(5) | Some(6) | Some(7) => TransportError::Connect,
         Some(28) => TransportError::Timeout,
-        Some(35) | Some(51) | Some(53) | Some(54) | Some(58) | Some(59) | Some(60) | Some(66) | Some(77) | Some(80) | Some(82) | Some(83) | Some(90)
-        | Some(91) => TransportError::Tls,
+        Some(35) | Some(51) | Some(53) | Some(54) | Some(58) | Some(59) | Some(60) | Some(66) | Some(77) | Some(82) | Some(83) | Some(90) | Some(91) => {
+            TransportError::Tls
+        }
         Some(63) => TransportError::TooLarge,
-        // 56: the connection was reset or broke while reading.
-        Some(56) => TransportError::Connect,
+        // 56: the connection was reset or broke while reading; 80: the TLS shutdown at the end failed.
+        Some(56) | Some(80) => TransportError::ConnectionLost,
         Some(1) | Some(8) | Some(16) | Some(52) => TransportError::Protocol,
         Some(c) => TransportError::Other(c),
         None => TransportError::Other(-1),
@@ -419,6 +430,21 @@ pub fn send(req: &Request, cancel: &AtomicBool, mut on_body: Option<BodySink>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_pre_send_failures_count_as_never_sent() {
+        // Name lookup, connection refused and TLS handshake: nothing was sent.
+        for c in [5, 6, 7, 35, 60] {
+            assert!(map_exit(Some(c)).before_send(), "{c}");
+        }
+        // A broken connection, timeout, protocol error, oversize or unknown exit: it may have been.
+        for c in [56, 80, 28, 52, 63, 1, 99] {
+            assert!(!map_exit(Some(c)).before_send(), "{c}");
+        }
+        assert!(!map_exit(None).before_send());
+        assert!(!TransportError::Cancelled.before_send());
+        assert_eq!(map_exit(Some(56)).code(), "connection");
+    }
 
     #[test]
     fn curl_version_check() {

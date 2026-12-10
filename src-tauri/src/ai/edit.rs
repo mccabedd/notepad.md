@@ -683,6 +683,12 @@ pub fn forget_conversation(conv: &str) {
     lock(kept()).retain(|p| p.conversation != conv);
 }
 
+/// Forgets the proposals of every other conversation: a message in `conv` means the others are
+/// no longer the one on screen, whatever the page did. Their edit blocks can't be applied later.
+pub fn forget_other_conversations(conv: &str) {
+    lock(kept()).retain(|p| p.conversation == conv);
+}
+
 pub fn pending() -> usize {
     lock(kept()).len()
 }

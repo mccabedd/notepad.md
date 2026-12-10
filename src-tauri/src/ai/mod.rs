@@ -17,9 +17,11 @@ pub mod endpoint;
 pub mod history;
 pub mod models;
 pub mod providers;
+pub mod search;
 pub mod secrets;
 pub mod sse;
 pub mod transport;
+pub mod usage;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -100,6 +102,13 @@ pub struct Config {
     pub web_search: bool,
     pub history_enabled: bool,
     pub history_retention_days: u32,
+    /// Stage 5: an optional monthly limit on notepad.md's own estimated spend (off by default).
+    /// Kept here, not in the usage file, so damage to that file can't turn the limit off.
+    pub spend_limit_enabled: bool,
+    /// Dollars, as typed ("25", "12.50"); checked by usage::parse_usd.
+    pub spend_limit: String,
+    /// Rates the user entered for models the built-in table doesn't cover, or to override it.
+    pub rates: Vec<usage::UserRate>,
 }
 
 impl Default for Config {
@@ -117,6 +126,9 @@ impl Default for Config {
             web_search: false,
             history_enabled: true,
             history_retention_days: 0,
+            spend_limit_enabled: false,
+            spend_limit: String::new(),
+            rates: Vec::new(),
         }
     }
 }
@@ -181,6 +193,9 @@ fn sanitize(mut c: Config) -> Config {
             "customInstructions" => c.custom_instructions.clear(),
             "maxOutputTokens" => c.max_output_tokens = d.max_output_tokens,
             "historyRetentionDays" => c.history_retention_days = d.history_retention_days,
+            // A damaged limit stays on, at zero: nothing is sent until it's fixed (fails safe).
+            "spendLimit" => c.spend_limit = "0".into(),
+            "rates" => c.rates.clear(),
             f => {
                 if let Some(p) = profile_field(f) {
                     let pr = c.profiles.get_mut(p);
@@ -249,7 +264,25 @@ pub fn field_errors(c: &Config) -> Vec<(&'static str, &'static str)> {
     if !RETENTION_DAYS.contains(&c.history_retention_days) {
         e.push(("historyRetentionDays", "Choose a retention period from the list."));
     }
+    if c.spend_limit_enabled || !c.spend_limit.is_empty() {
+        match usage::parse_usd(&c.spend_limit) {
+            Some(v) if v > 0 && v <= usage::MAX_LIMIT_MICRO => {}
+            _ if !c.spend_limit_enabled && c.spend_limit.trim().is_empty() => {}
+            _ => e.push(("spendLimit", "Enter a monthly limit in dollars, more than $0 and up to $100,000.")),
+        }
+    }
+    if let Some(m) = usage::rate_errors(&c.rates) {
+        e.push(("rates", m));
+    }
     e
+}
+
+/// The monthly limit in micro-dollars when it's on. A limit that is on but invalid counts as 0.
+pub fn spend_limit(c: &Config) -> Option<i64> {
+    if !c.spend_limit_enabled {
+        return None;
+    }
+    Some(usage::parse_usd(&c.spend_limit).filter(|v| *v > 0 && *v <= usage::MAX_LIMIT_MICRO).unwrap_or(0))
 }
 
 fn model_field(p: Provider) -> &'static str {
@@ -331,6 +364,27 @@ pub struct View {
     keys: BTreeMap<&'static str, secrets::KeyStatus>,
     /// Profile id -> the endpoint requests go to, or "" when there is none yet.
     endpoints: BTreeMap<&'static str, String>,
+    /// Whether the active provider and model support web search, and if not, why (Stage 5).
+    search: SearchSupport,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchSupport {
+    supported: bool,
+    reason: &'static str,
+}
+
+fn search_support(c: &Config) -> SearchSupport {
+    let Some(p) = Provider::from_id(&c.provider) else { return SearchSupport { supported: false, reason: "Choose a provider first." } };
+    let model = &c.profiles.get(p).model;
+    // A provider without search says so whatever the model; otherwise the model decides.
+    match (model.is_empty(), search::support(p, model)) {
+        (_, Err(("provider", why))) => SearchSupport { supported: false, reason: why },
+        (true, _) => SearchSupport { supported: false, reason: "Choose a model first." },
+        (false, Ok(_)) => SearchSupport { supported: true, reason: "" },
+        (false, Err((_, why))) => SearchSupport { supported: false, reason: why },
+    }
 }
 
 fn view(c: Config) -> View {
@@ -350,7 +404,8 @@ fn view(c: Config) -> View {
         keys.insert(p.id(), status);
         endpoints.insert(p.id(), ep.map(|e| e.base).unwrap_or_default());
     }
-    View { config: c, revision: state().revision.load(Ordering::SeqCst), keys, endpoints }
+    let search = search_support(&c);
+    View { config: c, revision: state().revision.load(Ordering::SeqCst), keys, endpoints, search }
 }
 
 #[derive(Serialize)]
@@ -529,6 +584,11 @@ pub fn cmd_ai_set(window: tauri::WebviewWindow, config: Config, revision: u64) -
             "customInstructions" => next.custom_instructions = old.custom_instructions.clone(),
             "maxOutputTokens" => next.max_output_tokens = old.max_output_tokens,
             "historyRetentionDays" => next.history_retention_days = old.history_retention_days,
+            "spendLimit" => {
+                next.spend_limit = old.spend_limit.clone();
+                next.spend_limit_enabled = old.spend_limit_enabled;
+            }
+            "rates" => next.rates = old.rates.clone(),
             f => {
                 if let Some(p) = profile_field(f) {
                     let (o, n) = (old.profiles.get(p).clone(), next.profiles.get_mut(p));
@@ -660,6 +720,48 @@ pub fn cmd_ai_cancel(window: tauri::WebviewWindow, profile: String) -> Result<()
         c.store(true, Ordering::SeqCst);
     }
     Ok(())
+}
+
+/* ---------------- usage and cost (Stage 5) ---------------- */
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageView {
+    summary: usage::Summary,
+    /// The provider in use, its billing page and pricing page (official links only).
+    provider: String,
+    dashboard: Option<&'static str>,
+    pricing_page: Option<&'static str>,
+    /// Cost can't be estimated for an OpenAI-compatible endpoint (no published prices).
+    priced: bool,
+}
+
+/// notepad.md's own usage figures. Local only: no billing or balance API is called.
+#[tauri::command]
+pub fn cmd_ai_usage(window: tauri::WebviewWindow) -> Result<UsageView, String> {
+    main_only(&window)?;
+    let c = current();
+    let summary = lock(usage::global()).summary(&usage::today(), spend_limit(&c));
+    let p = Provider::from_id(&c.provider);
+    let priced = p.is_some_and(|p| {
+        let m = &c.profiles.get(p).model;
+        !m.is_empty() && usage::price_for(p, m, &c.rates, usage::today().n).is_some()
+    });
+    Ok(UsageView {
+        summary,
+        provider: p.map(|p| p.id().to_string()).unwrap_or_default(),
+        dashboard: p.and_then(usage::dashboard),
+        pricing_page: p.and_then(usage::pricing_page),
+        priced,
+    })
+}
+
+/// Clears the usage figures (requests in flight keep their reservations).
+#[tauri::command]
+pub fn cmd_ai_usage_reset(window: tauri::WebviewWindow) -> Result<UsageView, String> {
+    main_only(&window)?;
+    lock(usage::global()).reset(&usage::today())?;
+    cmd_ai_usage(window)
 }
 
 /* ---------------- chat (Stage 2) ---------------- */
@@ -847,10 +949,12 @@ pub fn cmd_ai_chat_start(
     turns: Vec<chat::Turn>,
     context: Option<Vec<context::ItemIn>>,
     edit_intent: Option<bool>,
+    web_search: Option<bool>,
     on_event: tauri::ipc::Channel<serde_json::Value>,
 ) -> Result<u64, String> {
     main_only(&window)?;
     let c = current();
+    let web = web_search == Some(true);
     if !c.enabled {
         return Err("The AI Assistant is off.".into());
     }
@@ -871,9 +975,24 @@ pub fn cmd_ai_chat_start(
         return Err("Enter an API key in Settings > AI Assistant first.".into());
     }
     let (budget, max_tokens) = input_budget(&c, p, &ep, &model, c.max_output_tokens);
-    let mut items = context.unwrap_or_default();
+    // Stage 5: a web search request is isolated. Only the message just typed is sent, with a
+    // fixed instruction: no attached context, earlier turns, custom instructions or edit rules,
+    // so nothing private can become part of a search. The page asks for it one message at a time.
+    let tool = if web {
+        if !c.web_search {
+            return Err("Web search is off. Turn it on in Settings > AI Assistant.".into());
+        }
+        let tool = search::support(p, &model).map_err(|(_, why)| why.to_string())?;
+        let last = turns.last().filter(|t| t.role == chat::Role::User).ok_or("There is no message to search with.")?;
+        search::check_query(&last.text)?;
+        Some(tool)
+    } else {
+        None
+    };
+    let turns = if web { turns.last().cloned().into_iter().collect() } else { turns };
+    let mut items = if web { Vec::new() } else { context.unwrap_or_default() };
     check_items(&items)?;
-    let write = c.write_enabled;
+    let write = c.write_enabled && !web;
     if !write {
         // Read-only: the whole texts are not kept at all.
         for i in &mut items {
@@ -894,7 +1013,9 @@ pub fn cmd_ai_chat_start(
     if turns.is_empty() {
         return Err("There is no message to send.".into());
     }
-    let system = if comp.sources.is_empty() && !write {
+    let system = if web {
+        search::SYSTEM.to_string()
+    } else if comp.sources.is_empty() && !write {
         c.custom_instructions.clone()
     } else {
         let mut parts: Vec<&str> = Vec::new();
@@ -914,8 +1035,11 @@ pub fn cmd_ai_chat_start(
     };
     let sources = source_meta(&comp);
     let skipped = serde_json::to_value(&comp.skipped).unwrap_or_default();
-    let request = chat::ChatRequest { provider: p, endpoint: ep, model: model.clone(), system, turns, max_tokens };
+    let request = chat::ChatRequest { provider: p, endpoint: ep, model: model.clone(), system, turns, max_tokens, web_search: tool };
+    let payload_bytes = chat::build(&request).body.len() as u64;
     let conv_for_edits = conversation_id.clone();
+    // Proposals belong to the conversation on screen: a message here retires the others' for good.
+    edit::forget_other_conversations(&conv_for_edits);
     let cancel = Arc::new(AtomicBool::new(false));
     let id = {
         let mut chats = lock(&state().chats);
@@ -932,8 +1056,17 @@ pub fn cmd_ai_chat_start(
         chats.insert(id, ChatEntry { cancel: cancel.clone(), provider: p, conversation: conversation_id });
         id
     };
+    // Usage (Stage 5): priced, and with the spending limit on, an upper bound reserved first.
+    let begin = usage::Begin { provider: p, model: model.clone(), payload_bytes, max_output: max_tokens as u64, web };
+    let ticket = match lock(usage::global()).begin(&begin, spend_limit(&c), &c.rates, &usage::today()) {
+        Ok(t) => t,
+        Err(e) => {
+            lock(&state().chats).remove(&id);
+            return Err(e);
+        }
+    };
     let generation = gen_of(p);
-    let _ = on_event.send(serde_json::json!({ "type": "start", "requestId": id, "provider": p.id(), "model": model, "omittedTurns": omitted, "sources": sources, "skipped": skipped }));
+    let _ = on_event.send(serde_json::json!({ "type": "start", "requestId": id, "provider": p.id(), "model": model, "omittedTurns": omitted, "sources": sources, "skipped": skipped, "webSearch": web, "reserved": ticket.reserved }));
     std::thread::spawn(move || {
         // Text is passed on only while the request is current: not cancelled, and the profile's
         // endpoint and key unchanged since it started.
@@ -952,8 +1085,16 @@ pub fn cmd_ai_chat_start(
         let mut outcome = chat::stream(&request, key.as_deref(), &cancel, &mut on_text);
         drop(key);
         if !live(&cancel) {
-            outcome = chat::Outcome { status: "cancelled", finish: None, usage: outcome.usage, error: None };
+            outcome = chat::Outcome { status: "cancelled", finish: None, error: None, ..outcome };
         }
+        // A search the provider won't run for this model: said plainly, never retried another way.
+        if web && outcome.status == "error" && outcome.error.as_ref().is_some_and(|e| matches!(e.code.as_str(), "bad_request" | "unsupported" | "forbidden")) {
+            outcome.error = Some(chat::ChatError::new(
+                "search_unsupported",
+                "The provider refused web search for this model or key. Nothing else was tried: send the message without web search, or choose another model.",
+            ));
+        }
+        let cost = lock(usage::global()).finish(&ticket, &outcome);
         lock(&state().chats).remove(&id);
         // Proposals: only from a complete reply, and only while write access is still on.
         let (mut shown, mut refused) = (Vec::new(), Vec::new());
@@ -979,6 +1120,9 @@ pub fn cmd_ai_chat_start(
             "proposals": shown,
             "refused": refused,
             "editIntent": intent,
+            "webSearch": web,
+            "citations": if web { serde_json::to_value(&outcome.citations).unwrap_or_default() } else { serde_json::Value::Null },
+            "cost": cost,
         }));
     });
     Ok(id)
@@ -1126,6 +1270,9 @@ pub fn cmd_ai_history_list(window: tauri::WebviewWindow, query: String) -> Resul
 pub fn cmd_ai_history_get(window: tauri::WebviewWindow, id: String) -> Result<Option<history::Conversation>, String> {
     main_only(&window)?;
     let c = require_history()?;
+    // A conversation reopened from history shows its replies as text only: proposals made in it
+    // earlier are retired, whatever the page does.
+    edit::forget_conversation(&id);
     lock(history::global()).get(c.history_retention_days, &id).map_err(history::problem_message)
 }
 
@@ -1161,6 +1308,7 @@ pub fn cmd_ai_history_delete(window: tauri::WebviewWindow, id: String) -> Result
     main_only(&window)?;
     let c = require_history()?;
     cancel_conversation(&id);
+    edit::forget_conversation(&id);
     lock(history::global()).delete(c.history_retention_days, &id)
 }
 
@@ -1169,6 +1317,7 @@ pub fn cmd_ai_history_delete(window: tauri::WebviewWindow, id: String) -> Result
 pub fn cmd_ai_history_clear(window: tauri::WebviewWindow) -> Result<(), String> {
     main_only(&window)?;
     cancel_all_chats();
+    edit::clear();
     lock(history::global()).clear()
 }
 

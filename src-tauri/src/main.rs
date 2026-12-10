@@ -604,6 +604,8 @@ fn main() {
             ai::cmd_ai_test_connection,
             ai::cmd_ai_cancel,
             ai::cmd_ai_chat_start,
+            ai::cmd_ai_usage,
+            ai::cmd_ai_usage_reset,
             ai::cmd_ai_context_prepare,
             ai::cmd_ai_context_files,
             ai::cmd_ai_context_search,
