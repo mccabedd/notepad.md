@@ -323,8 +323,10 @@ async function aiUsageLoad() {
   if (s.reserved) month += ' ' + aiUsd(s.reserved) + ' is set aside for replies being written.';
   if (typeof s.limit === 'number') {
     month += ' Limit ' + aiUsd(s.limit);
-    if (typeof s.remaining !== 'number') month += '.';
-    else if (s.remaining <= 0) month += ': reached (estimate). Requests are refused until next month, a higher limit, or a reset.';
+    if (typeof s.remaining !== 'number') {
+      if (s.month && s.month.unknown && !s.incomplete) month += ': what is left can\u2019t be worked out while this month has requests of unknown cost.';
+      else month += '.';
+    } else if (s.remaining <= 0) month += ': reached (estimate). Requests are refused until next month, a higher limit, or a reset.';
     else month += ': about ' + aiUsd(s.remaining) + ' left (estimate).';
   }
   aiEl('ai-usage-month').textContent = month;
@@ -333,7 +335,8 @@ async function aiUsageLoad() {
   if (s.damaged) warn.push("The usage file couldn't be read, so these figures are incomplete.");
   else if (s.incomplete) warn.push("This month's figures are incomplete (the usage file couldn't be read earlier).");
   if (s.writeFailed) warn.push("The latest figures couldn't be saved.");
-  if (warn.length && ai.view.config.spendLimitEnabled) warn.push('While the limit is on, requests are refused until you reset the figures.');
+  if (s.month && s.month.unknown && !s.incomplete) warn.push('This month has ' + s.month.unknown + ' request' + (s.month.unknown === 1 ? '' : 's') + ' of unknown cost (made while the limit was off, without prices, or interrupted with no reservation).');
+  if (warn.length && ai.view.config.spendLimitEnabled) warn.push('While the limit is on, requests are refused until next month or until you reset the figures, which starts a new accounting period.');
   aiEl('ai-usage-warn').textContent = warn.join(' ');
   aiEl('ai-usage-warn').hidden = !warn.length;
   const price = [];
@@ -347,6 +350,11 @@ async function aiUsageLoad() {
 }
 
 async function aiUsageReset() {
+  const ok = await dialogApi.ask(
+    'Reset clears every usage figure notepad.md has recorded, this month\u2019s and earlier, and starts a new accounting period now.\n\nRequests made before the reset, including any of unknown cost, are left out of the spending limit even if the provider charged for them. Replies being written now stay reserved.\n\nThis can\u2019t be undone. Your provider\u2019s own billing page is not affected.',
+    { title: 'Reset Usage Figures', kind: 'warning', okLabel: 'Reset', cancelLabel: 'Cancel' }
+  );
+  if (!ok) return;
   try {
     await invoke('cmd_ai_usage_reset');
   } catch (e) {

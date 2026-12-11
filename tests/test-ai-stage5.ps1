@@ -216,6 +216,9 @@ function Setup-Ai([string]$prov, [string]$model) {
 }
 # Settings > AI Assistant, then a script run there, then closed.
 function In-Settings([string]$js) { J "$P openSettings(); showSettingsTab('ai'); await pause(500); const __r = await (async () => { $js })(); closeSettings(); await pause(300); return __r;" }
+# The Reset confirmation is a native dialog: the page's dialogApi.ask is replaced so the test can
+# record the question and answer it (window.__askAnswer = false cancels).
+$ASK = "dialogApi.ask = async (m, o) => { (window.__asks = window.__asks || []).push(String(m) + ' | ' + JSON.stringify(o || {})); return window.__askAnswer !== false; };"
 $SYS = "Answer the user's question using web search."
 $EARLIER = '[Earlier answer written with web search.'
 
@@ -327,6 +330,10 @@ try {
     T 'C01 Settings shows the last request, today and this month as estimates; no balance (no official API), a billing link instead' $r ($c1[0] -match 'with web search' -and $c1[1] -match 'estimated' -and $c1[2] -match 'estimated' -and $c1[3] -match '^Not available' -and $c1[4] -eq 'https://platform.claude.com/settings/billing' -or $c1[4] -eq 'https://platform.openai.com/account/billing')
     T 'C01 The billing and price pages are the providers'' official pages; the price date is shown' $r ($c1[4] -match '^https://platform\.openai\.com/' -and $c1[5] -match '^https://' -and $c1[6] -match '2026-12-10')
 
+    # C04a With figures above the limit, Settings says the limit is reached (never "a little left").
+    $r = In-Settings "await setVal('ai-limit', '0.01'); await setChk('ai-limit-on', true); await aiUsageLoad(); await pause(200); const t = E('ai-usage-month').textContent; await setChk('ai-limit-on', false); return JSON.stringify([t])"
+    T 'C04 Already over the limit: shown as reached, not as an amount left' $r ($r -match 'Limit \$0\.010: reached' -and $r -notmatch 'left \(estimate\)')
+
     # C02 Unknown prices: never shown as $0.
     Mock-Reset
     $r = Setup-Ai 'openai' 'gpt-5-turbo-zz'
@@ -339,18 +346,45 @@ try {
     $r2 = J "$P const m = await ask('Hi @nousage', false); return JSON.stringify([m.state, (lastEl().querySelector('.ai-cost') || {}).textContent || ''])"
     T 'C03 A known model whose reply reports no usage: "Cost unknown (no usage reported)", never $0' $r2 ($r2 -match 'Cost unknown \(no usage reported\)' -and $r2 -notmatch '\$0\.00')
 
-    # C04a With figures above the limit, Settings says the limit is reached (never "a little left").
-    $r = In-Settings "await setVal('ai-limit', '0.01'); await setChk('ai-limit-on', true); await aiUsageLoad(); await pause(200); const t = E('ai-usage-month').textContent; await setChk('ai-limit-on', false); E('ai-usage-reset').click(); await pause(800); return JSON.stringify([t, E('ai-usage-month').textContent])"
-    T 'C04 Already over the limit: shown as reached, not as an amount left; then the figures are reset' $r ($r -match 'Limit \$0\.010: reached' -and $r -notmatch 'left \(estimate\)' -and $r -match '"No requests\.')
+    # C15 Unknown spend this month (made while the limit was off) can't count as available budget:
+    # turning the limit on, even after a restart, refuses limited requests until a new period starts.
+    Stop-App
+    Start-App $Exe "$work\doc.md"
+    Start-Sleep -Seconds 3
+    $r = In-Settings "await setVal('ai-limit', '100'); await setChk('ai-limit-on', true); await aiUsageLoad(); await pause(200); const s = (await invoke('cmd_ai_usage')).summary; return JSON.stringify([s.month.unknown, s.remaining, E('ai-usage-month').textContent, E('ai-usage-warn') ? E('ai-usage-warn').textContent : ''])"
+    T 'C15 After a restart, limit turned on with unknown-cost requests this month: nothing is shown as left' $r ($r -match '^\[[1-9][0-9]*,null,"[^"]*can.t be worked out while this month has requests of unknown cost')
+    Mock-Reset
+    $r2 = J "$P acNewConversation(); await pause(300); const m = await ask('Small @hello', false); return JSON.stringify([m.state, m.errorMessage || ''])"
+    T 'C15 A limited request is then refused before sending, with how to start a new period' "$r2 posts=$(@(Posts).Count)" ($r2 -match '^\["error","Not sent: this month has [0-9]+ requests? whose cost isn.t known' -and $r2 -match 'Reset figures' -and @(Posts).Count -eq 0)
+    # C16 Reset is an explicit, confirmed choice: cancelling keeps every figure.
+    $r = In-Settings "$ASK window.__asks = []; window.__askAnswer = false; const before = E('ai-usage-month').textContent; E('ai-usage-reset').click(); await pause(800); const s = (await invoke('cmd_ai_usage')).summary; return JSON.stringify([window.__asks.length, before === E('ai-usage-month').textContent, s.month.unknown > 0, window.__asks[0] || ''])"
+    T 'C16 Reset asks first (new accounting period, earlier usage left out); Cancel keeps the figures' $r ($r -match '^\[1,true,true,"' -and $r -match 'new accounting period' -and $r -match 'left out' -and $r -match 'Reset Usage Figures')
+    $r = In-Settings "$ASK window.__asks = []; window.__askAnswer = true; E('ai-usage-reset').click(); await pause(800); const s = (await invoke('cmd_ai_usage')).summary; return JSON.stringify([window.__asks.length, s.month.unknown, s.month.requests, typeof s.remaining, E('ai-usage-month').textContent])"
+    T 'C16 Confirmed: a new period starts with no unknown spend and the whole limit available' $r ($r -match '^\[1,0,0,"number","No requests\. Limit \$100')
+    Mock-Reset
+    $r2 = J "$P const m = await ask('Small @hello', false); return JSON.stringify([m.state, m.cost && m.cost.kind])"
+    T 'C16 After the reset a limited request is sent again' "$r2 posts=$(@(Posts).Count)" ($r2 -eq '["complete","estimate"]' -and @(Posts).Count -eq 1)
+    $r = In-Settings "$ASK window.__askAnswer = true; await setChk('ai-limit-on', false); E('ai-usage-reset').click(); await pause(800); return 1"
     # C04 The limit: invalid values are refused and the setting is unchanged.
     $r = In-Settings "await setVal('ai-limit', 'abc'); await setChk('ai-limit-on', true); return JSON.stringify([ai.view.config.spendLimitEnabled, E('ai-limit-err').hidden, E('ai-limit-err').textContent.length > 0])"
     T 'C04 An invalid limit is refused with a message; the limit stays off' $r ($r -eq '[false,false,true]')
     $r = In-Settings "await setVal('ai-limit', '0.05'); await setChk('ai-limit-on', true); await aiUsageLoad(); await pause(200); return JSON.stringify([ai.view.config.spendLimitEnabled, ai.view.config.spendLimit, E('ai-limit-err').hidden, E('ai-usage-month').textContent])"
     T 'C04 A limit of $0.05 is saved and shown with what remains' $r ($r -match '^\[true,"0\.05",true,"No requests\. Limit \$0\.050: about \$0\.050 left \(estimate\)\."\]$')
-    # C05 Over the limit (a search could cost more than is left): refused locally.
+    # C05 Web search under the limit needs a documented bound on its cost. gpt-5-mini has none
+    # (search tokens are billed at model rates with no published cap): refused with the reason.
     Mock-Reset
     $r = J "$P acNewConversation(); await pause(300); const m = await ask('Search @web', true); return JSON.stringify([m.state, m.errorMessage || ''])"
-    T 'C05 A web search whose upper-bound estimate passes the limit is not sent, with the reason' "$r posts=$(@(Posts).Count)" ($r -match '^\["error","Not sent: this request could cost up to \$' -and $r -match 'notepad.md spending limit of \$0\.05' -and @(Posts).Count -eq 0)
+    T 'C05 Limit on, gpt-5-mini web search (no documented bound): not sent, with the reason' "$r posts=$(@(Posts).Count)" ($r -match '^\["error","Not sent: this web search.s cost can.t be bounded in advance' -and $r -match 'without web search, or turn the limit off' -and @(Posts).Count -eq 0)
+    # gpt-4o-mini has a documented bound (8,000 tokens per search, at most 3 searches): it is
+    # worked out, and refused because the bound passes what is left.
+    $r = Setup-Ai 'openai' 'gpt-4o-mini'
+    $r2 = J "$P acNewConversation(); await pause(300); const m = await ask('Search @web', true); return JSON.stringify([m.state, m.errorMessage || ''])"
+    T 'C05 gpt-4o-mini web search whose upper bound passes the limit: not sent, with the bound' "$r2 posts=$(@(Posts).Count)" ($r2 -match '^\["error","Not sent: this request could cost up to \$' -and $r2 -match 'notepad.md spending limit of \$0\.05' -and @(Posts).Count -eq 0)
+    # Anthropic search has no documented bound on its search-result tokens: refused under the limit.
+    $r = Setup-Ai 'anthropic' 'claude-haiku-4-5'
+    $r2 = J "$P acNewConversation(); await pause(300); const m = await ask('Search @web', true); return JSON.stringify([m.state, m.errorMessage || ''])"
+    T 'C05 Limit on, Anthropic web search (no documented bound): not sent, with the reason' "$r2 posts=$(@(Posts).Count)" ($r2 -match '^\["error","Not sent: this web search.s cost can.t be bounded in advance' -and @(Posts).Count -eq 0)
+    $r = Setup-Ai 'openai' 'gpt-5-mini'
     # C06 An ordinary message fits: sent, with an estimate reserved during the request.
     $r = J "$P const m = await ask('Small @hello', false); return JSON.stringify([m.state, m.cost && m.cost.kind])"
     T 'C06 An ordinary message within the limit is sent and costed' "$r posts=$(@(Posts).Count)" ($r -eq '["complete","estimate"]' -and @(Posts).Count -eq 1)
@@ -371,9 +405,16 @@ try {
     $r = J "$P await panel(); await send('Wait @hang'); await until(() => last().text && last().text.includes('Waiting'), 10000); await pause(300); E('ai-stop').click(); await idle(); await until(() => last().cost, 8000); await pause(300); return JSON.stringify([last().state, (lastEl().querySelector('.ai-cost') || {}).textContent || ''])"
     $r2 = In-Settings "await aiUsageLoad(); await pause(200); return E('ai-usage-month').textContent"
     T 'C09 Stopped mid-reply (limit on): the actual cost is unknown and the reserved estimate counts toward the limit' "$r | $r2" ($r -match '^\["cancelled",".*Actual cost unknown.*reserved estimate of \$[0-9.]+ counts toward' -and $r2 -match 'may have been charged \(actual cost unknown; counted toward the monthly limit\)')
-    # C10 A refused request (HTTP 401) is recorded as not charged.
-    $r = J "$P const m = await ask('Bad @e401', false); return JSON.stringify([m.state, (lastEl().querySelector('.ai-cost') || {}).textContent || ''])"
-    T 'C10 A request the provider refused (401): not charged' $r ($r -match '^\["error",".*Not charged: .*refused it before doing any work')
+    # C10 An OpenAI 401: no documented statement that it wasn't billed, so (limit on) the reservation
+    # is kept and the actual cost is unknown. An HTTP status alone never releases it.
+    $r = J "$P const m = await ask('Bad @e401', false); return JSON.stringify([m.state, (m.cost || {}).kind, (lastEl().querySelector('.ai-cost') || {}).textContent || ''])"
+    T 'C10 OpenAI 401 (limit on): the reservation is kept; actual cost unknown; never "Not charged"' $r ($r -match '^\["error","held",".*Actual cost unknown.*reserved estimate' -and $r -notmatch 'Not charged')
+    # Gemini documents that HTTP 4xx errors are not billed: that rejection, and only that, releases.
+    $r = Setup-Ai 'gemini' 'gemini-3.1-flash-lite'
+    Mock-Reset
+    $r2 = J "$P acNewConversation(); await pause(300); const m = await ask('Bad @e401', false); return JSON.stringify([m.state, (m.cost || {}).kind, (lastEl().querySelector('.ai-cost') || {}).textContent || ''])"
+    T 'C10 Gemini 401 (documented as not billed): the reservation is released, shown as not charged' "$r $r2 posts=$(@(Posts).Count)" ($r2 -match '^\["error","none",".*Not charged' -and @(Posts).Count -eq 1)
+    $r = Setup-Ai 'openai' 'gpt-5-turbo-zz'
     # C14 A server error (HTTP 500) doesn't show whether the provider did billable work: the
     # reservation is kept (actual cost unknown), survives a restart and counts toward the limit.
     Mock-Reset
@@ -400,8 +441,8 @@ try {
     $lt = Ledger-Text
     T 'C11 The usage file holds no text: no messages, documents, URLs or key' "len=$($lt.Length) zq=$($lt -match 'ZQ') rust=$($lt.Contains('Rust')) url=$($lt.Contains('example')) key=$($lt.Contains($SENT))" ($lt.Length -gt 0 -and $lt -notmatch 'ZQ' -and -not $lt.Contains('Rust') -and -not $lt.Contains('example') -and -not $lt.Contains($SENT))
     # C12 Reset the figures.
-    $r = In-Settings "await setChk('ai-limit-on', false); E('ai-usage-reset').click(); await pause(800); return JSON.stringify([E('ai-usage-today').textContent, E('ai-usage-month').textContent])"
-    T 'C12 Reset: today and this month start again' $r ($r -match '^\["No requests\.","No requests\.')
+    $r = In-Settings "$ASK window.__askAnswer = true; await setChk('ai-limit-on', false); E('ai-usage-reset').click(); await pause(800); return JSON.stringify([E('ai-usage-today').textContent, E('ai-usage-month').textContent])"
+    T 'C12 Reset (confirmed): today and this month start again' $r ($r -match '^\["No requests\.","No requests\.')
     # C13 The settings file holds the limit and prices; the key is not in it.
     $cfg = Get-Content "$data\ai-config.json" -Raw -Encoding UTF8
     T 'C13 ai-config.json holds the limit and prices but no key' "limit=$($cfg.Contains('spendLimit')) rates=$($cfg.Contains('gpt-5-turbo-zz')) key=$($cfg.Contains($SENT))" ($cfg.Contains('spendLimit') -and $cfg.Contains('gpt-5-turbo-zz') -and -not $cfg.Contains($SENT))

@@ -19,12 +19,26 @@
 //!   Reservations are written to the ledger before the request is sent: one left by a crash is
 //!   counted in full at the next start. When the request ends the reservation becomes the
 //!   estimated cost of the usage reported. It is released (nothing counted) only on positive
-//!   evidence that no billable work was done: the request never reached the server (see
-//!   `TransportError::before_send`), or the server definitively rejected it with a redirect or a
-//!   client-error status (`rejected_status`). Every other outcome is ambiguous — a server error
-//!   (5xx), a timeout, a broken connection, a cancel, a cut-off reply, usage not reported — and
-//!   keeps the whole reservation ("held": actual cost unknown, the reserved estimate counted),
-//!   because the provider may still charge for it.
+//!   evidence that no billable work was done: the request never left this computer (see
+//!   `TransportError::before_send`), or the provider documents that this rejection isn't billed
+//!   (`documented_unbilled`). An HTTP status alone is not evidence: an OpenAI-compatible gateway
+//!   can return 429 after forwarding the request, and OpenAI and Anthropic don't say whether a
+//!   failed request is billed. Every other outcome is ambiguous — an HTTP error, a timeout, a
+//!   broken connection, a cancel, a cut-off reply, usage not reported — and keeps the whole
+//!   reservation ("held": actual cost unknown, the reserved estimate counted), because the
+//!   provider may still charge for it. With the limit off there is no reservation, and an
+//!   ambiguous outcome is recorded as "unknown" (never as an estimate from partial usage).
+//! - Unresolved spend: while this month has requests of unknown cost, the remaining budget can't be
+//!   worked out, so limited requests are refused until the month ends or Reset figures (a confirmed
+//!   choice that starts a new accounting period, leaving earlier usage out) clears the figures.
+//!   This holds across restarts, settings changes and the recovery of a damaged file.
+//! - Billing rules vs rates: the user's own rates replace the rates only. The provider's billing
+//!   rules for the model — OpenAI's fixed 8,000 input tokens per web search on gpt-4o-mini and
+//!   gpt-4.1-mini, Anthropic's cache-write multiplier, a long-context threshold — still apply. A
+//!   long-context tier the user's rates don't price makes a cost above it unknown.
+//! - Web search under the limit needs a documented bound on what the search adds: only OpenAI's
+//!   fixed-block models have one. Other searches are refused while the limit is on (plain chat
+//!   stays available). See `estimate` for the bound.
 //! - A request belongs to the month (local time) in which it started.
 
 use serde::{Deserialize, Serialize};
@@ -49,10 +63,9 @@ pub const MAX_RATES: usize = 50;
 pub const MAX_LIMIT_MICRO: i64 = 100_000 * MICRO;
 pub const MICRO: i64 = 1_000_000;
 
-/// Reservation: what one search may add to the prompt (tokens), and the thinking allowance for
-/// Gemini, which bills thoughts apart from the response limit.
-pub const SEARCH_INPUT_ALLOWANCE: u64 = 30_000;
-pub const GEMINI_THINKING_ALLOWANCE: u64 = 32_768;
+/// Input tokens OpenAI bills per web search call on gpt-4o-mini and gpt-4.1-mini ("search content
+/// tokens are billed as a fixed block of 8,000 input tokens per call").
+pub const OPENAI_FIXED_SEARCH_TOKENS: u64 = 8_000;
 /// Tokens added to the payload's bytes for the request's framing.
 pub const INPUT_OVERHEAD: u64 = 1_000;
 
@@ -97,6 +110,9 @@ pub struct Price {
     pub search_fixed_input: u64,
     /// Above this many prompt tokens, the long-context rates (input, output) apply.
     pub long: Option<(u64, i64, i64)>,
+    /// Above this many prompt tokens a long-context tier applies whose rates aren't known (the
+    /// user's own rates don't include them): the cost there is unknown.
+    pub long_unpriced: Option<u64>,
 }
 
 /// Where a price came from.
@@ -124,7 +140,17 @@ struct Entry {
 }
 
 const fn price(input: i64, cached: i64, output: i64) -> Price {
-    Price { input: m(input), cached: Some(m(cached)), cache_write: None, output: m(output), search_call: 0, search_fixed_input: 0, long: None }
+    Price { input: m(input), cached: Some(m(cached)), cache_write: None, output: m(output), search_call: 0, search_fixed_input: 0, long: None, long_unpriced: None }
+}
+
+/// The provider's fixed per-search input block for a model (0 when it has none).
+pub fn fixed_search_tokens(p: Provider, model: &str) -> u64 {
+    let key = model_key(model);
+    if p == Provider::OpenAi && ["gpt-4.1-mini", "gpt-4o-mini"].iter().any(|b| search::is_base_or_dated(&key, b)) {
+        OPENAI_FIXED_SEARCH_TOKENS
+    } else {
+        0
+    }
 }
 
 /// The built-in table (checked `PRICING_CHECKED` against each provider's pricing page). Figures
@@ -145,22 +171,22 @@ fn table() -> Vec<Entry> {
         model,
         from: 0,
         until: 0,
-        price: Price { input: m(i), cached: Some(m(i) / read_div), cache_write: Some(m(i) * 5 / 4), output: m(o), search_call: 10_000, search_fixed_input: 0, long: None },
+        price: Price { input: m(i), cached: Some(m(i) / read_div), cache_write: Some(m(i) * 5 / 4), output: m(o), search_call: 10_000, search_fixed_input: 0, long: None, long_unpriced: None },
     };
     let ge = |model: &'static str, from: u32, until: u32, i: i64, o: i64| Entry {
         p: Gemini,
         model,
         from,
         until,
-        price: Price { input: m(i), cached: None, cache_write: None, output: m(o), search_call: 0, search_fixed_input: 0, long: None },
+        price: Price { input: m(i), cached: None, cache_write: None, output: m(o), search_call: 0, search_fixed_input: 0, long: None, long_unpriced: None },
     };
     let mut t = vec![
         oa("gpt-5", 1250, 125, 10_000, 0),
         oa("gpt-5-mini", 250, 25, 2000, 0),
         oa("gpt-5-nano", 50, 5, 400, 0),
         oa("gpt-4.1", 2000, 500, 8000, 0),
-        oa("gpt-4.1-mini", 400, 100, 1600, 8000),
-        oa("gpt-4o-mini", 150, 75, 600, 8000),
+        oa("gpt-4.1-mini", 400, 100, 1600, OPENAI_FIXED_SEARCH_TOKENS),
+        oa("gpt-4o-mini", 150, 75, 600, OPENAI_FIXED_SEARCH_TOKENS),
         oa("gpt-5.5", 5000, 500, 30_000, 0),
         oa("gpt-5.6-sol", 5000, 500, 30_000, 0),
         oa("gpt-5.6-terra", 2000, 200, 12_000, 0),
@@ -273,7 +299,10 @@ pub fn rate_errors(rates: &[UserRate]) -> Option<&'static str> {
     None
 }
 
-fn user_price(p: Provider, r: &UserRate) -> Option<Price> {
+/// The user's rates for a model, with the provider's billing rules for it kept: the fixed search
+/// block, Anthropic's cache-write multiplier (1.25× the input rate) and, from the built-in entry, a
+/// long-context threshold (whose rates the user's entry doesn't give, so cost above it is unknown).
+fn user_price(p: Provider, model: &str, r: &UserRate, builtin: Option<&Price>) -> Option<Price> {
     let input = parse_usd(&r.input)?;
     let output = parse_usd(&r.output)?;
     let cached = if r.cached_input.trim().is_empty() { None } else { Some(parse_usd(&r.cached_input)?) };
@@ -287,7 +316,9 @@ fn user_price(p: Provider, r: &UserRate) -> Option<Price> {
     } else {
         (parse_usd(&r.search_per_1k)? as u64).div_ceil(1000) as i64
     };
-    Some(Price { input, cached, cache_write: None, output, search_call, search_fixed_input: 0, long: None })
+    let cache_write = if p == Provider::Anthropic { Some(input.saturating_mul(5) / 4) } else { None };
+    let long_unpriced = builtin.and_then(|b| b.long.map(|l| l.0).or(b.long_unpriced));
+    Some(Price { input, cached, cache_write, output, search_call, search_fixed_input: fixed_search_tokens(p, model), long: None, long_unpriced })
 }
 
 fn model_key(model: &str) -> String {
@@ -301,13 +332,14 @@ pub fn price_for(p: Provider, model: &str, rates: &[UserRate], date: u32) -> Opt
         return None;
     }
     let key = model_key(model);
-    if let Some(r) = rates.iter().find(|r| r.provider == p.id() && model_key(&r.model) == key) {
-        return user_price(p, r).map(|x| (x, PriceRef { source: "user", checked: "", page: pricing_page(p) }));
-    }
-    table()
+    let builtin = table()
         .into_iter()
         .find(|e| e.p == p && search::is_base_or_dated(&key, e.model) && (e.from == 0 || date >= e.from) && (e.until == 0 || date <= e.until))
-        .map(|e| (e.price, PriceRef { source: "built-in", checked: PRICING_CHECKED, page: pricing_page(p) }))
+        .map(|e| e.price);
+    if let Some(r) = rates.iter().find(|r| r.provider == p.id() && model_key(&r.model) == key) {
+        return user_price(p, &key, r, builtin.as_ref()).map(|x| (x, PriceRef { source: "user", checked: "", page: pricing_page(p) }));
+    }
+    builtin.map(|x| (x, PriceRef { source: "built-in", checked: PRICING_CHECKED, page: pricing_page(p) }))
 }
 
 fn mul(tokens: u64, rate: i64) -> u128 {
@@ -315,8 +347,13 @@ fn mul(tokens: u64, rate: i64) -> u128 {
 }
 
 /// The estimated cost of what `u` reports, in micro-dollars (rounded up); None unless both the
-/// input and the output were reported. `searches_seen`: searches counted in the reply, used when
-/// the usage doesn't count them.
+/// input and the output were reported, or when the prompt passes a long-context threshold whose
+/// rates aren't known. `searches_seen`: searches counted in the reply, used when the usage doesn't
+/// count them. Each component is counted once: the search fee per call (from the usage, else from
+/// the reply, never both); OpenAI's fixed search block per call on top of the reported input (OpenAI
+/// doesn't say whether the block is inside `input_tokens`, so it is added: an overstatement of at
+/// most 8,000 tokens per search, never an understatement); Gemini's tool-use prompt and thinking,
+/// which its usage reports apart from the prompt and the response.
 pub fn cost(p: Provider, price: &Price, u: &Usage, searches_seen: u64) -> Option<i64> {
     let (input, output) = (u.input_tokens?, u.output_tokens?);
     let cached = u.cached_input_tokens.unwrap_or(0);
@@ -336,6 +373,9 @@ pub fn cost(p: Provider, price: &Price, u: &Usage, searches_seen: u64) -> Option
         }
     };
     let prompt = fresh + read + written;
+    if price.long_unpriced.is_some_and(|over| prompt > over) {
+        return None;
+    }
     let (rin, rout) = match price.long {
         Some((over, i, o)) if prompt > over => (i, o),
         _ => (price.input, price.output),
@@ -353,17 +393,42 @@ pub fn cost(p: Provider, price: &Price, u: &Usage, searches_seen: u64) -> Option
     i64::try_from(micro).ok()
 }
 
-/// An upper bound for one request before it is sent: every byte of the payload counted as a token
-/// (a token is at least one byte of text in practice; plus framing), the full response limit (and
-/// Gemini's thinking allowance), and for a search request the most searches with their results.
-pub fn estimate(p: Provider, price: &Price, payload_bytes: u64, max_output: u64, web: bool) -> i64 {
-    let rin = [Some(price.input), price.cached, price.cache_write, price.long.map(|l| l.1)].into_iter().flatten().max().unwrap_or(price.input);
+/// An upper bound for one request before it is sent, or why none can be given.
+///
+/// - Input: every byte of the payload counted as a token (a token is at least one byte of text),
+///   plus framing, at the highest input-side rate (cache writes, the long-context tier).
+/// - Output: the response limit sent with the request. It caps everything generated: OpenAI's
+///   `max_output_tokens` includes reasoning, Anthropic's `max_tokens` is a hard cap (no extended
+///   thinking is requested), and Gemini's `maxOutputTokens` includes thought tokens.
+/// - Web search: bounded only where the provider documents what a search adds. OpenAI's fixed
+///   block (gpt-4o-mini, gpt-4.1-mini) is: at most `MAX_SEARCHES` calls (`max_tool_calls`), each
+///   billed as 8,000 input tokens; and in case the model re-reads the prompt and every result
+///   after each search, the input is counted once per pass (`MAX_SEARCHES` + 1 passes), each
+///   pass with all the results. Elsewhere — OpenAI's other models (search context up to 128k,
+///   "not an exact token count"), Anthropic (results count as input, no bound) — there is none.
+/// - A user-priced model whose prompt could pass an unpriced long-context threshold has none.
+pub fn estimate(_p: Provider, price: &Price, payload_bytes: u64, max_output: u64, web: bool) -> Result<i64, &'static str> {
+    // The highest input-side rate, with the cache rates scaled by a long-context tier as `cost` does.
+    let sides = [Some(price.input), price.cached, price.cache_write];
+    let long_in = |x: i64| price.long.filter(|_| price.input > 0).map(|l| (x as i128 * l.1 as i128 / price.input as i128) as i64);
+    let rin = sides.into_iter().flatten().flat_map(|x| [Some(x), long_in(x)]).flatten().max().unwrap_or(price.input);
     let rout = price.output.max(price.long.map(|l| l.2).unwrap_or(0));
-    let input = payload_bytes + INPUT_OVERHEAD + if web { search::MAX_SEARCHES as u64 * (SEARCH_INPUT_ALLOWANCE + price.search_fixed_input) } else { 0 };
-    let output = max_output + if p == Provider::Gemini { GEMINI_THINKING_ALLOWANCE } else { 0 };
-    let calls = if web { search::MAX_SEARCHES as u128 } else { 0 };
-    let micro = (mul(input, rin) + mul(output, rout)).div_ceil(1_000_000) + calls * price.search_call.max(0) as u128;
-    i64::try_from(micro).unwrap_or(i64::MAX)
+    let prompt = payload_bytes.saturating_add(INPUT_OVERHEAD);
+    let (input, calls) = if web {
+        if price.search_fixed_input == 0 {
+            return Err("this web search's cost can't be bounded in advance: the provider doesn't publish a limit on what a search adds to the prompt for this model. Send it without web search, or turn the limit off.");
+        }
+        let n = search::MAX_SEARCHES as u64;
+        let results = n * price.search_fixed_input;
+        ((n + 1).saturating_mul(prompt.saturating_add(results)).saturating_add(results), n as u128)
+    } else {
+        (prompt, 0)
+    };
+    if price.long_unpriced.is_some_and(|over| input > over) {
+        return Err("this request could pass the model's long-context threshold, and your rates for it don't include long-context prices. Use the built-in prices (remove your rates) or a shorter context.");
+    }
+    let micro = (mul(input, rin) + mul(max_output, rout)).div_ceil(1_000_000) + calls * price.search_call.max(0) as u128;
+    Ok(i64::try_from(micro).unwrap_or(i64::MAX))
 }
 
 /* ---------------- the ledger ---------------- */
@@ -549,12 +614,14 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-/// An HTTP status that definitively rejects a request before the provider does billable work: a
-/// redirect (not followed) or a client error about the request itself (bad request, key refused,
-/// payment required, forbidden, not found, method, too large, media type, unprocessable, rate
-/// limited). 408 (timeout), other 4xx and every 5xx are ambiguous and keep the reservation.
-pub fn rejected_status(s: u16) -> bool {
-    (300..400).contains(&s) || matches!(s, 400 | 401 | 402 | 403 | 404 | 405 | 413 | 415 | 422 | 429)
+/// A rejection the provider documents as not billed. Only Google does: "Am I charged for failed,
+/// blocked, or canceled requests?" (aistudio.google.com/docs/billing) lists an HTTP 4xx or 5xx
+/// error as not billed. A Gemini profile always goes to Google's own host (no custom address), so
+/// the status can't come from a gateway. 4xx only: 5xx stays held, as for every other provider.
+/// OpenAI and Anthropic don't say whether failed requests are billed, and an OpenAI-compatible
+/// endpoint can be a gateway that forwarded the request: their HTTP errors keep the reservation.
+fn documented_unbilled(p: Provider, o: &Outcome) -> bool {
+    p == Provider::Gemini && !o.reached && o.status == "error" && o.http_status.is_some_and(|s| (400..500).contains(&s))
 }
 
 impl Book {
@@ -632,13 +699,20 @@ impl Book {
         let Some(limit) = limit else { return Ok(t) };
         let why = |s: &str| format!("Not sent: {s} The monthly spending limit (an estimated notepad.md-only limit) is on, so requests whose cost can't be bounded are refused.");
         if self.damaged || self.data.incomplete.contains(&d.month) {
-            return Err(why("this month's usage record is incomplete (the usage file couldn't be read). Reset usage in Settings > AI Assistant to start again."));
+            return Err(why("this month's usage record is incomplete (the usage file couldn't be read). Choose Reset figures under Usage and cost in Settings > AI Assistant to start a new accounting period."));
+        }
+        let month = self.data.months.get(&d.month).cloned().unwrap_or_default();
+        if month.unknown > 0 {
+            return Err(why(&format!(
+                "this month has {} request{} whose cost isn't known, so what is left of the limit can't be worked out. Choose Reset figures under Usage and cost in Settings > AI Assistant to start a new accounting period (earlier usage is then left out), or wait until next month.",
+                month.unknown,
+                if month.unknown == 1 { "" } else { "s" }
+            )));
         }
         let Some(price) = &t.price else {
             return Err(why("the price of this model isn't known. Enter its rates in Settings > AI Assistant."));
         };
-        let est = estimate(req.provider, price, req.payload_bytes, req.max_output, req.web);
-        let month = self.data.months.get(&d.month).cloned().unwrap_or_default();
+        let est = estimate(req.provider, price, req.payload_bytes, req.max_output, req.web).map_err(why)?;
         let committed = month.spend() + self.data.reserved(&d.month);
         if committed.saturating_add(est) > limit {
             return Err(format!(
@@ -662,20 +736,19 @@ impl Book {
         self.data.pending.retain(|x| x.id != t.id);
         let u = &o.usage;
         let complete = u.input_tokens.is_some() && u.output_tokens.is_some();
-        // Released only on positive evidence that nothing billable happened. The error's code is
-        // not used: it can come from the reply body, which doesn't establish billing.
-        let refused = o.never_sent || (!o.reached && o.status == "error" && o.http_status.is_some_and(rejected_status));
+        // Released only on positive evidence that nothing billable happened. Neither the error's
+        // code (it can come from the reply body) nor an HTTP status alone establishes billing.
+        let refused = o.never_sent || documented_unbilled(t.provider, o);
         let computed = t.price.as_ref().and_then(|p| if complete { cost(t.provider, p, u, o.citations.seen) } else { None });
-        // A finished request with its usage: the estimate. Usage reported for an unfinished one
-        // may not be final, so the larger of it and the reservation is kept.
+        // A finished request with complete usage: the estimate. Anything else is ambiguous: the
+        // reservation kept (the larger of it and any usage reported, which may not be final), or
+        // with no reservation, unknown.
         let (kind, micro) = if refused {
             ("none", Some(0))
         } else if let (Some(c), "complete") = (computed, o.status) {
             ("estimate", Some(c))
         } else if t.reserved > 0 {
             ("held", Some(t.reserved.max(computed.unwrap_or(0))))
-        } else if let Some(c) = computed {
-            ("estimate", Some(c))
         } else {
             ("unknown", None)
         };
@@ -718,7 +791,8 @@ impl Book {
             damaged: self.damaged,
             write_failed: self.write_failed,
             limit,
-            remaining: limit.map(|l| l - month.spend() - reserved),
+            // Unknown spend or an incomplete record: nothing is shown as available.
+            remaining: if month.unknown > 0 || self.damaged || self.data.incomplete.contains(&d.month) { None } else { limit.map(|l| l - month.spend() - reserved) },
             pricing_checked: PRICING_CHECKED,
             pricing_stale: pricing_stale(d.n),
             day: d.day.clone(),
@@ -726,7 +800,9 @@ impl Book {
         }
     }
 
-    /// Clears the figures (in-flight reservations are kept). An unreadable file is moved aside.
+    /// Starts a new accounting period: clears the figures, every month's (in-flight reservations
+    /// are kept). Settings asks the user to confirm first, saying that earlier usage is then left
+    /// out of the limit. An unreadable file is moved aside.
     pub fn reset(&mut self, d: &Day) -> Result<(), String> {
         self.load(&d.month);
         if self.damaged {
@@ -906,13 +982,88 @@ mod tests {
     #[test]
     fn estimate_is_an_upper_bound() {
         let p = price_for(Provider::Anthropic, "claude-sonnet-4-6", &[], 20261210).unwrap().0;
-        let e = estimate(Provider::Anthropic, &p, 9000, 4096, false);
+        let e = estimate(Provider::Anthropic, &p, 9000, 4096, false).unwrap();
         // Input charged at the highest input-side rate (cache writes, 1.25×).
         assert_eq!(e, (10_000 * 3_750_000 + 4096 * 15_000_000) / 1_000_000);
-        let w = estimate(Provider::Anthropic, &p, 9000, 4096, true);
-        assert_eq!(w - e, 3 * 30_000 * 3_750_000 / 1_000_000 + 30_000);
+        // Anthropic search has no documented bound on what it adds: refused, with the reason.
+        assert!(estimate(Provider::Anthropic, &p, 9000, 4096, true).unwrap_err().contains("can't be bounded"));
+        // Nor has OpenAI search on models without the fixed block.
+        let g5 = price_for(Provider::OpenAi, "gpt-5", &[], 20261210).unwrap().0;
+        assert!(estimate(Provider::OpenAi, &g5, 9000, 4096, true).is_err());
+        assert!(estimate(Provider::OpenAi, &g5, 9000, 4096, false).is_ok());
+        // gpt-4.1-mini: 3 searches × 8,000 tokens, read on each of 4 passes, plus the 3 blocks.
+        let mini = price_for(Provider::OpenAi, "gpt-4.1-mini", &[], 20261210).unwrap().0;
+        let plain = estimate(Provider::OpenAi, &mini, 9000, 4096, false).unwrap();
+        let web = estimate(Provider::OpenAi, &mini, 9000, 4096, true).unwrap();
+        let input = 4 * (10_000 + 24_000) + 24_000;
+        assert_eq!(web, (input as u64 * 400_000 + 4096 * 1_600_000).div_ceil(1_000_000) as i64 + 3 * 10_000);
+        assert!(web > plain);
+        // Gemini: the response limit includes thinking (documented), so no separate allowance.
         let g = price_for(Provider::Gemini, "gemini-4-neon", &[], 20261210).unwrap().0;
-        assert!(estimate(Provider::Gemini, &g, 0, 0, false) >= (GEMINI_THINKING_ALLOWANCE as i64) * 15);
+        assert_eq!(estimate(Provider::Gemini, &g, 0, 1000, false).unwrap(), (1000 * 3_000_000 + 1000 * 15_000_000_i64) / 1_000_000);
+        // Long-context tier priced: the bound uses the higher rates.
+        let h = price_for(Provider::Anthropic, "claude-haiku-5-5", &[], 20261210).unwrap().0;
+        assert_eq!(estimate(Provider::Anthropic, &h, 0, 0, false).unwrap(), (1000_u64 * 500_000 * 5 / 4).div_ceil(1_000_000) as i64);
+    }
+
+    #[test]
+    fn custom_rates_keep_the_providers_billing_rules() {
+        let day = 20261210;
+        // gpt-4.1-mini with the user's own rates: the fixed 8,000-token search block still applies,
+        // in the reservation and in the final cost.
+        let rates = vec![UserRate { provider: "openai".into(), model: "gpt-4.1-mini-2025-04-14".into(), input: "1".into(), output: "2".into(), ..UserRate::default() }];
+        let (p, r) = price_for(Provider::OpenAi, "gpt-4.1-mini-2025-04-14", &rates, day).unwrap();
+        assert_eq!((r.source, p.input, p.search_fixed_input, p.search_call), ("user", MICRO, OPENAI_FIXED_SEARCH_TOKENS, 10_000));
+        assert!(estimate(Provider::OpenAi, &p, 1000, 100, true).is_ok());
+        // Complete usage, 2 searches reported by the usage and 2 seen in the reply: counted once.
+        let u = Usage { web_search_calls: Some(2), ..usage(1000, 100) };
+        // (1000 + 2 × 8000) × $1/M + 100 × $2/M + 2 × $0.01
+        assert_eq!(cost(Provider::OpenAi, &p, &u, 2), Some(17_000 + 200 + 20_000));
+        // Searches seen in the reply only (the usage doesn't count them): the same.
+        assert_eq!(cost(Provider::OpenAi, &p, &usage(1000, 100), 2), Some(17_000 + 200 + 20_000));
+        // Missing required usage: unknown, never zero.
+        assert_eq!(cost(Provider::OpenAi, &p, &Usage { input_tokens: Some(1000), ..Usage::default() }, 2), None);
+        // Other models get no block from a user rate.
+        let rates5 = vec![UserRate { provider: "openai".into(), model: "gpt-5".into(), input: "1".into(), output: "2".into(), ..UserRate::default() }];
+        assert_eq!(price_for(Provider::OpenAi, "gpt-5", &rates5, day).unwrap().0.search_fixed_input, 0);
+        // Anthropic: cache writes stay 1.25× the user's input rate; reads default to the input rate.
+        let ra = vec![UserRate { provider: "anthropic".into(), model: "claude-sonnet-4-6".into(), input: "4".into(), output: "8".into(), ..UserRate::default() }];
+        let pa = price_for(Provider::Anthropic, "claude-sonnet-4-6", &ra, day).unwrap().0;
+        assert_eq!((pa.cache_write, pa.cached), (Some(5 * MICRO), None));
+        let u = Usage { cached_input_tokens: Some(1000), cache_write_tokens: Some(1000), ..usage(1000, 1000) };
+        assert_eq!(cost(Provider::Anthropic, &pa, &u, 0), Some(4000 + 4000 + 5000 + 8000));
+        // A long-context tier the user's rates don't price: cost above it is unknown, and a
+        // request that could pass it can't be bounded.
+        let rh = vec![UserRate { provider: "anthropic".into(), model: "claude-haiku-5-5".into(), input: "1".into(), output: "2".into(), ..UserRate::default() }];
+        let ph = price_for(Provider::Anthropic, "claude-haiku-5-5", &rh, day).unwrap().0;
+        assert_eq!((ph.long, ph.long_unpriced), (None, Some(100_000)));
+        assert_eq!(cost(Provider::Anthropic, &ph, &usage(100_000, 0), 0), Some(100_000));
+        assert_eq!(cost(Provider::Anthropic, &ph, &usage(100_001, 0), 0), None);
+        assert!(estimate(Provider::Anthropic, &ph, 98_000, 0, false).is_ok());
+        assert!(estimate(Provider::Anthropic, &ph, 99_001, 0, false).unwrap_err().contains("long-context"));
+        // The same rules on the built-in prices (the table and the rule agree).
+        for m in ["gpt-4.1-mini", "gpt-4o-mini", "gpt-4o-mini-2024-07-18"] {
+            assert_eq!(price_for(Provider::OpenAi, m, &[], day).unwrap().0.search_fixed_input, OPENAI_FIXED_SEARCH_TOKENS, "{m}");
+            assert_eq!(fixed_search_tokens(Provider::OpenAi, m), OPENAI_FIXED_SEARCH_TOKENS);
+        }
+        assert_eq!(fixed_search_tokens(Provider::OpenAi, "gpt-4.1"), 0);
+        assert_eq!(fixed_search_tokens(Provider::Compatible, "gpt-4o-mini"), 0);
+    }
+
+    #[test]
+    fn limited_search_is_refused_when_it_cant_be_bounded() {
+        let d = dir();
+        let mut b = Book::new(Some(d.join("ai-usage.json")));
+        let day = Day::new(2026, 12, 10);
+        // Anthropic search under the limit: refused with the reason; plain chat still goes.
+        let e = b.begin(&begin(Provider::Anthropic, "claude-sonnet-4-6", 100, 100, true), Some(10 * MICRO), &[], &day).unwrap_err();
+        assert!(e.contains("can't be bounded") && e.contains("without web search"), "{e}");
+        assert!(b.begin(&begin(Provider::Anthropic, "claude-sonnet-4-6", 100, 100, false), Some(10 * MICRO), &[], &day).is_ok());
+        // OpenAI gpt-4o-mini search has a documented bound: reserved.
+        let t = b.begin(&begin(Provider::OpenAi, "gpt-4o-mini", 100, 100, true), Some(10 * MICRO), &[], &day).unwrap();
+        assert!(t.reserved > 0);
+        // With the limit off, nothing is refused for cost reasons.
+        assert!(b.begin(&begin(Provider::Anthropic, "claude-sonnet-4-6", 100, 100, true), None, &[], &day).is_ok());
     }
 
     #[test]
@@ -922,14 +1073,11 @@ mod tests {
         let mut b = Book::new(Some(path.clone()));
         let day = Day::new(2026, 12, 10);
         let req = begin(Provider::OpenAi, "gpt-5-nano", 4000, 4096, false);
-        // Unknown prices are refused when the limit is on; allowed (cost unknown) when off.
+        // Unknown prices are refused when the limit is on.
         let unk = begin(Provider::OpenAi, "gpt-mystery", 10, 10, false);
         assert!(b.begin(&unk, Some(MICRO), &[], &day).unwrap_err().contains("isn't known"));
-        let t = b.begin(&unk, None, &[], &day).unwrap();
-        let c = b.finish(&t, &outcome("complete", usage(10, 10), true, None));
-        assert_eq!((c.kind, c.micro), ("unknown", None));
         // Two concurrent requests: the second can't overshoot.
-        let est = estimate(Provider::OpenAi, &price_for(Provider::OpenAi, "gpt-5-nano", &[], day.n).unwrap().0, 4000, 4096, false);
+        let est = estimate(Provider::OpenAi, &price_for(Provider::OpenAi, "gpt-5-nano", &[], day.n).unwrap().0, 4000, 4096, false).unwrap();
         let limit = est * 3 / 2;
         let t1 = b.begin(&req, Some(limit), &[], &day).unwrap();
         assert_eq!(t1.reserved, est);
@@ -944,16 +1092,17 @@ mod tests {
         // Cancelled after the provider accepted it: the reservation is kept (it may be charged).
         let c = b.finish(&t2, &outcome("cancelled", Usage::default(), true, None));
         assert_eq!((c.kind, c.micro), ("held", Some(est)));
-        // Refused before it started: not charged.
+        // A key refused (401) by OpenAI: OpenAI doesn't say it isn't billed, so it's kept.
         let t3 = b.begin(&req, Some(limit * 10), &[], &day).unwrap();
         let c = b.finish(&t3, &failed("auth", Some(401), false));
-        assert_eq!((c.kind, c.micro), ("none", Some(0)));
-        // A timeout before any reply is unclear: kept.
+        assert_eq!((c.kind, c.micro), ("held", Some(est)));
+        // Never sent: not charged.
         let t4 = b.begin(&req, Some(limit * 10), &[], &day).unwrap();
-        let c = b.finish(&t4, &failed("timeout", None, false));
-        assert_eq!(c.kind, "held");
+        let c = b.finish(&t4, &failed("connection", None, true));
+        assert_eq!((c.kind, c.micro), ("none", Some(0)));
         let s = b.summary(&day, Some(limit * 10));
-        assert_eq!((s.month.requests, s.month.unknown, s.month.held), (5, 1, 2 * est));
+        assert_eq!((s.month.requests, s.month.unknown, s.month.held), (4, 0, 2 * est));
+        assert_eq!(s.remaining, Some(limit * 10 - s.month.spend()));
         // A new month starts from nothing; the old one is kept.
         let jan = Day::new(2027, 1, 1);
         let s = b.summary(&jan, Some(limit));
@@ -967,34 +1116,37 @@ mod tests {
         let day = Day::new(2026, 12, 10);
         let req = begin(Provider::OpenAi, "gpt-5-nano", 4000, 4096, false);
         let (price, _) = price_for(Provider::OpenAi, "gpt-5-nano", &[], day.n).unwrap();
-        let est = estimate(Provider::OpenAi, &price, 4000, 4096, false);
-        let limit = est * 10;
+        let est = estimate(Provider::OpenAi, &price, 4000, 4096, false).unwrap();
+        let limit = est * 20;
         {
             let mut b = Book::new(Some(path.clone()));
-            // HTTP 5xx: the provider may have done billable work. Kept in full, whatever the body says
-            // (a body naming a rate limit doesn't establish that nothing was charged).
+            // HTTP errors from OpenAI: no documented billing outcome. Kept in full, whatever the
+            // status or body says (a body naming a rate limit doesn't establish that nothing was
+            // charged).
             for o in [
                 failed("unavailable", Some(500), false),
                 failed("rate_limited", Some(503), false),
+                failed("rate_limited", Some(429), false),
+                failed("auth", Some(401), false),
+                failed("bad_request", Some(400), false),
+                failed("redirect", Some(307), false),
+                failed("model_unavailable", Some(404), false),
                 failed("http", Some(418), false),
                 failed("timeout", Some(408), false),
                 // The connection broke after it was made: no evidence it wasn't sent.
                 failed("connection", None, false),
+                // A timeout or cut-off with partial usage: the reservation, not the partial cost.
+                Outcome { usage: usage(10, 10), ..failed("timeout", None, false) },
             ] {
                 let t = b.begin(&req, Some(limit), &[], &day).unwrap();
                 let c = b.finish(&t, &o);
                 assert_eq!((c.kind, c.micro), ("held", Some(est)), "{:?}", o.http_status);
             }
-            // Control: positive evidence it never connected (name lookup or connection refused).
+            // Confirmed pre-send failure (name lookup, connection refused, TLS handshake, curl
+            // couldn't start): released.
             let t = b.begin(&req, Some(limit), &[], &day).unwrap();
             let c = b.finish(&t, &failed("connection", None, true));
             assert_eq!((c.kind, c.micro), ("none", Some(0)));
-            // Definitive rejections before work: released.
-            for (code, s) in [("auth", 401), ("rate_limited", 429), ("bad_request", 400), ("redirect", 307), ("model_unavailable", 404)] {
-                let t = b.begin(&req, Some(limit), &[], &day).unwrap();
-                let c = b.finish(&t, &failed(code, Some(s), false));
-                assert_eq!((c.kind, c.micro), ("none", Some(0)), "{s}");
-            }
             // A successful request still reconciles to the usage it reported.
             let t = b.begin(&req, Some(limit), &[], &day).unwrap();
             let u = usage(1234, 567);
@@ -1003,18 +1155,125 @@ mod tests {
             assert!(c.micro.unwrap() < est);
             // The app stops here.
         }
-        // After a restart: the five ambiguous failures still count in full toward the limit.
+        // After a restart: the eleven ambiguous failures still count in full toward the limit.
         let mut b = Book::new(Some(path.clone()));
         let spent = cost(Provider::OpenAi, &price, &usage(1234, 567), 0).unwrap();
         let s = b.summary(&day, Some(limit));
-        assert_eq!((s.month.requests, s.month.held, s.reserved), (12, 5 * est, 0));
-        assert_eq!(s.remaining, Some(limit - 5 * est - spent));
+        assert_eq!((s.month.requests, s.month.held, s.reserved), (13, 11 * est, 0));
+        assert_eq!(s.remaining, Some(limit - 11 * est - spent));
         let held: Vec<_> = b.data.recent.iter().filter(|r| r.cost_kind == "held").map(|r| (r.status.as_str(), r.cost)).collect();
-        assert_eq!(held, vec![("error", Some(est)); 5]);
-        // A limit that would fit one more request only if the held amounts were released refuses it.
-        let tight = 5 * est + spent + est - 1;
+        assert_eq!(held, vec![("error", Some(est)); 11]);
+        // The next spending decision: a limit that would fit one more request only if the held
+        // amounts were released refuses it.
+        let tight = 11 * est + spent + est - 1;
         assert!(b.begin(&req, Some(tight), &[], &day).unwrap_err().contains("spending limit"));
         assert!(b.begin(&req, Some(tight + 1), &[], &day).is_ok());
+    }
+
+    #[test]
+    fn compatible_gateway_errors_are_never_released() {
+        // An OpenAI-compatible endpoint can be a gateway that forwarded the request before its 429
+        // or 5xx. Its requests can't be limited (no prices), so with the limit off they are
+        // recorded as unknown, never as "not charged".
+        let d = dir();
+        let mut b = Book::new(Some(d.join("ai-usage.json")));
+        let day = Day::new(2026, 12, 10);
+        let req = begin(Provider::Compatible, "llama", 100, 100, false);
+        assert!(b.begin(&req, Some(MICRO), &[], &day).unwrap_err().contains("isn't known"));
+        for o in [failed("rate_limited", Some(429), false), failed("unavailable", Some(502), false)] {
+            let t = b.begin(&req, None, &[], &day).unwrap();
+            assert_eq!(b.finish(&t, &o).kind, "unknown");
+        }
+        // Only a confirmed pre-send failure is "none".
+        let t = b.begin(&req, None, &[], &day).unwrap();
+        assert_eq!(b.finish(&t, &failed("connection", None, true)).kind, "none");
+    }
+
+    #[test]
+    fn only_documented_native_rejections_release() {
+        let d = dir();
+        let mut b = Book::new(Some(d.join("ai-usage.json")));
+        let day = Day::new(2026, 12, 10);
+        let req = begin(Provider::Gemini, "gemini-4-neon", 100, 100, false);
+        let limit = 100 * MICRO;
+        // Gemini documents HTTP 4xx errors as not billed: released.
+        for s in [400, 401, 403, 404, 429] {
+            let t = b.begin(&req, Some(limit), &[], &day).unwrap();
+            assert_eq!(b.finish(&t, &failed("x", Some(s), false)).kind, "none", "{s}");
+        }
+        // 5xx stays held (the conservative rule for every provider), as does a 4xx after a reply
+        // began, a 3xx, and the same 4xx from Anthropic or OpenAI.
+        for (p, model, o) in [
+            (Provider::Gemini, "gemini-4-neon", failed("unavailable", Some(500), false)),
+            (Provider::Gemini, "gemini-4-neon", failed("redirect", Some(302), false)),
+            (Provider::Gemini, "gemini-4-neon", Outcome { http_status: Some(429), ..outcome("error", Usage::default(), true, Some("x")) }),
+            (Provider::Anthropic, "claude-haiku-4-5", failed("rate_limited", Some(429), false)),
+            (Provider::Anthropic, "claude-haiku-4-5", failed("overloaded", Some(529), false)),
+            (Provider::OpenAi, "gpt-5-nano", failed("rate_limited", Some(429), false)),
+        ] {
+            let t = b.begin(&begin(p, model, 100, 100, false), Some(limit), &[], &day).unwrap();
+            assert_eq!(b.finish(&t, &o).kind, "held", "{p:?} {:?}", o.http_status);
+        }
+    }
+
+    #[test]
+    fn unknown_spend_blocks_the_limit_until_a_new_period() {
+        let d = dir();
+        let path = d.join("ai-usage.json");
+        let day = Day::new(2026, 12, 10);
+        let req = begin(Provider::OpenAi, "gpt-5-nano", 100, 100, false);
+        {
+            // Limit off: an interrupted reply and an unpriced model leave unknown spend.
+            let mut b = Book::new(Some(path.clone()));
+            let t = b.begin(&req, None, &[], &day).unwrap();
+            assert_eq!(b.finish(&t, &failed("timeout", None, false)).kind, "unknown");
+            let t = b.begin(&begin(Provider::OpenAi, "gpt-mystery", 10, 10, false), None, &[], &day).unwrap();
+            assert_eq!(b.finish(&t, &outcome("complete", usage(10, 10), true, None)).kind, "unknown");
+            // The app stops here.
+        }
+        // Restart, then the limit is turned on: the unknown usage isn't available budget.
+        let mut b = Book::new(Some(path.clone()));
+        let s = b.summary(&day, Some(100 * MICRO));
+        assert_eq!((s.month.unknown, s.remaining), (2, None));
+        let e = b.begin(&req, Some(100 * MICRO), &[], &day).unwrap_err();
+        assert!(e.contains("2 requests whose cost isn't known") && e.contains("Reset figures"), "{e}");
+        // Any limit, however high, and any settings: still refused.
+        assert!(b.begin(&req, Some(MAX_LIMIT_MICRO), &[], &day).is_err());
+        // An in-flight reservation (limit off now) survives the reset.
+        let inflight = b.begin(&req, None, &[], &day).unwrap();
+        b.data.pending.push(Pending { id: "x".into(), month: day.month.clone(), micro: 777, ..Pending::default() });
+        // Month rollover: the next month starts clean (December keeps its unknown amount).
+        let jan = Day::new(2027, 1, 2);
+        assert!(b.begin(&req, Some(100 * MICRO), &[], &jan).is_ok());
+        assert_eq!(b.summary(&day, None).month.unknown, 2);
+        // A confirmed reset starts a new period: earlier usage left out, reservations kept.
+        b.reset(&day).unwrap();
+        let s = b.summary(&day, Some(100 * MICRO));
+        assert_eq!((s.month.unknown, s.reserved), (0, 777));
+        assert!(b.begin(&req, Some(100 * MICRO), &[], &day).is_ok());
+        b.finish(&inflight, &outcome("complete", usage(1, 1), true, None));
+        // The rule survives a restart after the reset too (nothing unknown was carried over).
+        let mut b = Book::new(Some(path.clone()));
+        assert_eq!(b.summary(&day, None).month.unknown, 0);
+    }
+
+    #[test]
+    fn unknown_spend_after_damage_recovery_still_blocks() {
+        // A damaged file: refused until Reset; after Reset, unknown usage recorded later (limit
+        // off) blocks again.
+        let d = dir();
+        let path = d.join("ai-usage.json");
+        let day = Day::new(2026, 12, 10);
+        let req = begin(Provider::OpenAi, "gpt-5-nano", 100, 100, false);
+        std::fs::write(&path, b"{not json").unwrap();
+        let mut b = Book::new(Some(path.clone()));
+        assert_eq!(b.summary(&day, Some(MICRO)).remaining, None);
+        assert!(b.begin(&req, Some(MICRO), &[], &day).unwrap_err().contains("incomplete"));
+        b.reset(&day).unwrap();
+        let t = b.begin(&req, None, &[], &day).unwrap();
+        b.finish(&t, &failed("unavailable", Some(500), false));
+        let mut b = Book::new(Some(path.clone()));
+        assert!(b.begin(&req, Some(MICRO), &[], &day).unwrap_err().contains("cost isn't known"));
     }
 
     #[test]
@@ -1022,7 +1281,7 @@ mod tests {
         let d = dir();
         let path = d.join("ai-usage.json");
         let day = Day::new(2026, 12, 10);
-        let req = begin(Provider::OpenAi, "gpt-5-nano", 10, 10, true);
+        let req = begin(Provider::OpenAi, "gpt-4o-mini", 10, 10, true);
         {
             let mut b = Book::new(Some(path.clone()));
             let t = b.begin(&req, Some(MICRO), &[], &day).unwrap();

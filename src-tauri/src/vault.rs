@@ -467,9 +467,11 @@ pub fn check_file(v: &Vault, p: &Path) -> Result<u128, String> {
 
 /* ---------------- test hooks ---------------- */
 
-// Fault injection and lower limits for tests. In the app they only work when the process was
-// started with NOTEPADMD_TEST_HOOKS set (the desktop test harness does that); unit tests set them
-// per thread. Every use is labelled "simulated" in the test reports.
+// Fault injection and lower limits for tests. They exist only in test builds: unit tests set them
+// per thread, and an app built with the `test-hooks` feature honours them when the process was
+// started with NOTEPADMD_TEST_HOOKS set (the desktop test harness does that). A distribution build
+// (no `test-hooks`) ignores the variable entirely, so no fault — saving, searching, removing or
+// anything else — can be switched on there. Every use is labelled "simulated" in the test reports.
 #[cfg(test)]
 thread_local! {
     static TEST_FAULTS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
@@ -478,7 +480,7 @@ thread_local! {
 static TEST_FAULTS: Mutex<String> = Mutex::new(String::new());
 
 fn hooks_enabled() -> bool {
-    cfg!(test) || std::env::var_os("NOTEPADMD_TEST_HOOKS").is_some()
+    cfg!(test) || (cfg!(feature = "test-hooks") && std::env::var_os("NOTEPADMD_TEST_HOOKS").is_some())
 }
 
 fn faults() -> String {
@@ -515,8 +517,9 @@ pub(crate) fn fault(name: &str) -> Option<String> {
 /// would do it is not there, so no environment variable can turn it on.
 pub(crate) const DESTRUCTIVE_FAULTS: [&str; 8] = ["open-swap", "save_race", "copy-corrupt", "source-write", "source-add", "place-taken", "wiki-swap", "ai-source-swap"];
 
-/// Test only: sets the simulated faults and limits ("" clears them). Refused in normal use; a
-/// fault that changes files is refused in a build without the `test-hooks` feature.
+/// Test only: sets the simulated faults and limits ("" clears them). Refused in a build without the
+/// `test-hooks` feature (whatever the environment says), and in a hooks build unless the process was
+/// started with NOTEPADMD_TEST_HOOKS. The destructive-fault check below is a second line of defence.
 #[tauri::command]
 pub fn cmd_vault_test_faults(faults: String) -> Result<(), String> {
     if !hooks_enabled() {

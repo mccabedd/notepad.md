@@ -26,6 +26,26 @@ pub struct AppInfo {
     exe: String,
     /// A test build that reads update fixtures (never a distribution build).
     update_fixture: bool,
+    /// The test-only cargo features compiled into this exe (empty in a distribution build).
+    test_features: Vec<&'static str>,
+}
+
+/// The test-only cargo features in this build. A distribution build has none of them.
+fn test_features() -> Vec<&'static str> {
+    let mut v = Vec::new();
+    if cfg!(feature = "ai-fixture") {
+        v.push("ai-fixture");
+    }
+    if cfg!(feature = "test-hooks") {
+        v.push("test-hooks");
+    }
+    if cfg!(feature = "ghsync-fixture") {
+        v.push("ghsync-fixture");
+    }
+    if cfg!(feature = "update-fixture") {
+        v.push("update-fixture");
+    }
+    v
 }
 
 #[tauri::command]
@@ -34,6 +54,7 @@ pub fn cmd_app_info() -> Result<AppInfo, String> {
         version: env!("CARGO_PKG_VERSION").to_string(),
         exe: exe_path()?.to_string_lossy().to_string(),
         update_fixture: crate::updater::fixture_build(),
+        test_features: test_features(),
     })
 }
 

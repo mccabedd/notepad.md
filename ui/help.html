@@ -735,14 +735,19 @@ tags: []
             are not included. Figures are estimates from the token counts the provider reports and the
             prices built into notepad.md (with the date they were checked), or prices you enter.
           </li>
-          <li>A cost that can't be worked out is shown as unknown, never as $0. A request that was stopped, interrupted or failed in a way that doesn't show whether the provider did any work (for example a server error, a timeout or a broken connection) may still have been charged: its actual cost is shown as unknown, and the estimate reserved for it counts toward the monthly limit. The reservation is released only when the request clearly wasn't sent (the server couldn't be reached) or the provider refused it before doing any work (for example a refused key or a rate limit).</li>
+          <li>A cost that can't be worked out is shown as unknown, never as $0. A request that was stopped, interrupted or failed in a way that doesn't show whether the provider did any work (for example a server error, a timeout or a broken connection) may still have been charged: its actual cost is shown as unknown, and the estimate reserved for it counts toward the monthly limit. The reservation is released only when the request clearly wasn't sent (the server couldn't be reached) or the provider documents that such a refusal isn't billed (Google Gemini, for an HTTP 4xx error). An error code alone, such as a refused key or a rate limit from OpenAI, Anthropic or an OpenAI-compatible endpoint, doesn't show that nothing was charged, so the reservation is kept.</li>
+          <li>Prices you enter for a model replace only its rates. The provider's billing rules still apply: for example OpenAI bills a fixed 8,000 input tokens for each web search on gpt-4o-mini and gpt-4.1-mini. If a request passes a model's long-context threshold and your rates don't include long-context prices, its cost is unknown.</li>
           <li>Providers don't tell an API key how much credit is left. <strong>Open billing page</strong> opens your provider's own page.</li>
           <li>
             <strong>Monthly spending limit</strong> (off by default) stops notepad.md sending requests once
             its own estimate for the month would pass the limit. While it is on, a model without known
-            prices can't be used. It is an estimate for notepad.md only, not a cap on your account: set a
-            limit with your provider too.
+            prices can't be used, and web search is sent only when its cost has a documented upper bound
+            (OpenAI gpt-4o-mini and gpt-4.1-mini); otherwise the message is refused with the reason, and
+            you can send it without web search. It is an estimate for notepad.md only, not a cap on your
+            account: set a limit with your provider too.
           </li>
+          <li>If this month has requests of unknown cost (made while the limit was off, without prices, or after a damaged usage file), what is left of the limit can't be worked out, so requests are refused while the limit is on until next month or until you choose <strong>Reset figures</strong>.</li>
+          <li><strong>Reset figures</strong> asks first. It clears the figures and starts a new accounting period: earlier usage, including any of unknown cost, is left out of the limit even if the provider charged for it. Replies being written stay reserved. Your provider's billing page is not affected.</li>
         </ul>
       </section>
 
