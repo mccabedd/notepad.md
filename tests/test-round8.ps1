@@ -63,7 +63,8 @@ Start-Sleep -Milliseconds 1500
 $p = Pt "edLayer().querySelector('.spell-err').getClientRects()[0]"
 Click $p.x $p.y 'right'; Start-Sleep -Milliseconds 1200
 $r = J "return [...ctxMenu.querySelectorAll('.ctx-label')].map(e=>e.textContent).join('|')"
-T 'Misspelt word right-click shows suggestions' $r ($r -like 'misspelled*Add "mispeled" to dictionary|Ignore|Translate')
+# v2.3.0 Stage 3 (008/009): the spell menu now also carries Cut, Copy, Paste and Select All, with Translate last.
+T 'Misspelt word right-click shows suggestions' $r ($r -like 'misspelled*Add "mispeled" to dictionary|Ignore|Cut|Copy|Paste|Select All|Translate')
 $p = Pt "[...ctxMenu.querySelectorAll('button')].find(b=>b.textContent.trim()==='misspelled').getBoundingClientRect()"
 Click $p.x $p.y; Start-Sleep -Milliseconds 300
 $r = J "return JSON.stringify(editor.value)"

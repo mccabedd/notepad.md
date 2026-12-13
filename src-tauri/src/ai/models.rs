@@ -39,6 +39,21 @@ pub struct Entry {
     pub fetched_at: u64,
     pub models: Vec<Model>,
     pub truncated: bool,
+    /// Entries the provider sent in the last good list (before invalid and duplicate IDs).
+    pub received: u64,
+    /// The provider hinted at more models it documents no way to fetch (see `Discovery::more_hint`).
+    pub more_hint: bool,
+    /// Why the last good list stopped (`providers::Stop::id`); "" in a cache written before v2.3.0
+    /// stage 1's corrective pass (the reason wasn't recorded).
+    pub stop: String,
+    /// Pages fetched, and what was left out of them: entries without a usable ID, repeats, and
+    /// entries not examined once the cap was reached.
+    pub pages: u64,
+    pub unusable: u64,
+    pub duplicates: u64,
+    pub unexamined: u64,
+    /// The failed later page's message (stop "page_failed").
+    pub page_error: String,
     /// When the last attempt started, good or not.
     pub last_attempt: u64,
     pub last_error: Option<StoredError>,
@@ -139,6 +154,14 @@ pub fn record(c: &mut Cache, profile: &str, endpoint: &str, key_generation: u64,
             e.fetched_at = started.max(1);
             e.models = d.models.clone();
             e.truncated = d.truncated;
+            e.received = d.received as u64;
+            e.more_hint = d.more_hint;
+            e.stop = d.stop.id().to_string();
+            e.pages = d.pages as u64;
+            e.unusable = d.unusable as u64;
+            e.duplicates = d.duplicates as u64;
+            e.unexamined = d.unexamined as u64;
+            e.page_error = d.page_error.as_ref().map(|x| x.message.clone()).unwrap_or_default();
             e.last_error = None;
             e.failures = 0;
         }
@@ -214,7 +237,7 @@ pub fn selection(model: &str, manual: bool, entry: Option<&Entry>) -> Selection 
         Some(e) if e.models.iter().any(|m| m.id == model) => Selection::Available,
         _ if manual => Selection::Manual,
         // A cut-short list can't prove a model is gone.
-        Some(e) if e.truncated => Selection::Unverified,
+        Some(e) if e.truncated || e.more_hint => Selection::Unverified,
         Some(_) => Selection::Missing,
         None => Selection::Unverified,
     }
@@ -229,7 +252,18 @@ mod tests {
     }
 
     fn ok(ids: &[&str]) -> Result<Discovery, DiscoveryError> {
-        Ok(Discovery { models: ids.iter().map(|i| m(i, Some(true))).collect(), truncated: false })
+        Ok(Discovery {
+            models: ids.iter().map(|i| m(i, Some(true))).collect(),
+            truncated: false,
+            received: ids.len(),
+            more_hint: false,
+            stop: crate::ai::providers::Stop::Complete,
+            pages: 1,
+            unusable: 0,
+            duplicates: 0,
+            unexamined: 0,
+            page_error: None,
+        })
     }
 
     fn err(code: &str) -> Result<Discovery, DiscoveryError> {
@@ -292,6 +326,10 @@ mod tests {
         assert_eq!(selection("retired", true, e), Selection::Manual);
         assert_eq!(selection("a", true, e), Selection::Available);
         c.profiles.get_mut("openai").unwrap().truncated = true;
+        assert_eq!(selection("retired", false, scoped(&c, "openai", "e", 1)), Selection::Unverified);
+        // v2.3.0 (001): a list the provider hinted is incomplete can't show a model as missing.
+        c.profiles.get_mut("openai").unwrap().truncated = false;
+        c.profiles.get_mut("openai").unwrap().more_hint = true;
         assert_eq!(selection("retired", false, scoped(&c, "openai", "e", 1)), Selection::Unverified);
         // A failed first fetch is no list.
         let mut c = Cache::default();

@@ -108,12 +108,44 @@ fn search_skips_hidden_folders() {
     assert_eq!(names(&t.0, &HiddenFolders::default()), (all(&["a.md", "b.md", "c.md", "d.md", "top.md"]), 0));
     // Listed paths match whatever the case, slashes or trailing separator.
     let listed = format!("{}/COPILOT/", t.0.to_string_lossy().replace('\\', "/"));
-    let h = HiddenFolders { paths: [hidden_key(&listed)].into_iter().collect(), dots: false };
+    let h = HiddenFolders { paths: [hidden_key(&listed)].into_iter().collect(), dots: false, files: Default::default() };
     assert_eq!(names(&t.0, &h), (all(&["a.md", "c.md", "d.md", "top.md"]), 1));
-    let h = HiddenFolders { paths: h.paths, dots: true };
+    let h = HiddenFolders { paths: h.paths, dots: true, files: Default::default() };
     assert_eq!(names(&t.0, &h), (all(&["a.md", "top.md"]), 3));
     // The scope itself is always searched, even when it is hidden.
     assert_eq!(names(&t.0.join("Copilot"), &h), (all(&["b.md"]), 0));
+}
+
+#[test]
+fn search_skips_hidden_files_by_exact_path_only() {
+    // v2.3.0 018: single files, exact normalized path; no prefix, no pattern, no other folder.
+    let t = TempDir::new("hidefiles");
+    t.file("a.md", "needle");
+    t.file("a.md.txt", "needle");
+    t.file("Sub/a.md", "needle");
+    t.file("Sp ace/Ünï 日本.md", "needle");
+    t.file("Deep/In/x.md", "needle");
+    let v = t.vault();
+    let names = |h: &HiddenFolders| {
+        let token = AtomicBool::new(false);
+        let mut hits = vec![];
+        let d = search(&v, &t.0, "needle", true, &token, limits(), h, |x| hits.extend(x));
+        let mut n: Vec<String> = hits.into_iter().filter(|x| !x.dir).map(|x| x.path.replace(&*t.0.to_string_lossy(), "")).collect();
+        n.sort();
+        (n, d.hidden)
+    };
+    let all = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let base = t.0.to_string_lossy().to_string();
+    // Listed with forward slashes and other case: still the same file.
+    let f = |rel: &str| hidden_key(&format!("{}/{}", base.replace('\\', "/"), rel).to_uppercase());
+    let h = HiddenFolders { files: [f("a.md"), f("Sp ace/Ünï 日本.md"), f("Gone/missing.md")].into_iter().collect(), ..Default::default() };
+    assert_eq!(names(&h), (all(&["\\Deep\\In\\x.md", "\\Sub\\a.md", "\\a.md.txt"]), 2));
+    // A folder path in the file list hides nothing (files only), and a file prefix hides nothing.
+    let h = HiddenFolders { files: [f("Sub"), f("a")].into_iter().collect(), ..Default::default() };
+    assert_eq!(names(&h).1, 0);
+    // A hidden file inside a hidden folder: the folder hides it anyway (counted once, as the folder).
+    let h = HiddenFolders { paths: [hidden_key(&format!("{base}\\Deep"))].into_iter().collect(), files: [f("Deep/In/x.md")].into_iter().collect(), ..Default::default() };
+    assert_eq!(names(&h), (all(&["\\Sp ace\\Ünï 日本.md", "\\Sub\\a.md", "\\a.md", "\\a.md.txt"]), 1));
 }
 
 #[test]

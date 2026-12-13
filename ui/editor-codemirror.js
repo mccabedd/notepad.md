@@ -642,6 +642,29 @@ if (facade && facade.isCodeMirror) {
     posAtDOM(node) {
       return view.posAtDOM(node);
     },
+    /** v2.3.0 (008/009): is the screen point (x, y) over selected text? Measured on the text the
+     *  selection covers (only the part drawn on screen), so a click beside it does not count. */
+    selectionHit(x, y) {
+      for (const sr of view.state.selection.ranges) {
+        if (sr.empty) continue;
+        for (const vr of view.visibleRanges) {
+          const a = Math.max(sr.from, vr.from);
+          const b = Math.min(sr.to, vr.to);
+          if (a >= b) continue;
+          try {
+            const s = view.domAtPos(a);
+            const e = view.domAtPos(b);
+            const r = document.createRange();
+            r.setStart(s.node, s.offset);
+            r.setEnd(e.node, e.offset);
+            for (const c of r.getClientRects()) if (c.width > 0 && x >= c.left && x <= c.right && y >= c.top && y <= c.bottom) return true;
+          } catch (err) {
+            /* a position CodeMirror has not drawn: not under the pointer */
+          }
+        }
+      }
+      return false;
+    },
     /** Line (0-based) shown at screen height `clientY`. */
     lineAtClientY(clientY) {
       return view.state.doc.lineAt(view.lineBlockAtHeight(clientY - view.documentTop).from).number - 1;

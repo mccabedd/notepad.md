@@ -424,7 +424,7 @@ function vaultFlatten() {
     for (const k of n.children) {
       const c = vault.nodes.get(k);
       if (!c) continue;
-      const hid = vaultIsHiddenFolder(c);
+      const hid = vaultIsHiddenFolder(c) || vaultIsHiddenFile(c);
       if (hid && !show) continue;
       rows.push({ kind: 'node', key: k, depth: c.depth, dim: dim || hid });
       if (c.dir && !c.link && vault.expanded.has(k)) walk(c, dim || hid);
@@ -545,6 +545,7 @@ function vaultRenderWindow() {
       if (r.dim) {
         el.classList.add('vault-hidden');
         if (vaultIsHiddenFolder(n)) el.title = 'Hidden folder (shown because Show Hidden Folders is on)';
+        else if (vaultIsHiddenFile(n)) el.title = 'Hidden file (shown because Show Hidden Folders is on)';
       }
       if (n.key === vault.selKey) {
         el.classList.add('selected');
@@ -1353,6 +1354,9 @@ function vaultShowMenu(n, x, y) {
         'sep',
         { label: 'Show in system explorer', action: () => vaultReveal(n.path) },
         'sep',
+        vaultHideFileMenuItem(n),
+        vaultShowHiddenMenuItem(),
+        'sep',
         { label: 'Rename', gesture: 'F2', action: () => vaultStartRename(n) },
         { label: 'Delete', icon: '✕', gesture: 'Del', action: () => vaultDelete(n) },
       ];
@@ -1822,7 +1826,7 @@ async function vaultRunSearch() {
   vault.search.scope = scope;
   try {
     const hide = !settings.vaultShowHidden;
-    const done = await vinvoke('cmd_vault_search', { scope, query, mode, gen, hidden: hide ? settings.vaultHidden : [], hideDots: hide && !!settings.vaultHideDots });
+    const done = await vinvoke('cmd_vault_search', { scope, query, mode, gen, hidden: hide ? settings.vaultHidden : [], hideDots: hide && !!settings.vaultHideDots, hiddenFiles: hide ? settings.vaultHiddenFiles || [] : [] });
     if (gen !== vault.search.gen) return;
     vault.search.done = done;
     if (done && done.query_error) vault.search.error = done.error || 'This search can’t be run.';
@@ -2270,11 +2274,11 @@ function vaultHideMenuItem(n) {
 
 function vaultShowHiddenMenuItem() {
   const on = !!settings.vaultShowHidden;
-  const n = (settings.vaultHidden || []).length;
+  const n = (settings.vaultHidden || []).length + (settings.vaultHiddenFiles || []).length;
   return {
     label: 'Show Hidden Folders',
     icon: on ? '✓' : '',
-    title: on ? 'Hidden folders are shown dimmed; click to hide them again' : 'Show the folders you hid, dimmed' + (n ? ' (' + n + ' hidden)' : ''),
+    title: on ? 'Hidden folders and files are shown dimmed; click to hide them again' : 'Show the folders and files you hid, dimmed' + (n ? ' (' + n + ' hidden)' : ''),
     action: () => vaultSetShowHidden(!on),
   };
 }
@@ -2298,11 +2302,89 @@ function vaultSetShowHidden(on) {
   vaultHiddenChanged();
 }
 
+/* ---------- hidden files (v2.3.0 018) ----------
+ * Single files hidden the same way as folders: left out of the tree, Vault search and the AI's
+ * Vault search unless Show Hidden Folders is on (then dimmed). Matched by exact full path (case and
+ * slashes aside), never by name, prefix or pattern. Kept in notepad.md's settings only: nothing on
+ * disk, in Git, .gitignore or GitHub Sync changes. A file chosen for the AI by name is still
+ * allowed, labelled hidden. */
+
+let vaultHiddenFileKeys = null;
+let vaultHiddenFilesFrom = null;
+
+function vaultHiddenFileSet() {
+  if (vaultHiddenFilesFrom !== settings.vaultHiddenFiles) {
+    vaultHiddenFilesFrom = settings.vaultHiddenFiles;
+    vaultHiddenFileKeys = new Set((settings.vaultHiddenFiles || []).map((p) => vkey(vNorm(p))));
+  }
+  return vaultHiddenFileKeys;
+}
+
+function vaultIsHiddenFile(n) {
+  return !!n && !n.dir && vaultHiddenFileSet().has(n.key);
+}
+
+function vaultHideFileMenuItem(n) {
+  if (vaultIsHiddenFile(n)) return { label: 'Unhide File', action: () => vaultSetHiddenFile(n.path, false) };
+  return { label: 'Hide File', action: () => vaultSetHiddenFile(n.path, true) };
+}
+
+function vaultSetHiddenFile(path, hide) {
+  const k = vkey(vNorm(path));
+  const list = (settings.vaultHiddenFiles || []).filter((p) => vkey(vNorm(p)) !== k);
+  if (hide) list.push(vNorm(path));
+  settings.vaultHiddenFiles = list;
+  scheduleSessionSave();
+  if (hide && !settings.vaultShowHidden) {
+    if (vault.selKey === k) vault.selKey = null;
+    const name = vNorm(path).split('\\').pop();
+    showToast('"' + name + '" is hidden. Right-click the tree and choose Show Hidden Folders to see it again.', 4000);
+  }
+  vaultHiddenChanged();
+  vaultRenderHiddenFiles();
+}
+
+/** Settings > General > Vault: the hidden files, each with Unhide; ones no longer there say so. */
+function vaultRenderHiddenFiles() {
+  const box = document.getElementById('vault-hidden-files');
+  if (!box) return;
+  box.textContent = '';
+  const list = settings.vaultHiddenFiles || [];
+  const head = document.getElementById('vault-hidden-files-head');
+  if (head) head.textContent = list.length ? 'Hidden files (' + list.length + ')' : 'Hidden files: none';
+  const states = [];
+  for (const p of list) {
+    const row = document.createElement('li');
+    const name = document.createElement('span');
+    name.className = 'vault-hidden-file-path';
+    name.textContent = p;
+    name.title = p;
+    row.appendChild(name);
+    const st = document.createElement('span');
+    st.className = 'note vault-hidden-file-state';
+    row.appendChild(st);
+    states.push(st);
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = 'Unhide';
+    b.setAttribute('aria-label', 'Unhide ' + p);
+    b.addEventListener('click', () => vaultSetHiddenFile(p, false));
+    row.appendChild(b);
+    box.appendChild(row);
+  }
+  if (list.length)
+    invoke('cmd_file_stat', { paths: list.map(vNorm) })
+      .then((r) => (r || []).forEach((s, i) => { if (!s && states[i] && states[i].isConnected) states[i].textContent = '(not found: moved or deleted)'; }))
+      .catch(() => {});
+}
+
 /** The tree (and a search already shown, which is run again) follow a change to what is hidden. */
 function vaultHiddenChanged() {
+  if (typeof acCtxHiddenChanged === 'function') acCtxHiddenChanged();
   if (vault.state !== 'ok') return;
   renderVault();
-  if (vault.search.active && !vault.search.running && vault.search.query) vaultRunSearch();
+  // A search still running was started with the old list: it is stopped and run again (018).
+  if (vault.search.active && vault.search.query) vaultRunSearch();
 }
 
 /* ---------- Vault bookmarks (files and folders, not line bookmarks) ---------- */

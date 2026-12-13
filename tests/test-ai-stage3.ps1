@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Exe = "$PSScriptRoot\..\src-tauri\target\release\notepad-md.exe",
     # The test-only build (cargo feature ai-fixture): the native providers' requests go to
     # NOTEPADMD_AI_FIXTURE_URL (a loopback address). Part B is reported as not run without it.
@@ -238,28 +238,32 @@ try {
 
     # X01 None is the default: nothing from the document is sent, no preamble, no markers.
     $r = J "$Q return JSON.stringify([acCtx.mode, E('ai-ctx-mode').value, ai.view.config.defaultContext, E('ai-ctx-summary').textContent, E('ai-ctx-toggle').hidden, [...E('ai-ctx-mode').options].map(o => o.value)])"
-    T 'X01 Context starts at None (Settings default None); the picker offers the six modes' $r ($r -eq '["none","none","none","Nothing from your documents is sent.",true,["none","selection","document","tabs","vaultFiles","vaultSearch"]]')
+    T 'X01 Context starts at None (Settings default None); the picker offers the five modes (v2.3.0 Stage C, REF-17: Selection is now Include selected text only under Current document)' $r ($r -eq '["none","none","none","Nothing from your documents is sent.",true,["none","document","tabs","vaultFiles","vaultSearch"]]')
     Mock-Reset
     $r = J "$Q await send('Hello with none'); await idle(); return JSON.stringify([last().state, (aiChat.conv.messages[aiChat.conv.messages.length - 2].sources || []).length])"
     $b = Body
     T 'X01 None: the request holds no document text, no source markers and no sources preamble' "$r / zq=[$($b.Zq)] blocks=$($b.Blocks.Count) preamble=$($b.System.Contains($PRE)) user='$($b.User)'" ($r -eq '["complete",0]' -and $b.Zq -eq '' -and $b.Blocks.Count -eq 0 -and -not $b.Raw.Contains('<<<BEGIN') -and -not $b.System.Contains($PRE) -and $b.User -eq 'Hello with none')
 
     # X02 Selection: only the selected text; the editor keeps its selection when the chat box has focus.
+    # v2.3.0 Stage C: the legacy 'selection' mode maps to Current document + Include selected text only; with no
+    # selection yet the send is blocked with the new note.
     $r = J "$Q acCtxSetMode('selection'); await pause(300); const s0 = E('ai-ctx-summary').textContent; editor.focus(); lastFocused = 'editor'; const v = editor.value; const i = v.indexOf('ZQSEL'); const j = v.indexOf('\n', i); editor.setSelectionRange(i, j); editor.dispatchEvent(new Event('select')); await pause(400); E('ai-input').focus(); await ready(); const s = shown(); return JSON.stringify([s0, s.length, s[0] && s[0].part, s[0] && s[0].text, s[0] && s[0].unsaved, E('ai-ctx-summary').textContent.startsWith('Sending 1 source')])"
-    T 'X02 Selection: the preview shows exactly the selected text, labelled selection' $r ($r -eq '["Select some text in the editor first.",1,"selection","ZQSEL selected words here",false,true]')
+    T 'X02 Selection: the preview shows exactly the selected text, labelled selection' $r ($r -eq '["Select text in the document, or turn off Include selected text only.",1,"selection","ZQSEL selected words here",false,true]')
     Mock-Reset
     $r = J "$Q await send('Explain this'); await idle(); const u = aiChat.conv.messages[aiChat.conv.messages.length - 2]; return JSON.stringify([last().state, u.sources.map(s => s.label + ':' + s.kind + ':' + s.part), last().sources.length])"
     $b = Body
     T 'X02 Selection: the request holds only the selection, in one marked source, after the preamble' "$r / zq=[$($b.Zq)] blocks=$($b.Blocks.Count) head='$($b.Blocks[0].Head)'" ($r -eq '["complete",["S1:editor:selection"],1]' -and $b.Zq -eq 'ZQSEL' -and $b.Blocks.Count -eq 1 -and $b.Blocks[0].Text -ceq 'ZQSEL selected words here' -and $b.Blocks[0].Head -eq 'doc.md | selection' -and $b.System.StartsWith('The user may attach sources') -and $b.User.EndsWith("My message:`nExplain this"))
 
     # X03 Current document, with unsaved changes: the text in the editor (not the file) is sent, marked unsaved.
-    $r = J "$Q acCtxSetMode('document'); editor.focus(); lastFocused = 'editor'; editor.setSelectionRange(editor.value.length, editor.value.length); editor.value = editor.value + '\nZQUNSAVED added line\n'; editor.dispatchEvent(new Event('input', { bubbles: true })); await pause(400); E('ai-input').focus(); await ready(); const s = shown(); acCtx.open = true; acCtxRender(); const li = E('ai-ctx-list').querySelector('.ai-ctx-item'); const pre = li.querySelector('pre'); return JSON.stringify([s.length, s[0].part, s[0].unsaved, s[0].text.includes('ZQUNSAVED'), getActive().dirty, li.querySelector('.ai-ctx-meta').textContent.includes('unsaved'), pre.textContent === s[0].text, pre.children.length, E('ai-ctx-toggle').getAttribute('aria-expanded')])"
+    # v2.3.0 Stage C: selected text only (from the legacy Selection above) stays chosen until it is turned off
+    # explicitly, so the switch to the whole document unticks it, as a user would.
+    $r = J "$Q acCtxSetMode('document'); const so = E('ai-ctx-selonly'); so.checked = false; so.dispatchEvent(new Event('change')); await pause(200); editor.focus(); lastFocused = 'editor'; editor.setSelectionRange(editor.value.length, editor.value.length); editor.value = editor.value + '\nZQUNSAVED added line\n'; editor.dispatchEvent(new Event('input', { bubbles: true })); await pause(400); E('ai-input').focus(); await ready(); const s = shown(); acCtx.open = true; acCtxRender(); const li = E('ai-ctx-list').querySelector('.ai-ctx-item'); const pre = li.querySelector('pre'); return JSON.stringify([s.length, s[0].part, s[0].unsaved, s[0].text.includes('ZQUNSAVED'), getActive().dirty, li.querySelector('.ai-ctx-meta').textContent.includes('unsaved'), pre.textContent === s[0].text, pre.children.length, E('ai-ctx-toggle').getAttribute('aria-expanded')])"
     T 'X03 Current document: the preview shows the unsaved editor text, labelled unsaved, as plain text' $r ($r -eq '[1,"document",true,true,true,true,true,0,"true"]')
     Mock-Reset
-    $r = J "$Q await send('Summarise it @cite'); await idle(); const m = last(); const body = lastBody(); const code = body.querySelector('code'); const u = E('ai-log').querySelector('.ai-msg[data-id=' + JSON.stringify(aiChat.conv.messages[aiChat.conv.messages.length - 2].id) + ']'); window.__docReply = m.id; return JSON.stringify([m.state, cites(body), body.textContent.includes('[S2]') && body.textContent.includes('[S9]'), code && code.textContent, code && code.querySelectorAll('button').length, cites(u.querySelector('.ai-sources'))])"
+    $r = J "$Q await send('Summarise it @cite'); await idle(); const m = last(); const body = lastBody(); const code = body.querySelector('code'); const u = E('ai-log').querySelector('.ai-msg[data-id=' + JSON.stringify(aiChat.conv.messages[aiChat.conv.messages.length - 2].id) + ']'); window.__docReply = m.id; return JSON.stringify([m.state, cites(body), body.textContent.includes('[S2]') && body.textContent.includes('[S9]'), code && code.textContent, code && code.querySelectorAll('button').length, u.querySelectorAll('.ai-sources').length])"
     $b = Body
     T 'X03 Current document: the request holds the unsaved text, marked unsaved' "zq=[$($b.Zq)] head='$($b.Blocks[0].Head)'" ($b.Zq -eq 'ZQDOCA,ZQDOCB,ZQSEL,ZQUNSAVED' -and $b.Blocks.Count -eq 1 -and $b.Blocks[0].Head -eq 'doc.md | document, unsaved')
-    T 'X03 Citations: [S1] becomes a source button; [S2] and [S9] (not attached) stay text; code is left alone; the question shows its sources' $r ($r -eq '["complete",["S1"],true,"[S1]",0,["S1"]]')
+    T 'X03 Citations: [S1] becomes a source button; [S2] and [S9] (not attached) stay text; code is left alone; the question lists no sources (v2.3.0 012)' $r ($r -eq '["complete",["S1"],true,"[S1]",0,0]')
     $h = Get-FileHash "$work\doc.md" -Algorithm SHA256
     T 'X03 The file on disk is unchanged (nothing saved)' ($hash0 -match [regex]::Escape("doc.md=$($h.Hash)")) ($hash0 -match [regex]::Escape("doc.md=$($h.Hash)"))
 
@@ -306,7 +310,7 @@ try {
     $r = J "$Q window.__pwned = 0; acCtxSetMode('vaultSearch'); E('ai-ctx-query').value = 'needle'; const t0 = performance.now(); await acCtxSearch(); await until(() => !acCtx.search.running); const ms = Math.round(performance.now() - t0); await ready(); const s = shown(); acCtx.open = true; acCtxRender(); const list = E('ai-ctx-list'); return JSON.stringify([acCtx.search.found.map(f => f.rel).slice(0, 3), acCtx.search.found.length, acCtx.search.found.some(f => /Private|obsidian|Linked/.test(f.rel)), acCtx.search.note, s.length, list.querySelectorAll('img,script,a,iframe').length, window.__pwned, [...list.querySelectorAll('pre')].some(p => p.textContent.includes('<script>')), ms])"
     $o = $r | ConvertFrom-Json
     T 'X07 Search: plan.md (5 matches) then inj.md (3), then fillers; 8 attached; nothing from Private, .obsidian or the junction' $r (($o[0] -join ',') -eq 'Projects\plan.md,Notes\inj.md,Filler\f0001.md' -and $o[1] -eq 8 -and $o[2] -eq $false -and $o[4] -eq 8)
-    T 'X07 The search note says how many matched and that hidden folders were left out' "$($o[3])" ("$($o[3])" -match '^253 files matched, top 8 attached \(hidden folders left out\)$')
+    T 'X07 The search note says how many matched and that hidden items were left out (v2.3.0 018)' "$($o[3])" ("$($o[3])" -match '^253 files matched, top 8 attached \(hidden items left out\)$')
     T 'X07 Injected markup in a source is shown as text in the preview: no elements, nothing runs' $r ($o[5] -eq 0 -and $o[6] -eq 0 -and $o[7] -eq $true)
     M 'AI Vault search, 250+ files (Enter to results)' "$($o[8]) ms"
     Mock-Reset

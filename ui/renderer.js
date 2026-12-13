@@ -2124,6 +2124,9 @@ function replacePreviewRange(range, text) {
 /* ---------- context menu (spelling, tabs, Advanced find rows) ---------- */
 
 let subMenuEl = null;
+// v2.3.0 (009): keyboard use of the menus. Focus stays where it was (the editor or the preview), so
+// the selection is untouched; the item chosen with the keys is only marked (.kbd), as with hover.
+let ctxReturnFocus = null;
 
 function hideContextMenu() {
   ctxMenu.classList.add('hidden');
@@ -2139,10 +2142,12 @@ function hideContextMenu() {
  */
 function buildMenu(el, items, isSub) {
   el.innerHTML = '';
+  el.setAttribute('role', 'menu');
   for (const item of items) {
     if (item === 'sep') {
       const sep = document.createElement('div');
       sep.className = 'ctx-sep';
+      sep.setAttribute('role', 'separator');
       el.appendChild(sep);
       continue;
     }
@@ -2154,8 +2159,11 @@ function buildMenu(el, items, isSub) {
       continue;
     }
     const b = document.createElement('button');
+    b.setAttribute('role', 'menuitem');
+    b.tabIndex = -1;
     const icon = document.createElement('span');
     icon.className = 'ctx-icon';
+    icon.setAttribute('aria-hidden', 'true');
     if (item.dot) icon.innerHTML = '<span class="ctx-dot bm-' + item.dot + '"></span>';
     else icon.textContent = item.icon || '';
     const label = document.createElement('span');
@@ -2168,8 +2176,11 @@ function buildMenu(el, items, isSub) {
     if (item.bold) b.classList.add('bold');
     if (item.disabled) b.disabled = true;
     b.addEventListener('mousedown', (e) => e.preventDefault());
+    b.addEventListener('mouseenter', () => ctxMark(el, b));
     if (item.submenu) {
       b._submenu = item.submenu;
+      b.setAttribute('aria-haspopup', 'menu');
+      b.setAttribute('aria-expanded', 'false');
       const open = () => openSubMenu(b, item.submenu);
       b.addEventListener('mouseenter', open);
       b.addEventListener('click', open);
@@ -2186,6 +2197,8 @@ function buildMenu(el, items, isSub) {
 
 function closeSubMenu() {
   if (subMenuEl) {
+    const a = ctxMenu.querySelector('button[aria-expanded="true"]');
+    if (a) a.setAttribute('aria-expanded', 'false');
     subMenuEl.remove();
     subMenuEl = null;
   }
@@ -2200,6 +2213,7 @@ function openSubMenu(anchor, items) {
   subMenuEl._items = items;
   doc.body.appendChild(subMenuEl);
   buildMenu(subMenuEl, items, true);
+  anchor.setAttribute('aria-expanded', 'true');
   const r = anchor.getBoundingClientRect();
   const w = subMenuEl.offsetWidth;
   const h = subMenuEl.offsetHeight;
@@ -2212,6 +2226,8 @@ function openSubMenu(anchor, items) {
 /** doc: the window the menu opens in (the main one, or the Advanced Find pop-out). */
 function showContextMenu(x, y, items, doc = document) {
   hideContextMenu();
+  const act = doc.activeElement;
+  if (act && act !== doc.body && !contextMenuContains(act)) ctxReturnFocus = act;
   if (ctxMenu.ownerDocument !== doc) doc.body.appendChild(ctxMenu);
   const win = doc.defaultView || window;
   buildMenu(ctxMenu, items, false);
@@ -2226,8 +2242,174 @@ function contextMenuContains(target) {
   return ctxMenu.contains(target) || (subMenuEl && subMenuEl.contains(target));
 }
 
-async function showSpellMenu(x, y, word, replace, extra) {
+/** Marks `b` as the item the keys act on in menu `el` (hover marks it too). */
+function ctxMark(el, b) {
+  for (const x of el.querySelectorAll(':scope > button.kbd')) x.classList.remove('kbd');
+  if (b) b.classList.add('kbd');
+}
+
+/**
+ * v2.3.0 (009): the keys in an open right-click menu: Up/Down/Home/End move, Right or Enter opens a
+ * submenu, Left or Escape closes it, Enter/Space choose, Escape closes the menu and focus stays (or
+ * goes back) where it was. Returns true when the key was the menu's.
+ */
+function contextMenuKey(e) {
+  if (ctxMenu.classList.contains('hidden')) return false;
+  const keys = ['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Home', 'End', 'Enter', ' ', 'Escape', 'Tab'];
+  if (!keys.includes(e.key) || e.ctrlKey || e.altKey || e.metaKey) return false;
+  const inSub = !!(subMenuEl && subMenuEl.querySelector(':scope > button.kbd'));
+  const el = inSub ? subMenuEl : ctxMenu;
+  const btns = [...el.querySelectorAll(':scope > button:not(:disabled)')];
+  const cur = el.querySelector(':scope > button.kbd');
+  const i = btns.indexOf(cur);
+  const move = (j) => {
+    if (!btns.length) return;
+    const b = btns[(j + btns.length) % btns.length];
+    ctxMark(el, b);
+    b.scrollIntoView({ block: 'nearest' });
+  };
+  const enterSub = (b) => {
+    openSubMenu(b, b._submenu);
+    const first = subMenuEl && subMenuEl.querySelector(':scope > button:not(:disabled)');
+    if (first) ctxMark(subMenuEl, first);
+  };
+  switch (e.key) {
+    case 'ArrowDown':
+    case 'Tab':
+      move(i < 0 ? 0 : e.key === 'Tab' && e.shiftKey ? i - 1 : i + 1);
+      break;
+    case 'ArrowUp':
+      move(i < 0 ? btns.length - 1 : i - 1);
+      break;
+    case 'Home':
+      move(0);
+      break;
+    case 'End':
+      move(btns.length - 1);
+      break;
+    case 'ArrowRight':
+      if (cur && cur._submenu) enterSub(cur);
+      break;
+    case 'ArrowLeft':
+      if (inSub) {
+        const anchor = ctxMenu.querySelector('button[aria-expanded="true"]');
+        closeSubMenu();
+        if (anchor) ctxMark(ctxMenu, anchor);
+      }
+      break;
+    case 'Enter':
+    case ' ':
+      if (cur && cur._submenu) enterSub(cur);
+      else if (cur) cur.click();
+      break;
+    case 'Escape':
+      if (inSub) {
+        const anchor = ctxMenu.querySelector('button[aria-expanded="true"]');
+        closeSubMenu();
+        if (anchor) ctxMark(ctxMenu, anchor);
+      } else {
+        hideContextMenu();
+        const back = ctxReturnFocus;
+        ctxReturnFocus = null;
+        if (back && back.isConnected && document.activeElement !== back) back.focus({ preventScroll: true });
+      }
+      break;
+  }
+  e.preventDefault();
+  e.stopPropagation();
+  return true;
+}
+
+/** v2.3.0 (008): is the point over the preview's own selected text? */
+function previewSelectionHit(x, y) {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
+  const r = sel.getRangeAt(0);
+  if (!preview.contains(r.commonAncestorContainer)) return false;
+  return pointInRects(x, y, [...r.getClientRects()].filter((c) => c.width > 0));
+}
+
+/**
+ * v2.3.0 (009): Cut, Copy, Paste and Select All for the app's own right-click menus in the editor
+ * and the preview (the spelling menu), acting as WebView2's own menu does: on the selection that was
+ * there when the menu opened. The editor's edits are typed in (undo keeps them); a read-only preview
+ * offers Copy and Select All only.
+ */
+function standardEditItems(where) {
+  const inEditor = where === 'editor';
+  const editable = inEditor || preview.getAttribute('contenteditable') === 'true';
+  let s = 0;
+  let e = 0;
+  let range = null;
+  let text = '';
+  if (inEditor) {
+    s = editor.selectionStart;
+    e = editor.selectionEnd;
+    text = editor.value.slice(s, e);
+  } else {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount && !sel.isCollapsed && preview.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+      range = sel.getRangeAt(0).cloneRange();
+      text = sel.toString();
+    }
+  }
+  const restore = () => {
+    if (inEditor) return;
+    preview.focus({ preventScroll: true });
+    if (range) {
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+  };
+  const put = (t) => {
+    if (inEditor) replaceEditorRange(s, e, t);
+    else {
+      restore();
+      if (t) document.execCommand('insertText', false, t);
+      else document.execCommand('delete');
+    }
+  };
+  return [
+    {
+      label: 'Cut',
+      gesture: 'Ctrl+X',
+      disabled: !text || !editable,
+      action: async () => {
+        await clipboard.writeText(text);
+        put('');
+      },
+    },
+    { label: 'Copy', gesture: 'Ctrl+C', disabled: !text, action: () => clipboard.writeText(text) },
+    {
+      label: 'Paste',
+      gesture: 'Ctrl+V',
+      disabled: !editable,
+      action: async () => {
+        const t = await clipboard.readText();
+        if (t) put(t);
+      },
+    },
+    {
+      label: 'Select All',
+      gesture: 'Ctrl+A',
+      action: () => {
+        if (inEditor) {
+          editor.focus();
+          editor.setSelectionRange(0, editor.value.length);
+        } else {
+          preview.focus({ preventScroll: true });
+          window.getSelection().selectAllChildren(preview);
+        }
+      },
+    },
+  ];
+}
+
+async function showSpellMenu(x, y, word, replace, extra, std) {
   const tail = ['sep', { label: 'Add "' + word + '" to dictionary', icon: '+', action: () => addUserWord(word) }, { label: 'Ignore', icon: '∅', action: () => ignoreWord(word) }];
+  // v2.3.0 (009): the standard editing items stay in this menu; Translate goes last, on its own.
+  if (std && std.length) tail.push('sep', ...std);
   if (extra && extra.length) tail.push('sep', ...extra);
   showContextMenu(x, y, [{ label: 'Looking up suggestions...', disabled: true }, ...tail]);
   const list = await requestSuggestions(word);
@@ -3156,6 +3338,7 @@ function togglePin(id) {
 
 function setActiveTab(id) {
   if (id === activeId) return;
+  if (typeof acCtxClearSel === 'function') acCtxClearSel(); // AI context: another tab (v2.3.0 013)
   saveDocView(getActive());
   stashPanes(getActive());
   activeId = id;
@@ -4252,6 +4435,9 @@ function wireDomEvents() {
   });
   editor.addEventListener('contextmenu', (e) => {
     // On a link, WebView2's own menu opens with the link items added at the top (linkmenu.rs).
+    // v2.3.0 (008/009): a right-click on selected text opens WebView2's own menu (Cut, Copy,
+    // Paste, Select All, and Translate at the end), whatever is marked under it; the selection stays.
+    if (editor.isCodeMirror && editor.api && editor.api.selectionHit && editor.api.selectionHit(e.clientX, e.clientY)) return;
     let span;
     let start;
     if (editor.isCodeMirror) {
@@ -4268,7 +4454,7 @@ function wireDomEvents() {
     const word = span.dataset.w;
     // Words in another language are marked as misspelt, so Translate is offered here too.
     const extra = typeof translateMenuItems === 'function' ? translateMenuItems() : [];
-    showSpellMenu(e.clientX, e.clientY, word, (s) => replaceEditorRange(start, start + word.length, s), extra);
+    showSpellMenu(e.clientX, e.clientY, word, (s) => replaceEditorRange(start, start + word.length, s), extra, standardEditItems('editor'));
   });
   preview.addEventListener('scroll', () => {
     if (lineNumbersVisible) lineNumbersPreviewEl.scrollTop = preview.scrollTop;
@@ -4358,6 +4544,10 @@ function wireDomEvents() {
       showContextMenu(e.clientX, e.clientY, pbItems);
       return;
     }
+    // v2.3.0 (008): a right-click on selected text (in a table cell, across cells, or anywhere else)
+    // opens WebView2's own menu, with Cut, Copy, Paste and Select All, and keeps the selection.
+    // The table menu stays for unselected text and the empty parts of a cell.
+    if (previewSelectionHit(e.clientX, e.clientY)) return;
     const range = spell.previewRanges.find((r) => pointInRects(e.clientX, e.clientY, r.getClientRects()));
     if (!range) {
       // Right-click in a table of the editable Markdown preview: row/column commands.
@@ -4371,7 +4561,7 @@ function wireDomEvents() {
     e.preventDefault();
     const word = range.toString();
     const editable = preview.getAttribute('contenteditable') === 'true';
-    showSpellMenu(e.clientX, e.clientY, word, editable ? (s) => replacePreviewRange(range, s) : null);
+    showSpellMenu(e.clientX, e.clientY, word, editable ? (s) => replacePreviewRange(range, s) : null, null, standardEditItems('preview'));
   });
   setupWikiLinks();
   pbWire();
@@ -4487,6 +4677,7 @@ function wireDomEvents() {
   document.addEventListener('mousedown', (e) => {
     if (!ctxMenu.classList.contains('hidden') && !contextMenuContains(e.target)) hideContextMenu();
   });
+  window.addEventListener('keydown', contextMenuKey, true);
   window.addEventListener('blur', hideContextMenu);
   window.addEventListener('resize', hideContextMenu);
   editor.addEventListener('scroll', hideContextMenu);

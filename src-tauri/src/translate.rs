@@ -14,7 +14,7 @@
 
 use std::io::Write;
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use tauri::Manager;
@@ -70,7 +70,11 @@ fn key_is_valid(key: &str) -> bool {
 }
 
 fn load_key(app: &tauri::AppHandle) -> Option<String> {
-    let bytes = std::fs::read(key_path(app).ok()?).ok()?;
+    load_key_at(&key_path(app).ok()?)
+}
+
+fn load_key_at(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
     let plain = dpapi(&bytes, false).ok()?;
     String::from_utf8(plain).ok().filter(|k| key_is_valid(k))
 }
@@ -81,19 +85,45 @@ pub fn cmd_translate_key_status(app: tauri::AppHandle) -> bool {
     load_key(&app).is_some()
 }
 
+const KEY_SAVE_FAILED: &str = "The key couldn't be saved. Any key saved before is unchanged.";
+const KEY_REMOVE_FAILED: &str = "The saved key couldn't be removed, so it is still saved and will still be used. Another program may be using the file; try again.";
+
+/// Saves the encrypted key through the same safe save as documents: the encrypted bytes go to a
+/// temporary file next to it, which then replaces the previous key in one step. If anything fails,
+/// the previous key stays as it was and the temporary file is removed. Nothing in plain text is
+/// ever written.
+fn store_key(path: &Path, key: &str) -> Result<(), String> {
+    let blob = dpapi(key.as_bytes(), true).map_err(|_| KEY_SAVE_FAILED.to_string())?;
+    crate::fileio::save_file(path, &blob).map_err(|_| KEY_SAVE_FAILED.to_string())
+}
+
+/// Removes the saved key. Removing a key that isn't there is fine. A key that can't be removed
+/// is reported, never shown as removed.
+fn remove_key(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(KEY_REMOVE_FAILED.into()),
+    }
+    // Still readable means still usable (for example a file system that kept it).
+    if std::fs::read(path).is_ok() {
+        return Err(KEY_REMOVE_FAILED.into());
+    }
+    Ok(())
+}
+
 /// Saves the key (encrypted), or removes it when `key` is empty.
 #[tauri::command]
 pub fn cmd_translate_key_set(app: tauri::AppHandle, key: String) -> Result<(), String> {
     let path = key_path(&app)?;
     let key = key.trim();
     if key.is_empty() {
-        let _ = std::fs::remove_file(&path);
-        return Ok(());
+        return remove_key(&path);
     }
     if !key_is_valid(key) {
         return Err("That doesn't look like a Google Cloud API key (letters, digits, '-' and '_' only).".into());
     }
-    std::fs::write(&path, dpapi(key.as_bytes(), true)?).map_err(|e| e.to_string())
+    store_key(&path, key)
 }
 
 /* ---------------- splitting the text into pieces to translate ---------------- */
@@ -510,6 +540,88 @@ mod tests {
         let big = "y".repeat(4000);
         let long: Vec<&str> = vec![big.as_str(); 10];
         assert!(batches(&long).iter().all(|r| r.len() * 4000 <= BATCH_CHARS));
+    }
+
+    /// A disposable folder for the key tests (synthetic keys only).
+    fn key_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("nmd-translate-key-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn files_in(d: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+        v.sort();
+        v
+    }
+
+    fn set_readonly(p: &Path, ro: bool) {
+        let mut perm = std::fs::metadata(p).unwrap().permissions();
+        perm.set_readonly(ro);
+        std::fs::set_permissions(p, perm).unwrap();
+    }
+
+    #[test]
+    fn key_is_stored_encrypted_and_replaced_whole() {
+        let d = key_dir("replace");
+        let p = d.join("translate-key.bin");
+        store_key(&p, "test-key-first").unwrap();
+        assert_eq!(load_key_at(&p).as_deref(), Some("test-key-first"));
+        let raw = std::fs::read(&p).unwrap();
+        assert!(!raw.windows(14).any(|w| w == b"test-key-first"), "the key is not stored as plain text");
+        store_key(&p, "test-key-second").unwrap();
+        assert_eq!(load_key_at(&p).as_deref(), Some("test-key-second"));
+        assert_eq!(files_in(&d), ["translate-key.bin"], "no temporary or backup file is left");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_failed_replacement_keeps_the_previous_key_and_leaves_no_temporary_file() {
+        let d = key_dir("failed");
+        let p = d.join("translate-key.bin");
+        store_key(&p, "test-key-old").unwrap();
+        let before = std::fs::read(&p).unwrap();
+        // Held open without delete sharing: the swap is refused.
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _hold = std::fs::OpenOptions::new().read(true).share_mode(1 /* FILE_SHARE_READ */).open(&p).unwrap();
+            assert_eq!(store_key(&p, "test-key-new"), Err(KEY_SAVE_FAILED.to_string()));
+        }
+        assert_eq!(std::fs::read(&p).unwrap(), before, "the previous record is byte for byte unchanged");
+        assert_eq!(load_key_at(&p).as_deref(), Some("test-key-old"));
+        assert_eq!(files_in(&d), ["translate-key.bin"]);
+        // A read-only key file: refused as well, the previous key unchanged.
+        set_readonly(&p, true);
+        assert_eq!(store_key(&p, "test-key-new"), Err(KEY_SAVE_FAILED.to_string()));
+        set_readonly(&p, false);
+        assert_eq!(load_key_at(&p).as_deref(), Some("test-key-old"));
+        assert_eq!(files_in(&d), ["translate-key.bin"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn removal_reports_failure_and_never_false_success() {
+        let d = key_dir("remove");
+        let p = d.join("translate-key.bin");
+        // Nothing saved: removing is fine, twice.
+        assert_eq!(remove_key(&p), Ok(()));
+        assert_eq!(remove_key(&p), Ok(()));
+        store_key(&p, "test-key-remove").unwrap();
+        // A file that can't be deleted (held open without delete sharing): reported.
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _hold = std::fs::OpenOptions::new().read(true).share_mode(1 /* FILE_SHARE_READ */).open(&p).unwrap();
+            let e = remove_key(&p).unwrap_err();
+            assert_eq!(e, KEY_REMOVE_FAILED);
+            assert!(!e.contains("test-key"), "the message never contains the key");
+        }
+        assert_eq!(load_key_at(&p).as_deref(), Some("test-key-remove"), "still saved, as the message says");
+        // Then a normal removal: gone.
+        assert_eq!(remove_key(&p), Ok(()));
+        assert!(!p.exists());
+        assert_eq!(load_key_at(&p), None);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

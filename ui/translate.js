@@ -244,6 +244,8 @@ async function saveTranslateKey(key) {
     await refreshTranslateKeyStatus();
     return true;
   } catch (e) {
+    // Show what is actually saved now (the Remove button follows it), then why it failed.
+    await refreshTranslateKeyStatus().catch(() => {});
     document.getElementById('translate-key-status').textContent = String(e);
     return false;
   }

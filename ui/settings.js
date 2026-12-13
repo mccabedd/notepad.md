@@ -54,6 +54,8 @@ const DEFAULT_SETTINGS = {
   navWidth: 240, // px, the width last set by dragging its edge (the window may show it narrower for now)
   aiOpen: false, // the AI Assistant panel is shown (only while the assistant is on), ai-chat.js
   aiWidth: 360, // px, its width, set by dragging its edge
+  aiChatFontSize: 13, // px, Settings > AI Assistant > Chat font size: conversation text only (v2.3.0 014)
+  aiComposerH: 0, // px, the message box's height, set with its handle (0 = the compact default), v2.3.0
   previewProps: true, // up to v2.1.7: the last Properties toggle anywhere; kept for a downgrade, no longer read
   propsExpandDefault: false, // Settings > Markdown: the Properties section starts expanded (v2.1.8)
   inlineTitle: false, // Settings > Markdown: Show Inline Title, above Properties (v2.1.8)
@@ -62,6 +64,7 @@ const DEFAULT_SETTINGS = {
   vaultBookmarks: [], // [{ path, dir }]
   vaultSearchMode: 'names', // 'names' or 'contents'
   vaultHidden: [], // folders hidden in the Vault panel (full paths, v2.2.2)
+  vaultHiddenFiles: [], // single files hidden in the Vault panel (full paths, exact match, v2.3.0 018)
   vaultShowHidden: false, // Show Hidden Folders: hidden folders are shown dimmed (v2.2.2)
   vaultHideDots: false, // Settings > General: hide folders whose name starts with a dot (v2.2.2)
   propertiesTemplate: ['type', 'status', 'tags'], // Toolbar > Insert Properties (props-insert.js)
@@ -70,13 +73,15 @@ const DEFAULT_SETTINGS = {
 };
 
 /** Settings > Reset leaves these alone: they are data and state, not preferences. */
-const SETTINGS_KEPT_ON_RESET = ['logLayouts', 'navWidth', 'aiWidth', 'vaultRoot', 'vaultExpanded', 'vaultBookmarks', 'vaultHidden'];
+const SETTINGS_KEPT_ON_RESET = ['logLayouts', 'navWidth', 'aiWidth', 'aiComposerH', 'vaultRoot', 'vaultExpanded', 'vaultBookmarks', 'vaultHidden', 'vaultHiddenFiles'];
 
 let settings = { ...DEFAULT_SETTINGS };
 let appliedOutline = null; // settings.outline when the left panel was last laid out (see applyOutlineVisibility)
 let translateProviderUnset = true; // no Translate provider chosen yet (see translate.js)
 let appliedMenuBar = null;
 let menuPeek = false; // the menu bar is switched off but shown for now (Alt), until a command is picked
+
+const AI_CHAT_FONT_SIZES = [10, 11, 12, 13, 14, 15, 16, 18, 20];
 
 const FONT_STYLES = {
   normal: ['400', 'normal'],
@@ -101,6 +106,7 @@ function loadSettings(saved) {
   settings.editFontSize = Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, Math.round(settings.editFontSize)));
   settings.previewFontSize = Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, Math.round(settings.previewFontSize)));
   if (![2, 4, 8].includes(settings.tabSize)) settings.tabSize = 4;
+  if (!AI_CHAT_FONT_SIZES.includes(settings.aiChatFontSize)) settings.aiChatFontSize = 13;
   if (!['Green', 'Orange', 'Red'].includes(settings.bookmarkColour)) settings.bookmarkColour = 'Green';
   if (!['line', 'block', 'underscore'].includes(settings.caretStyle)) settings.caretStyle = 'line';
   if (!/^[a-zA-Z]{2,3}(-[A-Za-z]{2,4})?$/.test(settings.translateTo)) settings.translateTo = 'en';
@@ -128,12 +134,15 @@ function loadSettings(saved) {
   settings.autoInsertProperties = settings.autoInsertProperties === true;
   settings.aiOpen = settings.aiOpen === true;
   settings.aiWidth = Number.isFinite(settings.aiWidth) ? Math.min(2000, Math.max(260, Math.round(settings.aiWidth))) : 360;
+  // A missing, malformed or out-of-range height is the compact default (0).
+  settings.aiComposerH = Number.isFinite(settings.aiComposerH) && settings.aiComposerH >= 40 && settings.aiComposerH <= 2000 ? Math.round(settings.aiComposerH) : 0;
   settings.navWidth = Number.isFinite(settings.navWidth) ? Math.min(2000, Math.max(180, Math.round(settings.navWidth))) : 240;
   settings.vaultExpanded = Array.isArray(settings.vaultExpanded) ? settings.vaultExpanded.filter((p) => typeof p === 'string' && p).slice(0, 500) : [];
   settings.vaultBookmarks = Array.isArray(settings.vaultBookmarks)
     ? settings.vaultBookmarks.filter((b) => b && typeof b.path === 'string' && b.path).map((b) => ({ path: b.path, dir: !!b.dir })).slice(0, 200)
     : [];
   settings.vaultHidden = Array.isArray(settings.vaultHidden) ? settings.vaultHidden.filter((p) => typeof p === 'string' && p).slice(0, 1000) : [];
+  settings.vaultHiddenFiles = Array.isArray(settings.vaultHiddenFiles) ? settings.vaultHiddenFiles.filter((p) => typeof p === 'string' && p).slice(0, 1000) : [];
   settings.vaultShowHidden = settings.vaultShowHidden === true;
   settings.vaultHideDots = settings.vaultHideDots === true;
   // Before the Vault, the Outline had the left side to itself: an open Outline opens the panel on it.
@@ -214,6 +223,9 @@ function applySettings() {
   setVar('--preview-fg', COLOR_RE.test(settings.previewColor) ? settings.previewColor : '');
   setVar('--preview-bg', COLOR_RE.test(settings.previewBg) ? settings.previewBg : '');
   setVar('--tab-size', String(settings.tabSize));
+  // 014: the conversation's message text only (set on the conversation, read by styles.css).
+  const aiLog = document.getElementById('ai-log');
+  if (aiLog) aiLog.style.setProperty('--ai-chat-fs', (AI_CHAT_FONT_SIZES.includes(settings.aiChatFontSize) ? settings.aiChatFontSize : 13) + 'px');
   setVar('--tab-font-size', settings.tabFontSize + 'px');
   // The text cursor and the selection (editor and preview). Set on the page itself, so they win
   // over the light/dark theme and the Windows accent colour.
@@ -411,6 +423,7 @@ function openSettings() {
   hideAbout();
   settingsMessage('');
   syncSettingsForm();
+  if (typeof vaultRenderHiddenFiles === 'function') vaultRenderHiddenFiles();
   refreshFileTypeStatus();
   if (typeof refreshTranslateKeyStatus === 'function') refreshTranslateKeyStatus();
   syncPropsPage();
@@ -786,7 +799,7 @@ function settingsMessage(text, isError) {
 }
 
 /** Never exported or imported: the AI Assistant panel's state (the assistant's own settings live apart, in ai-config.json). */
-const SETTINGS_NOT_EXPORTED = ['aiOpen', 'aiWidth'];
+const SETTINGS_NOT_EXPORTED = ['aiOpen', 'aiWidth', 'aiComposerH', 'aiChatFontSize'];
 
 function exportableSettings() {
   const kept = { ...settings };
@@ -1101,7 +1114,7 @@ function onSettingInput(e) {
     if (key === 'tabFontSize') v = clampTabFont(parseFloat(el.value));
     if (key === 'newTabFontSize' || key === 'editFontSize' || key === 'previewFontSize') v = Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, v));
     if (key === 'validateDelay') v = Math.min(5000, Math.max(200, v));
-  } else if (key === 'tabSize') v = parseInt(el.value, 10);
+  } else if (key === 'tabSize' || key === 'aiChatFontSize') v = parseInt(el.value, 10);
   else v = el.value;
   if (key === 'translateProvider') translateProviderUnset = false;
   if (LIVE_SETTINGS[key]) {

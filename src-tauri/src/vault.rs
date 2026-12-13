@@ -1885,6 +1885,9 @@ fn search_file(path: &Path, expected: &str, q: &[char], budget: u64, token: &Ato
 pub struct HiddenFolders {
     pub paths: std::collections::HashSet<String>,
     pub dots: bool,
+    /// Single files the user hid (v2.3.0 018): full paths, matched exactly (see `hidden_key`):
+    /// never a prefix or a pattern, so "a.md" hides neither "a.md.bak" nor another folder's "a.md".
+    pub files: std::collections::HashSet<String>,
 }
 
 /// Lower case, backslashes, no trailing backslash: how hidden folder paths are compared.
@@ -1895,6 +1898,9 @@ pub(crate) fn hidden_key(p: &str) -> String {
 impl HiddenFolders {
     fn hides(&self, path: &str, name: &str) -> bool {
         (self.dots && name.starts_with('.')) || (!self.paths.is_empty() && self.paths.contains(&hidden_key(path)))
+    }
+    pub(crate) fn hides_file(&self, path: &str) -> bool {
+        !self.files.is_empty() && self.files.contains(&hidden_key(path))
     }
 }
 
@@ -1980,6 +1986,10 @@ pub fn search(v: &Vault, scope: &Path, query: &str, contents: bool, token: &Atom
                 break 'walk;
             }
             if e.dir && !e.link && hidden.hides(&e.path, &e.name) {
+                done.hidden += 1;
+                continue;
+            }
+            if !e.dir && hidden.hides_file(&e.path) {
                 done.hidden += 1;
                 continue;
             }
@@ -2151,7 +2161,7 @@ pub(crate) fn with_worker<T>(token: &AtomicBool, f: impl FnOnce() -> T) -> Optio
 /// Starts a search (every earlier one stops). Matches arrive as "vault-search" events
 /// ({gen, hits}); the returned summary says when it is complete and whether it is complete.
 #[tauri::command]
-pub async fn cmd_vault_search(app: tauri::AppHandle, root: String, scope: String, query: String, mode: String, gen: u64, hidden: Option<Vec<String>>, hide_dots: Option<bool>) -> Result<SearchDone, String> {
+pub async fn cmd_vault_search(app: tauri::AppHandle, root: String, scope: String, query: String, mode: String, gen: u64, hidden: Option<Vec<String>>, hide_dots: Option<bool>, hidden_files: Option<Vec<String>>) -> Result<SearchDone, String> {
     // A query that can't be used is reported before the Vault is even opened (nothing is read).
     if let Err(e) = props::parse_query(&query) {
         return Ok(SearchDone { gen, query_error: true, error: Some(e), ..Default::default() });
@@ -2161,7 +2171,11 @@ pub async fn cmd_vault_search(app: tauri::AppHandle, root: String, scope: String
     let r = blocking(move || {
         let v = Vault::open(Path::new(&root))?;
         let lim = limits();
-        let hidden = HiddenFolders { paths: hidden.unwrap_or_default().iter().map(|p| hidden_key(p)).collect(), dots: hide_dots.unwrap_or(false) };
+        let hidden = HiddenFolders {
+            paths: hidden.unwrap_or_default().iter().map(|p| hidden_key(p)).collect(),
+            dots: hide_dots.unwrap_or(false),
+            files: hidden_files.unwrap_or_default().iter().take(10_000).map(|p| hidden_key(p)).collect(),
+        };
         let done = with_worker(&t2, || {
             search(&v, Path::new(&scope), &query, mode == "contents", &t2, lim, &hidden, |hits| {
                 let _ = app.emit("vault-search", SearchBatch { gen, hits });

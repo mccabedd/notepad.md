@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Exe = "$PSScriptRoot\..\src-tauri\target\release\notepad-md.exe",
     # A test-only build (cargo feature ai-fixture) that sends the native providers' requests to
     # NOTEPADMD_AI_FIXTURE_URL (a loopback address) instead. Part B is skipped when it isn't there.
@@ -95,7 +95,7 @@ $base = "http://127.0.0.1:$port/v1"
 
 # Helpers in the page: wait for a condition; set a field as a person would (value + change).
 $wait = "const until = async (f, ms=20000) => { const t=Date.now(); while (!(await f()) && Date.now()-t < ms) await new Promise(r=>setTimeout(r,40)); return await f(); }; const pause = (ms) => new Promise(r=>setTimeout(r,ms));"
-$set = "const setVal = async (id, v) => { const el = document.getElementById(id); el.value = v; el.dispatchEvent(new Event('change')); await pause(400); }; const setChk = async (id, v) => { const el = document.getElementById(id); el.checked = v; el.dispatchEvent(new Event('change')); await pause(400); }; const click = async (id) => { document.getElementById(id).click(); await pause(150); await until(() => !ai.busy); await pause(300); }; const st = () => document.getElementById('ai-status').textContent;"
+$set = "const setVal = async (id, v) => { const el = document.getElementById(id); el.value = v; el.dispatchEvent(new Event('change')); await pause(400); }; const setChk = async (id, v) => { const el = document.getElementById(id); el.checked = v; el.dispatchEvent(new Event('change')); await pause(400); }; const click = async (id) => { document.getElementById(id).click(); await pause(150); await until(() => !ai.busy); await pause(300); }; const st = () => document.getElementById('ai-settings-status').textContent;"
 $P = "$wait $set"
 
 # Every file under the data folder, searched for a key in UTF-8 and UTF-16.
@@ -206,7 +206,9 @@ try {
     T 'A12 Importing a file with AI-like keys does not turn the assistant on' $r ($r -eq '[false,0]')
     $r = J "$P try { await invoke('cmd_ai_key_clear', { profile: 'compatible' }); } catch (e) { return 'refused: ' + e; } const v = await invoke('cmd_ai_get'); return v.keys.compatible"
     T 'A12 While off a key can still be removed' $r ($r -eq 'none')
-    T 'A12 The key record is gone' (Test-Path "$data\ai-keys\compatible.bin") (-not (Test-Path "$data\ai-keys\compatible.bin"))
+    # v2.3.0 Stage C: removal replaces the record with a key-less one (a new credential tag, so a balance
+    # entered with the old key can't come back); the key state above reads none. Rust tests prove it holds no key.
+    T 'A12 The key is gone (no record, or a key-less removal record)' (Test-Path "$data\ai-keys\compatible.bin") ((-not (Test-Path "$data\ai-keys\compatible.bin")) -or (Get-Item "$data\ai-keys\compatible.bin").Length -lt 4096)
 
     # A13 Off and restarted: no request, no timer, nothing loaded beyond the on/off flag.
     Stop-App
@@ -254,7 +256,10 @@ try {
     $r = J "$P resetSettings(); await pause(800); return JSON.stringify([await invoke('cmd_ai_enabled'), ai.timer, ai.view.keys.compatible])"
     T 'A16 Reset turns the assistant off and stops its timer' $r ($r -eq '[false,0,"none"]')
     $left = @(Get-ChildItem "$data\ai-keys" -File -ErrorAction SilentlyContinue).Count
-    T 'A16 Reset removed every key record and the model cache' "keys=$left models=$(Test-Path "$data\ai-models.json")" ($left -eq 0 -and -not (Test-Path "$data\ai-models.json"))
+    # v2.3.0 Stage C: a removed key leaves a key-less removal record (new credential tag), so every
+    # profile's key state must read none; the records themselves hold no key (Rust secrets tests).
+    $ks = J "$P const k = (await invoke('cmd_ai_get')).keys; return Object.keys(k).sort().map(p => p + '=' + k[p]).join(',')"
+    T 'A16 Reset removed every key (key states none; only key-less removal records left) and the model cache' "keys=$left states=$ks models=$(Test-Path "$data\ai-models.json")" ($ks -notmatch '=saved' -and $ks -match '=none' -and -not (Test-Path "$data\ai-models.json"))
     $hits = (Find-Key $SENT $data) + (Find-Key $SENT2 $data)
     T 'A16 Neither key is anywhere in the data folder' $hits ($hits -eq '')
     Stop-App

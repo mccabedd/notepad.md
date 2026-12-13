@@ -164,8 +164,8 @@
         <span class="ai-title" id="ai-title">AI Assistant</span>
         <span class="ai-unsaved" id="ai-unsaved" title="Chat history is off in Settings, so this conversation is kept only until you close the window" hidden>Not saved</span>
         <span class="nav-head-spacer"></span>
-        <button type="button" class="ai-head-btn" id="ai-history-btn" aria-pressed="false" title="Saved conversations">History</button>
-        <button type="button" class="ai-head-btn" id="ai-new" title="Start a new conversation">New</button>
+        <button type="button" class="ai-head-btn ai-icon-btn" id="ai-history-btn" aria-pressed="false" title="History: saved conversations" aria-label="History: saved conversations"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 8a5.4 5.4 0 1 0 1.6-3.8"/><path d="M2.4 2.4v2.4h2.4"/><path d="M8 5v3.2l2.2 1.4"/></svg></button>
+        <button type="button" class="ai-head-btn ai-icon-btn" id="ai-new" title="New chat" aria-label="New chat"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 9.2v3.8a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h3.8"/><path d="M11.4 1.8l2.8 2.8L8.4 10.4H5.6V7.6z"/></svg></button>
         <button type="button" class="nav-icon" id="ai-close" title="Close the AI Assistant" aria-label="Close the AI Assistant"><svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
       </div>
       <div class="ai-hist hidden" id="ai-hist">
@@ -178,36 +178,43 @@
       <div class="ai-live" id="ai-live" aria-live="polite" aria-atomic="true"></div>
       <div class="ai-status" id="ai-status" role="alert" hidden></div>
       <div class="ai-ctx" id="ai-ctx" role="group" aria-label="Context sent with your message">
-        <div class="ai-ctx-row">
-          <label for="ai-ctx-mode">Context</label>
-          <select id="ai-ctx-mode">
-            <option value="none">None</option>
-            <option value="selection">Selection</option>
-            <option value="document">Current document</option>
-            <option value="tabs">Open tabs</option>
-            <option value="vaultFiles">Chosen Vault files</option>
-            <option value="vaultSearch">Vault search</option>
-          </select>
-          <button type="button" class="ai-head-btn" id="ai-ctx-add" hidden>Add file…</button>
-        </div>
         <div class="ai-ctx-row" id="ai-ctx-search" hidden>
           <input type="search" id="ai-ctx-query" placeholder="Search the Vault for context" aria-label="Search the Vault for context" maxlength="500" />
           <button type="button" class="ai-head-btn" id="ai-ctx-find">Find</button>
           <button type="button" class="ai-head-btn" id="ai-ctx-cancel" hidden>Stop</button>
         </div>
-        <div class="ai-ctx-row">
+        <div class="ai-ctx-row" id="ai-ctx-sumrow">
           <span class="ai-ctx-summary" id="ai-ctx-summary" role="status">Nothing from your documents is sent.</span>
           <button type="button" class="ai-head-btn" id="ai-ctx-toggle" aria-controls="ai-ctx-list" aria-expanded="false" hidden>Show</button>
         </div>
         <ul class="ai-ctx-list" id="ai-ctx-list" aria-label="Sources that will be sent" hidden></ul>
       </div>
-      <p class="ai-web-note" id="ai-web-note" hidden>Web search: only this message is sent, without your documents, attached context or earlier messages. The provider may charge for each search.</p>
+      <p class="ai-balance-note" id="ai-balance-note" role="status" hidden>Your estimated API balance has been exhausted. Check your provider's billing page and update your balance in Settings.</p>
       <div class="ai-composer" id="ai-composer">
-        <textarea id="ai-input" rows="3" aria-label="Message to the assistant" placeholder="Ask anything (Enter sends, Shift+Enter for a new line)"></textarea>
-        <button type="button" id="ai-edit-intent" class="ai-edit-intent" aria-pressed="false" hidden>Edit</button>
-        <button type="button" id="ai-web-toggle" class="ai-edit-intent ai-web-toggle" aria-pressed="false" aria-describedby="ai-web-note" hidden>Web</button>
-        <button type="button" id="ai-send" class="ai-send">Send</button>
-        <button type="button" id="ai-stop" class="ai-stop" hidden>Stop</button>
+        <div class="ai-strip" id="ai-strip" role="group" aria-label="Message options">
+          <span class="ai-ctx-chip" id="ai-ctx-chip" title="Context: what is sent with your message. None sends nothing from your documents."><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4L5 9a1.5 1.5 0 0 0 2 2l5-5a2.5 2.5 0 0 0-4-4L3 7.5a3.5 3.5 0 0 0 5 5L12 9"/></svg><select id="ai-ctx-mode" aria-label="Context" aria-describedby="ai-ctx-summary">
+            <option value="none">None</option>
+            <option value="document">Current document</option>
+            <option value="tabs">Open tabs</option>
+            <option value="vaultFiles">Chosen Vault files</option>
+            <option value="vaultSearch">Vault search</option>
+          </select></span>
+          <label class="ai-ctx-selonly" id="ai-ctx-selonly-row" title="Send only the text selected in the current document, not the rest of it." hidden><input type="checkbox" id="ai-ctx-selonly" />Include selected text only</label>
+          <button type="button" class="ai-head-btn" id="ai-ctx-add" hidden>Add file…</button>
+          <span class="ai-strip-grow"></span>
+          <button type="button" id="ai-web-toggle" class="ai-toggle ai-web-toggle" aria-label="Web search" aria-pressed="false" aria-describedby="ai-web-desc" hidden><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c2 2 2 10 0 12M8 2c-2 2-2 10 0 12"/></svg></button>
+          <button type="button" id="ai-edit-intent" class="ai-toggle ai-edit-intent" aria-label="Edit" aria-pressed="false" hidden><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M3 13l1-3 7-7 2 2-7 7z"/><path d="M9.5 4.5l2 2"/></svg></button>
+        </div>
+        <div class="ai-box" id="ai-box">
+          <textarea id="ai-input" rows="2" aria-label="Message to the assistant" aria-describedby="ai-input-keys" title="Enter sends. Shift+Enter adds a new line." placeholder="Ask anything…"></textarea>
+          <span class="ai-sendslot">
+            <button type="button" id="ai-send" class="ai-send" aria-label="Send" title="Send (Enter)"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M2 8l12-6-4 12-2-5z" fill="currentColor"/></svg></button>
+            <button type="button" id="ai-stop" class="ai-stop" aria-label="Stop the reply" title="Stop the reply" hidden><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><rect x="4" y="4" width="8" height="8" rx="1" fill="currentColor"/></svg></button>
+          </span>
+          <span class="ai-vh" id="ai-input-keys">Enter sends. Shift+Enter adds a new line.</span>
+          <span class="ai-vh" id="ai-web-desc"></span>
+          <div class="ai-grip" id="ai-grip" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="ai-input" aria-label="Resize the message box" title="Drag up or down to resize the message box (or use the arrow keys). Double-click for the default size."><svg viewBox="0 0 10 8" width="10" height="8" aria-hidden="true" focusable="false"><path d="M1 1h8M3 4h6M5 7h4" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/></svg></div>
+        </div>
       </div>
     </div>
 
@@ -305,6 +312,7 @@
     <button id="status-diag" class="status-btn status-diag hidden" title=""></button>
     <button id="status-follow" class="status-btn status-follow hidden" title="Following this file: new lines appear as it grows. Click to stop (View &gt; Follow File)">&#10227; Following</button>
     <span class="spacer"></span>
+    <button id="status-ai-remaining" class="status-btn hidden" data-form="full" title="This is an estimate, not your provider's actual account balance. Usage outside notepad.md is not included."></button>
     <button id="status-ovr" class="status-btn hidden" title="Overtype is on: typing replaces the characters after the cursor. Press Insert (or click here) to go back to inserting.">Overtype</button>
     <button id="status-lang" class="status-btn">Markdown</button>
     <button id="status-spell" class="status-btn" title="Click to switch spelling language (F7 turns spell check on/off)">English (UK)</button>
@@ -377,6 +385,9 @@
           <h3>Vault</h3>
           <label class="check"><input type="checkbox" data-s="vaultHideDots" /> Hide folders starting with a dot (<code>.obsidian</code>, <code>.git</code>...)</label>
           <p class="note">Hidden folders are left out of the Vault panel and Vault search. To hide any other folder, right-click it in the Vault panel and choose Hide Folder; right-click the tree and choose Show Hidden Folders to see them again (dimmed). Nothing on disk is changed.</p>
+          <p class="note">To hide a single file, right-click it and choose Hide File. Only that file is hidden (not others with the same name). Hidden files are also left out of the AI Assistant's Vault search; a file you choose for the AI yourself is still sent, labelled hidden.</p>
+          <p class="note" id="vault-hidden-files-head">Hidden files: none</p>
+          <ul id="vault-hidden-files" class="vault-hidden-files" aria-labelledby="vault-hidden-files-head"></ul>
         </section>
         <section>
           <h3>Spelling</h3>
@@ -496,9 +507,11 @@
               <p class="note" id="ai-model-status" role="status"></p>
               <div class="row ghs-row" id="ai-missing-row" hidden><span><b>Model not listed</b><span class="ghs-desc" id="ai-missing-desc"></span></span><span class="btns"><button id="ai-keep">Keep anyway</button></span></div>
               <div class="row ghs-row"><span></span><span class="btns"><button id="ai-test">Test connection</button></span></div>
-              <p class="note" id="ai-status" role="status"></p>
+              <p class="note" id="ai-settings-status" role="status"></p>
             </div>
-            <div class="row ghs-row"><label for="ai-context">Default context</label><select id="ai-context"><option value="none">None</option><option value="selection">Selection</option><option value="document">Current document</option><option value="tabs">Open tabs</option><option value="vaultFiles">Chosen Vault files</option><option value="vaultSearch">Vault search</option></select></div>
+            <div class="row ghs-row"><label for="ai-chat-font">Chat font size</label><select id="ai-chat-font" data-s="aiChatFontSize" aria-describedby="ai-chat-font-desc"><option value="10">10 px</option><option value="11">11 px</option><option value="12">12 px</option><option value="13">13 px (default)</option><option value="14">14 px</option><option value="15">15 px</option><option value="16">16 px</option><option value="18">18 px</option><option value="20">20 px</option></select></div>
+            <p class="note" id="ai-chat-font-desc">The text of messages in the conversation. The message box, buttons and notes keep their size.</p>
+            <div class="row ghs-row"><label for="ai-context">Default context</label><select id="ai-context"><option value="none">None</option><option value="document">Current document</option><option value="selection">Current document (selected text only)</option><option value="tabs">Open tabs</option><option value="vaultFiles">Chosen Vault files</option><option value="vaultSearch">Vault search</option></select></div>
             <div class="row ghs-row"><span><b>Allow edits</b><span class="ghs-desc">Let the assistant propose changes to the open tabs you attach, and new notes. It never saves, deletes or renames files. Off: it only answers.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-write" /></div>
             <div class="row ghs-row"><span><b>Ask before applying changes</b><span class="ghs-desc">Show each proposed change for approval first. Off: a change you ask for with Edit is applied without asking (still unsaved, and undoable).</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-approval" /></div>
             <div class="row ghs-row"><span><b>Web search</b><span class="ghs-desc">Let the provider search the web (may cost extra). OpenAI and Anthropic only: Google Gemini and OpenAI-compatible endpoints are chat only.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-web" /></div>
@@ -515,15 +528,14 @@
               <dt>Last request</dt><dd id="ai-usage-last">None yet.</dd>
               <dt>Today</dt><dd id="ai-usage-today">None yet.</dd>
               <dt>This month</dt><dd id="ai-usage-month">None yet.</dd>
-              <dt>Remaining credit</dt><dd id="ai-usage-credit">Not available: providers don't report your balance to an API key.</dd>
+              <dt>Estimated usage remaining</dt><dd id="ai-usage-credit">Not configured.</dd>
             </dl>
             <p class="note error" id="ai-usage-warn" role="alert" hidden></p>
             <p class="note" id="ai-usage-pricing"></p>
-            <div class="row ghs-row"><span></span><span class="btns"><button id="ai-usage-billing" hidden>Open billing page</button><button id="ai-usage-prices" hidden>Open pricing page</button><button id="ai-usage-reset">Reset figures</button></span></div>
-            <div class="row ghs-row"><span><b>Monthly spending limit</b><span class="ghs-desc">Off by default. Stops notepad.md sending requests once its own estimate for this month reaches the limit.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-limit-on" /></div>
-            <div class="row ghs-row"><label for="ai-limit">Limit (US dollars a month)</label><input type="text" id="ai-limit" inputmode="decimal" maxlength="12" spellcheck="false" autocomplete="off" placeholder="10.00" /></div>
-            <p class="note error" id="ai-limit-err" role="alert" hidden></p>
-            <p class="note">This is not a limit at the provider and not a guarantee: it covers requests from notepad.md only, and works from estimates. Before each request it sets aside the most that request could cost; a request it can't price is refused while the limit is on. A stopped or failed request may still be charged, so its amount stays counted. Set a hard limit on the provider's billing page too.</p>
+            <div class="row ghs-row"><span></span><span class="btns"><button id="ai-usage-billing" hidden>Open billing page</button><button id="ai-usage-prices" hidden>Open pricing page</button><button id="ai-usage-reset">Clear usage history</button></span></div>
+            <div class="row ghs-row"><span><label for="ai-balance"><b>Available API balance (USD)</b></label><span class="ghs-desc" id="ai-balance-desc">Enter your available API balance. notepad.md estimates the remaining balance based on usage within this application. Update this amount whenever you purchase additional credits or check your provider's balance.</span></span><input type="text" id="ai-balance" inputmode="decimal" maxlength="16" spellcheck="false" autocomplete="off" placeholder="Not configured" aria-describedby="ai-balance-desc ai-balance-for" title="This is an estimate, not your provider's actual account balance. Usage outside notepad.md is not included." /></div>
+            <p class="note" id="ai-balance-for">Each provider has its own balance.</p>
+            <p class="note error" id="ai-balance-err" role="alert" hidden></p>
             <h4 class="ai-usage-title">Your prices for <span id="ai-rates-model">the chosen model</span></h4>
             <p class="note" id="ai-rates-note">Dollars per million tokens, from the provider's pricing page. They replace the built-in prices for this model. Web search is dollars per 1,000 searches (empty: the provider's listed price).</p>
             <div class="ai-rates" id="ai-rates">
@@ -532,7 +544,7 @@
               <label for="ai-rate-out">Output</label><input type="text" id="ai-rate-out" inputmode="decimal" maxlength="12" spellcheck="false" autocomplete="off" />
               <label for="ai-rate-search">Web search</label><input type="text" id="ai-rate-search" inputmode="decimal" maxlength="12" spellcheck="false" autocomplete="off" placeholder="listed price" />
             </div>
-            <div class="row ghs-row"><span></span><span class="btns"><button id="ai-rates-save">Save prices</button><button id="ai-rates-remove">Use built-in prices</button></span></div>
+            <div class="row ghs-row"><span></span><span class="btns"><button id="ai-rates-save">Save prices</button><button id="ai-rates-remove">Use built-in prices</button><button id="ai-rates-back" hidden>Show the chosen model's prices</button></span></div>
             <p class="note error" id="ai-rates-err" role="alert" hidden></p>
           </fieldset>
           <p class="note">API keys are encrypted for your Windows account and kept apart from your settings. They are never exported, never shown again after saving, and only sent to the provider they were saved for. Reset to defaults removes them.</p>
@@ -609,7 +621,7 @@
       </div>
       <div class="about-body">
         <img src="app-icon.png" alt="" width="64" height="64" />
-        <div class="about-name">notepad.md <span id="about-version">v2.2.3</span></div>
+        <div class="about-name">notepad.md <span id="about-version">v2.3.0</span></div>
         <a href="https://github.com/mccabedd/notepad.md" id="about-link">https://github.com/mccabedd/notepad.md</a>
         <div>Created by David McCabe</div>
         <div class="about-buttons">

@@ -1,6 +1,6 @@
 //! Model discovery for each provider: one bounded, read-only listing request (or a few pages).
 //!
-//! - OpenAI: GET {base}/models, Bearer key. One page.
+//! - OpenAI: GET {base}/models, Bearer key. One page; a `has_more` is recorded, not followed.
 //! - Anthropic: GET {base}/models?limit=1000[&after_id=..], x-api-key and anthropic-version; pages
 //!   follow `has_more` / `last_id`.
 //! - Gemini: GET {base}/models?pageSize=1000[&pageToken=..], x-goog-api-key; pages follow
@@ -43,11 +43,68 @@ pub struct Model {
     pub output_limit: Option<u64>,
 }
 
+/// Why the listing stopped (v2.3.0 corrective pass, 001). Only "complete" means the provider
+/// reported the end of its list and every entry it sent was examined.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// The provider reported no more pages (or, for a one-reply list, gave no sign of more).
+    Complete,
+    /// notepad.md's limit of MAX_MODELS kept models was reached while new models were still coming.
+    Cap,
+    /// MAX_PAGES pages were fetched and the provider still said there were more.
+    Pages,
+    /// The provider said there were more, but its next-page marker was missing, repeated or not
+    /// safe to send.
+    Cursor,
+    /// A later page failed (the pages before it are kept).
+    PageFailed,
+    /// A one-reply list (OpenAI, OpenAI-compatible) said `has_more` with no documented way to ask
+    /// for the rest: not followed.
+    Hint,
+}
+
+impl Stop {
+    pub fn id(self) -> &'static str {
+        match self {
+            Stop::Complete => "complete",
+            Stop::Cap => "cap",
+            Stop::Pages => "pages",
+            Stop::Cursor => "cursor",
+            Stop::PageFailed => "page_failed",
+            Stop::Hint => "hint",
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Discovery {
     pub models: Vec<Model>,
-    /// The listing went past a bound (pages or models) and was cut short.
+    /// The listing was cut short (any stop but Complete and Hint).
     pub truncated: bool,
+    /// Entries in the pages fetched, before invalid and duplicate IDs were dropped.
+    pub received: usize,
+    /// The reply said there is more (`has_more`) where the provider documents no way to fetch it
+    /// (OpenAI's list is documented as one unpaged reply): the list may be incomplete. Not followed.
+    pub more_hint: bool,
+    pub stop: Stop,
+    /// Pages fetched successfully.
+    pub pages: usize,
+    /// Entries without a usable ID (missing, empty, too long or unsafe).
+    pub unusable: usize,
+    /// Entries repeating an ID already kept.
+    pub duplicates: usize,
+    /// Entries in the fetched pages not examined because the cap was reached.
+    pub unexamined: usize,
+    /// The failed page's error (Stop::PageFailed).
+    pub page_error: Option<DiscoveryError>,
+}
+
+#[derive(Default)]
+struct Tally {
+    received: usize,
+    unusable: usize,
+    duplicates: usize,
+    unexamined: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -160,15 +217,43 @@ fn token_ok(t: &str) -> bool {
     !t.is_empty() && t.len() <= MAX_TOKEN_LEN && t.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
 }
 
-/// Adds models from a page, skipping unusable and duplicate IDs. Returns false once the bound is hit.
-fn push(out: &mut Vec<Model>, m: Model) -> bool {
+/// Adds a model from a page, counting unusable and duplicate IDs. Returns false when a new model
+/// arrives with MAX_MODELS already kept (the cap). Unusable and repeated entries never hit the cap.
+fn push(out: &mut Vec<Model>, t: &mut Tally, m: Option<Model>) -> bool {
+    let Some(m) = m.filter(|m| id_is_valid(&m.id)) else {
+        t.unusable += 1;
+        return true;
+    };
+    if out.iter().any(|x| x.id == m.id) {
+        t.duplicates += 1;
+        return true;
+    }
     if out.len() >= MAX_MODELS {
         return false;
     }
-    if id_is_valid(&m.id) && !out.iter().any(|x| x.id == m.id) {
-        out.push(m);
+    out.push(m);
+    true
+}
+
+/// Pushes a page's entries; on the cap, counts the rest of the page as not examined.
+fn push_page<F: Fn(&Value) -> Option<Model>>(out: &mut Vec<Model>, t: &mut Tally, list: &[Value], f: F) -> bool {
+    t.received += list.len();
+    for (i, v) in list.iter().enumerate() {
+        if !push(out, t, f(v)) {
+            t.unexamined += list.len() - i;
+            return false;
+        }
     }
     true
+}
+
+/// A later page's error keeps the pages before it; cancellation and the first page's errors don't.
+fn later_page(e: DiscoveryError, page: usize) -> Result<Option<DiscoveryError>, DiscoveryError> {
+    if page == 0 || e.code == "cancelled" {
+        Err(e)
+    } else {
+        Ok(Some(e))
+    }
 }
 
 fn headers(provider: Provider, key: Option<&str>) -> Vec<(String, String)> {
@@ -217,20 +302,23 @@ pub fn discover(provider: Provider, endpoint: &Endpoint, key: Option<&str>, time
     }
     let base = &endpoint.base;
     let mut out: Vec<Model> = Vec::new();
-    let mut truncated = false;
+    let mut t = Tally::default();
+    let mut stop = Stop::Complete;
+    let mut pages = 0usize;
+    let mut more_hint = false;
+    let mut page_error = None;
+    let not_understood = || DiscoveryError::new("parse", "The provider's model list wasn't understood.");
     match provider {
         Provider::OpenAi | Provider::Compatible => {
             let v = get(endpoint, provider, format!("{}/models", base), key, timeout, cancel)?;
             let list = v.get("data").or_else(|| v.get("models")).and_then(Value::as_array);
             let Some(list) = list else {
-                return Err(if provider == Provider::Compatible {
-                    DiscoveryError::manual()
-                } else {
-                    DiscoveryError::new("parse", "The provider's model list wasn't understood.")
-                });
+                return Err(if provider == Provider::Compatible { DiscoveryError::manual() } else { not_understood() });
             };
-            for m in list {
-                let Some(id) = str_of(m, "id").or_else(|| str_of(m, "name")) else { continue };
+            pages = 1;
+            more_hint = v.get("has_more").and_then(Value::as_bool) == Some(true);
+            let full = !push_page(&mut out, &mut t, list, |m| {
+                let id = str_of(m, "id").or_else(|| str_of(m, "name"))?;
                 let text = if provider == Provider::OpenAi {
                     openai_is_text(id)
                 } else if non_text_hint(id) {
@@ -238,24 +326,29 @@ pub fn discover(provider: Provider, endpoint: &Endpoint, key: Option<&str>, time
                 } else {
                     None
                 };
-                let model = Model {
+                Some(Model {
                     id: id.to_string(),
                     display_name: String::new(),
                     text,
                     context_window: num(m, "context_length").or_else(|| num(m, "context_window")).or_else(|| num(m, "max_context_length")),
                     output_limit: None,
-                };
-                if !push(&mut out, model) {
-                    truncated = true;
-                    break;
-                }
-            }
+                })
+            });
+            stop = if full {
+                Stop::Cap
+            } else if more_hint {
+                Stop::Hint
+            } else {
+                Stop::Complete
+            };
         }
         Provider::Anthropic => {
             let mut after: Option<String> = None;
-            for page in 0.. {
-                if page >= MAX_PAGES {
-                    truncated = true;
+            // Every continuation token sent in this run: one seen before is a cycle (A → B → A).
+            let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+            loop {
+                if pages >= MAX_PAGES {
+                    stop = Stop::Pages;
                     break;
                 }
                 let mut url = format!("{}/models?limit=1000", base);
@@ -263,31 +356,41 @@ pub fn discover(provider: Provider, endpoint: &Endpoint, key: Option<&str>, time
                     url.push_str("&after_id=");
                     url.push_str(a);
                 }
-                let v = get(endpoint, provider, url, key, timeout, cancel)?;
-                let Some(list) = v.get("data").and_then(Value::as_array) else {
-                    return Err(DiscoveryError::new("parse", "The provider's model list wasn't understood."));
+                let v = match get(endpoint, provider, url, key, timeout, cancel) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        page_error = later_page(e, pages)?;
+                        stop = Stop::PageFailed;
+                        break;
+                    }
                 };
-                for m in list {
-                    let Some(id) = str_of(m, "id") else { continue };
-                    let model = Model {
-                        id: id.to_string(),
+                let Some(list) = v.get("data").and_then(Value::as_array) else {
+                    page_error = later_page(not_understood(), pages)?;
+                    stop = Stop::PageFailed;
+                    break;
+                };
+                pages += 1;
+                let more = v.get("has_more").and_then(Value::as_bool) == Some(true);
+                let room = push_page(&mut out, &mut t, list, |m| {
+                    Some(Model {
+                        id: str_of(m, "id")?.to_string(),
                         display_name: clean_name(str_of(m, "display_name").unwrap_or("")),
                         text: Some(true),
                         context_window: num(m, "max_input_tokens"),
                         output_limit: num(m, "max_tokens"),
-                    };
-                    if !push(&mut out, model) {
-                        truncated = true;
-                        break;
-                    }
+                    })
+                });
+                if !room {
+                    stop = Stop::Cap;
+                    break;
                 }
-                if truncated || v.get("has_more").and_then(Value::as_bool) != Some(true) {
+                if !more {
                     break;
                 }
                 match str_of(&v, "last_id") {
-                    Some(l) if token_ok(l) && after.as_deref() != Some(l) => after = Some(l.to_string()),
+                    Some(l) if token_ok(l) && seen.insert(l.to_string()) => after = Some(l.to_string()),
                     _ => {
-                        truncated = true;
+                        stop = Stop::Cursor;
                         break;
                     }
                 }
@@ -295,54 +398,77 @@ pub fn discover(provider: Provider, endpoint: &Endpoint, key: Option<&str>, time
         }
         Provider::Gemini => {
             let mut token: Option<String> = None;
-            for page in 0.. {
-                if page >= MAX_PAGES {
-                    truncated = true;
+            // Every page token sent in this run: one seen before is a cycle (A → B → A).
+            let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+            loop {
+                if pages >= MAX_PAGES {
+                    stop = Stop::Pages;
                     break;
                 }
                 let mut url = format!("{}/models?pageSize=1000", base);
-                if let Some(t) = &token {
+                if let Some(tk) = &token {
                     url.push_str("&pageToken=");
-                    url.push_str(t);
+                    url.push_str(tk);
                 }
-                let v = get(endpoint, provider, url, key, timeout, cancel)?;
+                let v = match get(endpoint, provider, url, key, timeout, cancel) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        page_error = later_page(e, pages)?;
+                        stop = Stop::PageFailed;
+                        break;
+                    }
+                };
                 let list = match v.get("models") {
                     Some(Value::Array(a)) => a.as_slice(),
                     None => &[], // an empty project's page has no "models"
-                    Some(_) => return Err(DiscoveryError::new("parse", "The provider's model list wasn't understood.")),
+                    Some(_) => {
+                        page_error = later_page(not_understood(), pages)?;
+                        stop = Stop::PageFailed;
+                        break;
+                    }
                 };
-                for m in list {
-                    let Some(name) = str_of(m, "name") else { continue };
+                pages += 1;
+                let room = push_page(&mut out, &mut t, list, |m| {
+                    let name = str_of(m, "name")?;
                     let id = name.strip_prefix("models/").unwrap_or(name);
                     let generates =
                         m.get("supportedGenerationMethods").and_then(Value::as_array).is_some_and(|a| a.iter().any(|x| x.as_str() == Some("generateContent")));
-                    let model = Model {
+                    Some(Model {
                         id: id.to_string(),
                         display_name: clean_name(str_of(m, "displayName").unwrap_or("")),
                         text: Some(generates && !non_text_hint(id)),
                         context_window: num(m, "inputTokenLimit"),
                         output_limit: num(m, "outputTokenLimit"),
-                    };
-                    if !push(&mut out, model) {
-                        truncated = true;
-                        break;
-                    }
-                }
-                if truncated {
+                    })
+                });
+                if !room {
+                    stop = Stop::Cap;
                     break;
                 }
                 match str_of(&v, "nextPageToken") {
                     None | Some("") => break,
-                    Some(t) if token_ok(t) && token.as_deref() != Some(t) => token = Some(t.to_string()),
+                    Some(tk) if token_ok(tk) && seen.insert(tk.to_string()) => token = Some(tk.to_string()),
                     Some(_) => {
-                        truncated = true;
+                        stop = Stop::Cursor;
                         break;
                     }
                 }
             }
         }
     }
-    Ok(Discovery { models: out, truncated })
+    let truncated = !matches!(stop, Stop::Complete | Stop::Hint);
+    Ok(Discovery {
+        models: out,
+        truncated,
+        received: t.received,
+        more_hint,
+        stop,
+        pages,
+        unusable: t.unusable,
+        duplicates: t.duplicates,
+        unexamined: t.unexamined,
+        page_error,
+    })
 }
 
 #[cfg(test)]
@@ -424,6 +550,20 @@ pub(crate) mod tests {
         let r = &m.requests.lock().unwrap()[0];
         assert!(r.starts_with("GET /v1/models HTTP/1.1"), "{r}");
         assert!(r.contains(&format!("Authorization: Bearer {}", SENTINEL)));
+        // 7 sent, a duplicate and an invalid ID dropped; no continuation hint.
+        assert_eq!((d.received, d.models.len(), d.more_hint, d.truncated), (7, 5, false, false));
+    }
+
+    /// v2.3.0 (001): OpenAI documents its list as one reply. A `has_more` is recorded as a hint that the
+    /// list may be incomplete, and is not followed (no second request, no undocumented cursor).
+    #[test]
+    fn openai_more_hint_is_recorded_not_followed() {
+        let m = mock(vec![reply(200, r#"{"object":"list","data":[{"id":"gpt-5-mini"},{"id":"gpt-6-luna"}],"has_more":true,"last_id":"gpt-6-luna"}"#)]);
+        let d = run(Provider::OpenAi, &m, Some(SENTINEL)).unwrap();
+        assert_eq!((d.received, d.models.len(), d.more_hint, d.truncated), (2, 2, true, false));
+        assert_eq!(m.requests.lock().unwrap().len(), 1);
+        let plain = mock(vec![reply(200, r#"{"object":"list","data":[{"id":"gpt-5-mini"}],"has_more":false}"#)]);
+        assert!(!run(Provider::OpenAi, &plain, Some(SENTINEL)).unwrap().more_hint);
     }
 
     #[test]
@@ -478,6 +618,95 @@ pub(crate) mod tests {
         let d = run(Provider::Anthropic, &m, Some(SENTINEL)).unwrap();
         assert!(d.truncated);
         assert!(m.requests.lock().unwrap().len() <= 2);
+    }
+
+    /// v2.3.0 stage 1 corrective pass (001): each way a listing stops is reported as itself, with
+    /// counts that cover only the pages fetched.
+    #[test]
+    fn discovery_says_why_it_stopped() {
+        let stops = |d: &Discovery| (d.stop, d.truncated, d.pages, d.received, d.models.len(), d.unusable, d.duplicates, d.unexamined);
+        // Complete, one-reply list: an empty, a missing and a repeated ID counted apart.
+        let m = mock(vec![reply(200, r#"{"data":[{"id":"a"},{"id":""},{"object":"model"},{"id":"a"},{"id":"b"}],"has_more":false}"#)]);
+        let d = run(Provider::OpenAi, &m, Some(SENTINEL)).unwrap();
+        assert_eq!(stops(&d), (Stop::Complete, false, 1, 5, 2, 2, 1, 0));
+        // Provider hint (OpenAI has_more): recorded, not followed, not "cut short".
+        let m = mock(vec![reply(200, r#"{"data":[{"id":"a"}],"has_more":true,"last_id":"a"}"#)]);
+        let d = run(Provider::OpenAi, &m, Some(SENTINEL)).unwrap();
+        assert_eq!((stops(&d), d.more_hint), ((Stop::Hint, false, 1, 1, 1, 0, 0, 0), true));
+        assert_eq!(m.requests.lock().unwrap().len(), 1);
+        // Retention cap: the 2,001st new model stops the list; the rest of the page isn't examined.
+        // Repeats and unusable IDs after the cap don't count as hitting it.
+        let mut many: Vec<String> = (0..MAX_MODELS).map(|i| format!(r#"{{"id":"m{}"}}"#, i)).collect();
+        many.push(r#"{"id":"m0"}"#.into());
+        many.push(r#"{"id":""}"#.into());
+        let exact = mock(vec![reply(200, &format!(r#"{{"data":[{}]}}"#, many.join(",")))]);
+        let d = run(Provider::OpenAi, &exact, Some(SENTINEL)).unwrap();
+        assert_eq!(stops(&d), (Stop::Complete, false, 1, MAX_MODELS + 2, MAX_MODELS, 1, 1, 0), "exactly the cap, then only a repeat and an empty ID");
+        many.extend((0..30).map(|i| format!(r#"{{"id":"n{}"}}"#, i)));
+        let m = mock(vec![reply(200, &format!(r#"{{"data":[{}]}}"#, many.join(",")))]);
+        let d = run(Provider::OpenAi, &m, Some(SENTINEL)).unwrap();
+        assert_eq!(stops(&d), (Stop::Cap, true, 1, MAX_MODELS + 32, MAX_MODELS, 1, 1, 30));
+        // The cap across pages (Anthropic): paging stops there even though has_more is true.
+        let p1: Vec<String> = (0..1500).map(|i| format!(r#"{{"id":"a{}"}}"#, i)).collect();
+        let p2: Vec<String> = (0..1000).map(|i| format!(r#"{{"id":"b{}"}}"#, i)).collect();
+        let m = mock(vec![
+            reply(200, &format!(r#"{{"data":[{}],"has_more":true,"last_id":"a1499"}}"#, p1.join(","))),
+            reply(200, &format!(r#"{{"data":[{}],"has_more":true,"last_id":"b999"}}"#, p2.join(","))),
+        ]);
+        let d = run(Provider::Anthropic, &m, Some(SENTINEL)).unwrap();
+        assert_eq!(stops(&d), (Stop::Cap, true, 2, 2500, MAX_MODELS, 0, 0, 500));
+        assert_eq!(m.requests.lock().unwrap().len(), 2);
+        // Page limit: MAX_PAGES pages, each with a new cursor and has_more, then no 21st request.
+        let pages: Vec<String> = (0..MAX_PAGES + 1).map(|i| reply(200, &format!(r#"{{"data":[{{"id":"p{i}"}}],"has_more":true,"last_id":"p{i}"}}"#))).collect();
+        let m = mock(pages);
+        let d = run(Provider::Anthropic, &m, Some(SENTINEL)).unwrap();
+        assert_eq!(stops(&d), (Stop::Pages, true, MAX_PAGES, MAX_PAGES, MAX_PAGES, 0, 0, 0));
+        assert_eq!(m.requests.lock().unwrap().len(), MAX_PAGES);
+        // Broken continuation: has_more with no last_id; a repeated cursor; an unsafe page token.
+        let m = mock(vec![reply(200, r#"{"data":[{"id":"a"}],"has_more":true}"#)]);
+        assert_eq!(stops(&run(Provider::Anthropic, &m, Some(SENTINEL)).unwrap()), (Stop::Cursor, true, 1, 1, 1, 0, 0, 0));
+        let m = mock(vec![reply(200, r#"{"data":[{"id":"a"}],"has_more":true,"last_id":"a"}"#), reply(200, r#"{"data":[{"id":"a"}],"has_more":true,"last_id":"a"}"#)]);
+        assert_eq!(stops(&run(Provider::Anthropic, &m, Some(SENTINEL)).unwrap()), (Stop::Cursor, true, 2, 2, 1, 0, 1, 0));
+        assert_eq!(m.requests.lock().unwrap().len(), 2);
+        let m = mock(vec![reply(200, r#"{"models":[{"name":"models/a","supportedGenerationMethods":["generateContent"]}],"nextPageToken":"x&key=evil"}"#)]);
+        assert_eq!(stops(&run(Provider::Gemini, &m, Some(SENTINEL)).unwrap()), (Stop::Cursor, true, 1, 1, 1, 0, 0, 0));
+        // Stage 2 carryover 2: a cursor cycle (A → B → A) is a broken continuation. The pages
+        // fetched are kept, the list is marked incomplete and no request reuses a token.
+        let m = mock(vec![
+            reply(200, r#"{"data":[{"id":"a"}],"has_more":true,"last_id":"A"}"#),
+            reply(200, r#"{"data":[{"id":"b"}],"has_more":true,"last_id":"B"}"#),
+            reply(200, r#"{"data":[{"id":"c"}],"has_more":true,"last_id":"A"}"#),
+            reply(200, r#"{"data":[{"id":"z"}],"has_more":false}"#),
+        ]);
+        assert_eq!(stops(&run(Provider::Anthropic, &m, Some(SENTINEL)).unwrap()), (Stop::Cursor, true, 3, 3, 3, 0, 0, 0));
+        let rq = m.requests.lock().unwrap().clone();
+        assert_eq!(rq.len(), 3);
+        assert!(rq[1].contains("after_id=A ") && rq[2].contains("after_id=B "), "{rq:?}");
+        let g = |id: &str, tk: &str| reply(200, &format!(r#"{{"models":[{{"name":"models/{id}","supportedGenerationMethods":["generateContent"]}}],"nextPageToken":"{tk}"}}"#));
+        let m = mock(vec![g("a", "tA"), g("b", "tB"), g("c", "tA"), g("z", "")]);
+        assert_eq!(stops(&run(Provider::Gemini, &m, Some(SENTINEL)).unwrap()), (Stop::Cursor, true, 3, 3, 3, 0, 0, 0));
+        let rq = m.requests.lock().unwrap().clone();
+        assert_eq!(rq.len(), 3);
+        assert!(rq[1].contains("pageToken=tA ") && rq[2].contains("pageToken=tB "), "{rq:?}");
+        // Distinct tokens are still bounded by the page cap (Gemini).
+        let pages: Vec<String> = (0..MAX_PAGES + 1).map(|i| g(&format!("p{i}"), &format!("t{i}"))).collect();
+        let m = mock(pages);
+        assert_eq!(stops(&run(Provider::Gemini, &m, Some(SENTINEL)).unwrap()), (Stop::Pages, true, MAX_PAGES, MAX_PAGES, MAX_PAGES, 0, 0, 0));
+        assert_eq!(m.requests.lock().unwrap().len(), MAX_PAGES);
+        // A later page fails: the pages before it are kept, the failure is reported with them.
+        let m = mock(vec![reply(200, r#"{"models":[{"name":"models/a","supportedGenerationMethods":["generateContent"]}],"nextPageToken":"t2"}"#), reply(500, "boom")]);
+        let d = run(Provider::Gemini, &m, Some(SENTINEL)).unwrap();
+        assert_eq!(stops(&d), (Stop::PageFailed, true, 1, 1, 1, 0, 0, 0));
+        assert!(d.page_error.is_some());
+        let m = mock(vec![reply(200, r#"{"data":[{"id":"a"}],"has_more":true,"last_id":"a"}"#), reply(200, r#"{"unexpected":1}"#)]);
+        let d = run(Provider::Anthropic, &m, Some(SENTINEL)).unwrap();
+        assert_eq!((stops(&d), d.page_error.map(|e| e.code)), ((Stop::PageFailed, true, 1, 1, 1, 0, 0, 0), Some("parse".to_string())));
+        // The first page failing is still an error (nothing to keep).
+        let m = mock(vec![reply(500, "boom")]);
+        assert!(run(Provider::Anthropic, &m, Some(SENTINEL)).is_err());
+        // Complete across pages: the last page has has_more false.
+        let m = mock(vec![reply(200, r#"{"data":[{"id":"a"}],"has_more":true,"last_id":"a"}"#), reply(200, r#"{"data":[{"id":"b"}],"has_more":false,"last_id":"b"}"#)]);
+        assert_eq!(stops(&run(Provider::Anthropic, &m, Some(SENTINEL)).unwrap()), (Stop::Complete, false, 2, 2, 2, 0, 0, 0));
     }
 
     #[test]
@@ -565,7 +794,7 @@ pub(crate) mod tests {
         let m = mock(vec![reply(200, &format!(r#"{{"data":[{}]}}"#, many.join(",")))]);
         let d = run(Provider::OpenAi, &m, Some(SENTINEL)).unwrap();
         assert_eq!(d.models.len(), MAX_MODELS);
-        assert!(d.truncated);
+        assert!(d.truncated && d.stop == Stop::Cap);
         assert!(!id_is_valid(&"x".repeat(MAX_ID_LEN + 1)));
         assert!(!id_is_valid("../etc") && !id_is_valid("a/../b") && !id_is_valid("/abs") && !id_is_valid("a?b") && !id_is_valid("a b"));
         assert!(id_is_valid("hf.co/org/model:Q4_K_M") && id_is_valid("claude-sonnet-4-5@20250929"));

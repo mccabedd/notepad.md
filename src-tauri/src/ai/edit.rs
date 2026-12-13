@@ -57,14 +57,20 @@ const END: &str = ">>>>>>> END";
 /// The rules added to the system text when write access is on.
 pub const RULES: &str = "Write access is on: you may propose changes, which the app shows the user to review. \
 Nothing is saved to disk. Only sources from open editor tabs (labelled document or selection) and Vault files \
-the user chose (labelled Vault file) can be changed; Vault excerpts cannot. To change text in a source, write a block like this:\n\
-```nmd-edit S1\n<<<<<<< FIND\nexact text copied from the source\n======= REPLACE WITH\nthe new text\n>>>>>>> END\n```\n\
-Each FIND must be copied exactly from that source and occur only once in it: include enough of the \
-surrounding text to make it unique. A block may hold several FIND / REPLACE WITH pairs. To replace a whole \
-document (not when it is marked truncated) or a whole selection, write ```nmd-replace S1 and then the complete \
-new text. To create a new unsaved note, write ```nmd-new and a short title, then its text. If the text holds \
-lines of backticks, use a longer fence such as ````. You cannot save, delete, rename or move files, run \
-commands, change settings or reach anything else; do not claim to have done so.";
+the user chose (labelled Vault file) can be changed; Vault excerpts cannot. Propose a change to a source by its label \
+(S1, S2 and so on) as given in its begin marker, whichever document is open in the editor. To change text in a source, \
+write one block for that source, in exactly this form (this one ticks a checkbox in S1):\n\
+```nmd-edit S1\n<<<<<<< FIND\n- [ ] Buy seeds\n======= REPLACE WITH\n- [x] Buy seeds\n>>>>>>> END\n```\n\
+The three marker lines must be written exactly as shown, each on a line of its own: \"<<<<<<< FIND\", then \
+\"======= REPLACE WITH\" (seven = signs, a space, then REPLACE WITH; a line of = signs alone is not accepted), \
+then \">>>>>>> END\". The text between FIND and REPLACE WITH must be copied exactly from that source, whole lines \
+included as they appear, and occur only once in it: include enough of the surrounding text to make it unique. \
+The text between REPLACE WITH and END is the new text; leave it empty to delete the found text. Put every change \
+to one source in that one block, as several FIND / REPLACE WITH pairs that don't overlap; a second block for the \
+same source is refused. To replace a whole document (not when it is marked truncated) or a whole selection, write \
+```nmd-replace S1 and then the complete new text. To create a new unsaved note, write ```nmd-new and a short title, \
+then its text. If the text holds lines of backticks, use a longer fence such as ````. You cannot save, delete, \
+rename or move files, run commands, change settings or reach anything else; do not claim to have done so.";
 
 /// What a source looked like when the message was sent: enough to bind a proposal to it.
 #[derive(Clone, Debug)]
@@ -249,6 +255,18 @@ pub struct Proposal {
     pub hunks: Vec<Hunk>,
     /// The user's message asked for a change (the composer's Edit switch).
     pub intent: bool,
+    /// v2.3.0 Stage 3 (011): one of several proposals of a reply, applied only together
+    /// (`apply_group`); `apply` refuses it alone. None for a reply's only proposal.
+    pub group: Option<Group>,
+}
+
+/// v2.3.0 Stage 3 corrective (011): the group a reply's proposals form when there are two or more.
+/// Every member holds the same identity and the full, ordered list of member IDs fixed when the
+/// reply was parsed, so `apply_group` can require exactly this set: no subset, no extra, no mix.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub id: String,
+    pub members: Vec<String>,
 }
 
 /// A proposal as the page sees it (for review): no stored baseline.
@@ -266,6 +284,9 @@ pub struct Shown {
     pub vault: bool,
     pub hunks: Vec<Hunk>,
     pub intent: bool,
+    /// The group's identity (empty for a proposal on its own): the page sends it with Apply all.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub group: String,
 }
 
 /// A block that was not accepted, and why (shown under the reply).
@@ -287,6 +308,7 @@ impl Proposal {
             vault: self.file.is_some(),
             hunks: self.hunks.clone(),
             intent: self.intent,
+            group: self.group.as_ref().map(|g| g.id.clone()).unwrap_or_default(),
         }
     }
 }
@@ -369,7 +391,15 @@ fn pairs(lines: &[String]) -> Result<Vec<(String, String)>, String> {
         if lines[i] != FIND {
             return Err("It is not in the FIND / REPLACE WITH form.".into());
         }
-        let w = (i + 1..lines.len()).find(|&k| lines[k] == WITH).ok_or("A FIND has no REPLACE WITH.")?;
+        let Some(w) = (i + 1..lines.len()).find(|&k| lines[k] == WITH) else {
+            // Said precisely, but never guessed at: a bare "=======" line can also be text (a
+            // Markdown heading underline), so it is not taken as the separator.
+            let next_end = (i + 1..lines.len()).find(|&k| lines[k] == END).unwrap_or(lines.len());
+            if lines[i + 1..next_end].iter().any(|l| l.trim_end() == "=======") {
+                return Err(format!("A FIND has no \"{WITH}\" line: a bare ======= line is not accepted as the separator."));
+            }
+            return Err(format!("A FIND has no \"{WITH}\" line."));
+        };
         let e = (w + 1..lines.len()).find(|&k| lines[k] == END).ok_or("A REPLACE WITH has no END.")?;
         if lines[i + 1..w].iter().any(|l| l == FIND || l == END) || lines[w + 1..e].iter().any(|l| l == FIND || l == WITH) {
             return Err("It is not in the FIND / REPLACE WITH form.".into());
@@ -557,7 +587,16 @@ fn next_id() -> String {
 pub fn parse(reply: &str, targets: &[Target], conversation: &str, intent: bool) -> (Vec<Proposal>, Vec<Refused>) {
     let mut out = Vec::new();
     let mut refused = Vec::new();
-    for b in blocks(reply) {
+    let all = blocks(reply);
+    // Two blocks for one source would each be made from the same text and could not both be
+    // applied: none is taken (the model is told to put all of a source's changes in one block).
+    let mut per_source = std::collections::HashMap::<String, usize>::new();
+    for b in &all {
+        if b.closed && (b.lang == "nmd-edit" || b.lang == "nmd-replace") {
+            *per_source.entry(b.arg.split_whitespace().next().unwrap_or("").to_string()).or_default() += 1;
+        }
+    }
+    for b in all {
         let arg = b.arg.split_whitespace().next().unwrap_or("").to_string();
         let label = match b.lang.as_str() {
             "nmd-new" => "new note".to_string(),
@@ -595,6 +634,7 @@ pub fn parse(reply: &str, targets: &[Target], conversation: &str, intent: bool) 
                     fid: 0,
                     base: None,
                     file: None,
+                    group: None,
                     before: String::new(),
                     after: text,
                     hunks,
@@ -614,6 +654,12 @@ pub fn parse(reply: &str, targets: &[Target], conversation: &str, intent: bool) 
                     continue;
                 }
                 match edit_of(&b, t) {
+                    // Each block is checked on its own first (so its own fault is reported); one that
+                    // passes is still refused when another block in the reply changes the same source.
+                    Ok(_) if per_source.get(&arg).copied().unwrap_or(0) > 1 => refused.push(Refused {
+                        label,
+                        reason: "More than one block in this reply changes this source, so they conflict: none of them is taken.".into(),
+                    }),
                     Ok((after, _)) if after == t.full => refused.push(Refused { label, reason: "It changes nothing.".into() }),
                     Ok((after, _)) if after.len() > MAX_TARGET_BYTES => refused.push(Refused { label, reason: "The result is too large.".into() }),
                     Ok((after, hunks)) => out.push(Proposal {
@@ -631,6 +677,7 @@ pub fn parse(reply: &str, targets: &[Target], conversation: &str, intent: bool) 
                         after,
                         hunks,
                         intent,
+                        group: None,
                     }),
                     Err(reason) => refused.push(Refused { label, reason }),
                 }
@@ -639,6 +686,13 @@ pub fn parse(reply: &str, targets: &[Target], conversation: &str, intent: bool) 
                 label: b.lang.clone(),
                 reason: "Not supported: the assistant can only propose changes to attached documents and new unsaved notes.".into(),
             }),
+        }
+    }
+    // v2.3.0 Stage 3 (011): two or more proposals form one group, fixed here with its members.
+    if out.len() > 1 {
+        let g = Group { id: format!("g{}", next_id()), members: out.iter().map(|p| p.id.clone()).collect() };
+        for p in &mut out {
+            p.group = Some(g.clone());
         }
     }
     (out, refused)
@@ -670,11 +724,16 @@ pub fn clear() {
     lock(kept()).clear();
 }
 
-/// Forgets one proposal (rejected). True if it was there.
+/// Forgets one proposal (rejected). True if it was there. A group member takes its whole group
+/// with it: a group is never left in part (it could then never be applied).
 pub fn reject(id: &str) -> bool {
     let mut k = lock(kept());
     let n = k.len();
-    k.retain(|p| p.id != id);
+    let gid = k.iter().find(|p| p.id == id).and_then(|p| p.group.as_ref().map(|g| g.id.clone()));
+    match gid {
+        Some(g) => k.retain(|p| p.group.as_ref().map_or(true, |x| x.id != g)),
+        None => k.retain(|p| p.id != id),
+    }
     k.len() != n
 }
 
@@ -710,6 +769,9 @@ pub struct Applied {
     pub text: String,
 }
 
+/// v2.3.0 Stage 3 (011): one change of a group, refused alone (it stays for Apply all).
+pub const GROUPED: &str = "This change is one of several from the same reply: use Apply all, which applies them together or not at all.";
+
 /// Why an automatic apply was not allowed (the proposal stays, for review).
 pub const NOT_AUTO: &str = "This change needs your review.";
 
@@ -720,6 +782,9 @@ pub fn apply(id: &str, now: Option<Now>, auto: bool, approval_required: bool, ro
     let p = {
         let mut k = lock(kept());
         let i = k.iter().position(|p| p.id == id).ok_or("This change was already applied or rejected, or has expired.")?;
+        if k[i].group.is_some() {
+            return Err(GROUPED.into());
+        }
         if auto && (approval_required || !k[i].intent) {
             return Err(NOT_AUTO.into());
         }
@@ -731,6 +796,113 @@ pub fn apply(id: &str, now: Option<Now>, auto: bool, approval_required: bool, ro
     let n = now.ok_or("The document is not open.")?;
     check(&p, &n, root)?;
     Ok(Applied { kind: "edit", doc: n.doc.to_string(), name: p.name, text: p.after })
+}
+
+/// Most proposals one grouped Apply takes (more than a reply can hold: see `MAX_KEPT`).
+pub const MAX_GROUP: usize = 16;
+
+/// One proposal of a grouped Apply and its target tab as the page has it now (None for a new note).
+pub struct GroupItem<'a> {
+    pub id: &'a str,
+    pub now: Option<Now<'a>>,
+}
+
+/// "Not applied: <why> Ask again for a new proposal." -> "<why>".
+fn bare_reason(e: &str) -> &str {
+    let s = e.strip_prefix("Not applied: ").unwrap_or(e);
+    s.strip_suffix(" Ask again for a new proposal.").unwrap_or(s)
+}
+
+/// v2.3.0 Stage 3 (011): the proposals of one reply applied as one operation.
+///
+/// `group` is the identity the reply's proposals were given when it was parsed. The request must
+/// name exactly that group's members, each once (any order): a subset, an extra or repeated ID, a
+/// proposal of another reply or a proposal on its own is refused before anything is checked, and
+/// nothing is used up (so a malformed request never consumes proposals it does not own). The same
+/// tab twice is refused the same way. An automatic Apply that is not allowed leaves the group for
+/// review. Then every member is checked against its own target (the same checks as `apply`); only
+/// when all pass are they all used up and their texts returned, in the order of `items`. When a
+/// check fails, nothing is returned and every member of the group (and only those) is used up, so
+/// no document is changed and none of them can be applied alone later (ask again).
+pub fn apply_group(group: &str, items: &[GroupItem], auto: bool, approval_required: bool, root: Option<&str>) -> Result<Vec<Applied>, String> {
+    const GONE: &str = "Not applied: these changes were already applied or rejected, or have expired. No document was changed. Ask again for new proposals.";
+    const NOT_THE_GROUP: &str = "Not applied: these are not exactly the changes of one reply. Apply all must include every change of the reply, each once, and nothing else. No document was changed.";
+    if group.is_empty() || group.len() > 64 || items.is_empty() || items.len() > MAX_GROUP {
+        return Err("These changes have expired.".into());
+    }
+    // The group's members as fixed at parse time, and copies of those still kept (checked below
+    // without the lock, as the checks read the disk).
+    let (members, found): (Vec<String>, Vec<Option<Proposal>>) = {
+        let k = lock(kept());
+        let Some(g) = k.iter().find_map(|p| p.group.as_ref().filter(|g| g.id == group)) else {
+            return Err(GONE.into());
+        };
+        let members = g.members.clone();
+        let mut ps = Vec::with_capacity(items.len());
+        for it in items {
+            match k.iter().find(|p| p.id == it.id) {
+                Some(p) => ps.push(Some(p.clone())),
+                None if members.iter().any(|m| m == it.id) => ps.push(None),
+                None => return Err(NOT_THE_GROUP.into()),
+            }
+        }
+        (members, ps)
+    };
+    let use_up = |why: String| -> Result<Vec<Applied>, String> {
+        lock(kept()).retain(|p| p.group.as_ref().map_or(true, |g| g.id != group));
+        Err(why)
+    };
+    // Exactly the members, each once: same count, no repeat, every one a member of this group.
+    let mut seen = std::collections::HashSet::new();
+    if items.len() != members.len() || !items.iter().all(|it| seen.insert(it.id) && members.iter().any(|m| m == it.id)) {
+        return Err(NOT_THE_GROUP.into());
+    }
+    // A member no longer kept (dropped as the oldest, say): the group can never be whole again.
+    // (Every ID is a member, so a kept one is in this group.)
+    let Some(ps) = found.into_iter().collect::<Option<Vec<Proposal>>>() else {
+        return use_up(GONE.into());
+    };
+    let mut seen_docs = std::collections::HashSet::new();
+    for it in items {
+        if let Some(n) = &it.now {
+            if !seen_docs.insert(n.doc) {
+                return Err("Not applied: two of these changes are for the same document. No document was changed.".into());
+            }
+        }
+    }
+    if auto && (approval_required || ps.iter().any(|p| !p.intent)) {
+        return Err(NOT_AUTO.into());
+    }
+    let mut out = Vec::with_capacity(ps.len());
+    for (p, it) in ps.iter().zip(items) {
+        if p.kind == "new" {
+            out.push(Applied { kind: "new", doc: String::new(), name: p.name.clone(), text: p.after.clone() });
+            continue;
+        }
+        let checked = match &it.now {
+            None => Err("Not applied: the document is not open. Ask again for a new proposal.".to_string()),
+            Some(n) => check(p, n, root).map(|_| n.doc.to_string()),
+        };
+        match checked {
+            Ok(doc) => out.push(Applied { kind: "edit", doc, name: p.name.clone(), text: p.after.clone() }),
+            Err(e) => {
+                return use_up(format!(
+                    "Not applied: the change to {} ({}) failed its check: {} No document was changed. Ask again for new proposals.",
+                    p.name,
+                    p.label,
+                    bare_reason(&e)
+                ))
+            }
+        }
+    }
+    // All passed: use them all up at once (unless one went meanwhile: then none is applied).
+    let mut k = lock(kept());
+    let whole = members.iter().all(|m| k.iter().any(|p| &p.id == m));
+    k.retain(|p| p.group.as_ref().map_or(true, |g| g.id != group));
+    if !whole {
+        return Err(GONE.into());
+    }
+    Ok(out)
 }
 
 /// The file a Vault proposal is for, as it is now, checked again before its tab is opened: the

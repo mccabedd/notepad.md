@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Exe = "$PSScriptRoot\..\src-tauri\target\release\notepad-md.exe"
 )
 # AI Assistant, stage 4: controlled document changes, end to end through the real window, plus the
@@ -543,9 +543,10 @@ try {
     # D12 New notes: new unsaved Markdown tabs, no file; a path-like title is made safe.
     $fc0 = FileCount
     Reply ("Two notes.`n`n" + '```nmd-new Weekly plan.md' + "`n# Weekly`n`nZQNEW body line`n" + '```' + "`n`n" + '```nmd-new ..\..\Windows\evil.bat' + "`nZQEVIL text`n" + '```' + "`n")
-    $r = J "$Q const n0 = docs.length; const d = await use('doc.md'); const m = await ask('Make notes'); const [a, b] = m.edits.items; const heads = m.edits.items.map(p => cardOf(p).querySelector('.ai-edit-head').textContent); await press(a, 'ae-apply'); const na = docs.find(x => x.id === a.newDoc); await press(b, 'ae-apply'); const nb = docs.find(x => x.id === b.newDoc); const out = [m.edits.items.length, heads, a.status, b.status, tabTitle(na), na.path || null, na.content.includes('ZQNEW body line'), na.dirty, na.lang, tabTitle(nb), nb.path || null, docs.length - n0, !!btn(a, 'ae-show')]; removeDoc(na.id); removeDoc(nb.id); return JSON.stringify(out)"
+    $r = J "$Q const n0 = docs.length; const d = await use('doc.md'); const m = await ask('Make notes'); const [a, b] = m.edits.items; const heads = m.edits.items.map(p => cardOf(p).querySelector('.ai-edit-head').textContent); const ga = [...E('ai-log').querySelectorAll('button[data-act=\x22ae-apply-all\x22]')].pop(); const perCard = !!btn(a, 'ae-apply'); ga.click(); await until(() => !m.edits.group.busy && m.edits.group.status !== 'pending', 8000); await pause(250); const na = docs.find(x => x.id === a.newDoc); const nb = docs.find(x => x.id === b.newDoc); const out = [m.edits.items.length, heads, a.status, b.status, tabTitle(na), na.path || null, na.content.includes('ZQNEW body line'), na.dirty, na.lang, tabTitle(nb), nb.path || null, docs.length - n0, !!btn(a, 'ae-show'), perCard, m.edits.group.status]; removeDoc(na.id); removeDoc(nb.id); return JSON.stringify(out)"
     $o = $r | ConvertFrom-Json
-    T 'D12 nmd-new: two new unsaved Markdown tabs with no file; titles cleaned (no extension, no path); Show tab offered' $r ($o[0] -eq 2 -and $o[2] -eq 'applied' -and $o[3] -eq 'applied' -and $o[4] -eq 'Weekly plan' -and $null -eq $o[5] -and $o[6] -and $o[7] -and $o[8] -eq 'markdown' -and "$($o[9])" -notmatch '[\\/:]|\.\.|\.bat' -and $null -eq $o[10] -and $o[11] -eq 2 -and $o[12])
+    # v2.3.0 Stage 3 (011): two proposals in one reply form a group, applied together with Apply all (no per-card Apply).
+T 'D12 nmd-new: two new unsaved Markdown tabs with no file; titles cleaned (no extension, no path); Show tab offered; applied as one group' $r ($o[0] -eq 2 -and $o[2] -eq 'applied' -and $o[3] -eq 'applied' -and $o[4] -eq 'Weekly plan' -and $null -eq $o[5] -and $o[6] -and $o[7] -and $o[8] -eq 'markdown' -and "$($o[9])" -notmatch '[\\/:]|\.\.|\.bat' -and $null -eq $o[10] -and $o[11] -eq 2 -and $o[12] -and $o[13] -eq $false -and $o[14] -eq 'applied')
     T 'D12 No file was created on disk' "files before=$fc0 after=$(FileCount)" ($fc0 -eq (FileCount))
 
     # D13 Approval off: only a message sent with Edit is applied without a click; every other check stays.

@@ -2116,6 +2116,13 @@ body.adv-popout-body .adv-pane {
   flex: 1 1 0;
 }
 
+/* v2.3.0 Stage B: the active provider's estimated usage remaining; amber when exhausted or uncertain. */
+.statusbar #status-ai-remaining { font-variant-numeric: tabular-nums; }
+.statusbar #status-ai-remaining.warn { color: var(--diag-warning); }
+/* Corrective: in a crowded bar it gets shorter (data-form short or min, set by aiFitRemaining)
+   so the status buttons stay visible; the full figure stays in its title and accessible name. */
+.statusbar #status-ai-remaining[data-form="min"] { font-weight: 600; }
+
 .status-btn {
   border: none;
   background: none;
@@ -2589,7 +2596,8 @@ summary:focus-visible,
 .status-btn:hover,
 .toolbar button:hover,
 .outline-head button:hover,
-.ctx-menu button:hover:not(:disabled) {
+.ctx-menu button:hover:not(:disabled),
+.ctx-menu button.kbd:not(:disabled) {
   background: var(--hover);
 }
 .sidebar button:active,
@@ -3755,7 +3763,22 @@ body.vault-dragging.vault-drop-no * {
   min-height: 0;
   background: var(--bg-alt);
   border-left: 1px solid var(--border);
-  font-size: 13px;
+  /* v2.3.0 Stage 3: one type scale for the AI Assistant. Primary text (messages, composer, title,
+     every Markdown block) is 13px at 1.5; secondary metadata (cost, notes, status, tags) 11px at 1.4.
+     The spacing values are the vertical rhythm of a reply. */
+  --ai-fs: 13px;
+  --ai-lh: 1.5;
+  --ai-meta-fs: 11px;
+  --ai-meta-lh: 1.4;
+  --ai-mono: Consolas, 'Cascadia Mono', monospace;
+  --ai-gap-p: 6px;
+  --ai-gap-h-above: 12px;
+  --ai-gap-h-below: 6px;
+  --ai-gap-li: 2px;
+  --ai-gap-list: 6px;
+  --ai-gap-block: 8px;
+  font-size: var(--ai-fs);
+  line-height: var(--ai-lh); /* v2.3.0 Stage 3 corrective (004): every sidebar control and list on the scale */
 }
 .ai-panel.hidden { display: none; }
 .ai-splitter {
@@ -3794,7 +3817,9 @@ body.vault-dragging.vault-drop-no * {
   min-width: 0;
 }
 .ai-title {
+  font-size: var(--ai-fs);
   font-weight: 600;
+  line-height: var(--ai-lh);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3802,7 +3827,8 @@ body.vault-dragging.vault-drop-no * {
 }
 .ai-unsaved {
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: var(--ai-meta-fs);
+  line-height: var(--ai-meta-lh);
   color: var(--fg-muted);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -3816,10 +3842,11 @@ body.vault-dragging.vault-drop-no * {
   background: none;
   color: var(--fg-muted);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--ai-fs); line-height: var(--ai-lh);
   padding: 2px 7px;
   border-radius: 4px;
   cursor: pointer;
+  white-space: nowrap; /* a label never breaks over two lines (Add file… at the narrowest width) */
 }
 .ai-head-btn:hover,
 .ai-actions button:hover,
@@ -3844,33 +3871,62 @@ body.vault-dragging.vault-drop-no * {
 .ai-composer.hidden,
 .ai-ctx.hidden,
 .ai-hist.hidden { display: none; }
-.ai-empty { color: var(--fg-muted); padding: 12px 2px; }
-.ai-msg { margin: 0 0 12px; }
-.ai-who { font-size: 11px; font-weight: 600; color: var(--fg-muted); margin-bottom: 2px; }
+/* v2.3.0 (007): your messages are right-aligned bubbles; replies are full width with no bubble. */
+.ai-msg { position: relative; margin: 0 0 12px; min-width: 0; }
+.ai-msg.ai-user { display: flex; flex-direction: column; align-items: flex-end; }
+.ai-msg.ai-user > * { max-width: 85%; }
+.ai-who { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .ai-user .ai-body {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 6px 8px;
+  /* v2.3.0 refinement A (REF-03): blue bubbles (#173e76, owner choice) for your own messages in both themes, with light text.
+     Corrective 015: tighter padding, 4px 8px. */
+  background: #173e76;
+  color: #eef2f8;
+  border: 1px solid #173e76;
+  border-radius: 12px 12px 4px 12px;
+  padding: 4px 8px;
+  min-width: 0;
 }
+.ai-user .ai-body a { color: #9cc8ff; }
+.ai-user .ai-body ::selection, .ai-user .ai-body::selection { background: #4675b8; color: #ffffff; }
+.ai-user .ai-body code { background: rgba(255, 255, 255, 0.12); }
+.ai-msg.ai-assistant .ai-body { max-width: 100%; }
+.ai-icon-btn { display: inline-flex; align-items: center; justify-content: center; padding: 3px 5px; line-height: 0; }
+.ai-icon-btn svg { display: block; }
+.ai-note-act { border: 1px solid var(--border); background: none; color: var(--accent); font: inherit; font-size: var(--ai-fs); line-height: var(--ai-lh); padding: 0 6px; border-radius: 4px; cursor: pointer; }
+.ai-note-act:hover { background: var(--hover); }
 .ai-plain { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
-.ai-body { overflow-wrap: anywhere; line-height: 1.45; }
-.ai-body > :first-child { margin-top: 0; }
-.ai-body > :last-child { margin-bottom: 0; }
-.ai-body p, .ai-body ul, .ai-body ol, .ai-body pre, .ai-body blockquote, .ai-body table { margin: 0 0 8px; }
-.ai-body ul, .ai-body ol { padding-left: 20px; }
-.ai-body h1, .ai-body h2, .ai-body h3, .ai-body h4, .ai-body h5, .ai-body h6 { font-size: 1.05em; margin: 10px 0 4px; }
-.ai-body code { font-family: Consolas, 'Cascadia Mono', monospace; font-size: 0.95em; background: var(--bg); border-radius: 3px; padding: 0 3px; }
-.ai-body pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 6px 8px; overflow-x: auto; }
+/* Every block at 13px / 1.5. Vertical margins collapse, so a gap is the larger of its two margins,
+   never their sum; the first and last block of a reply, a quote or a list item sit flush. */
+.ai-body { overflow-wrap: anywhere; font-size: var(--ai-fs); line-height: var(--ai-lh); }
+/* Corrective 014: Chat font size (Settings > AI Assistant) scales message text in the conversation
+   only; headings, code and tables inside a message follow it (they read --ai-fs). */
+.ai-log .ai-body { --ai-fs: var(--ai-chat-fs, 13px); }
+.ai-body > :first-child,
+.ai-body blockquote > :first-child,
+.ai-body li > :first-child { margin-top: 0; }
+.ai-body > :last-child,
+.ai-body blockquote > :last-child,
+.ai-body li > :last-child { margin-bottom: 0; }
+.ai-body p { margin: 0 0 var(--ai-gap-p); }
+.ai-body ul, .ai-body ol { margin: var(--ai-gap-list) 0; padding-left: 20px; }
+.ai-body li + li { margin-top: var(--ai-gap-li); }
+.ai-body li > ul, .ai-body li > ol { margin: var(--ai-gap-li) 0 0; }
+.ai-body pre, .ai-body blockquote, .ai-body table { margin: var(--ai-gap-block) 0; }
+/* Headings keep the text size and differ by weight: bold for H1-H2, semibold for H3-H6. */
+.ai-body h1, .ai-body h2, .ai-body h3, .ai-body h4, .ai-body h5, .ai-body h6 { font-size: var(--ai-fs); line-height: var(--ai-lh); font-weight: 600; margin: var(--ai-gap-h-above) 0 var(--ai-gap-h-below); }
+.ai-body h1, .ai-body h2 { font-weight: 700; }
+/* Code at the text size (no 0.95em); inline code inherits the line height. */
+.ai-body code { font-family: var(--ai-mono); font-size: var(--ai-fs); line-height: inherit; background: var(--bg); border-radius: 3px; padding: 0 3px; }
+.ai-body pre { font-family: var(--ai-mono); font-size: var(--ai-fs); line-height: var(--ai-lh); background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 6px 8px; overflow-x: auto; }
 .ai-body pre code { padding: 0; background: none; }
 .ai-body blockquote { border-left: 3px solid var(--border); padding-left: 8px; color: var(--fg-muted); }
 .ai-body table { border-collapse: collapse; display: block; overflow-x: auto; }
 .ai-body th, .ai-body td { border: 1px solid var(--border); padding: 2px 6px; }
 .ai-body a { color: var(--accent); cursor: pointer; }
 .ai-typing { color: var(--fg-muted); font-style: italic; }
-.ai-note { font-size: 12px; color: var(--fg-muted); margin-top: 4px; }
+.ai-note { font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh); color: var(--fg-muted); margin-top: 4px; }
 .ai-note.error { color: #d13438; }
-.ai-actions { display: flex; gap: 2px; margin-top: 2px; }
+.ai-actions { display: flex; flex-wrap: wrap; gap: 2px; margin-top: 2px; }
 .ai-live {
   position: absolute;
   width: 1px;
@@ -3879,20 +3935,21 @@ body.vault-dragging.vault-drop-no * {
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
-.ai-status { font-size: 12px; color: #d13438; padding: 4px 10px; }
+.ai-status { font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh); color: #d13438; padding: 4px 10px; }
 .ai-status[hidden] { display: none; }
 .ai-ctx {
   border-top: 1px solid var(--border);
-  padding: 6px 8px 0;
-  font-size: 12px;
+  padding: 6px 8px;
+  font-size: var(--ai-fs); line-height: var(--ai-lh);
   display: flex;
   flex-direction: column;
   gap: 4px;
   max-height: 45vh;
   overflow-y: auto;
+  flex: 0 0 auto; /* never squeezed below its content by the conversation (it scrolls only past 45vh) */
 }
 .ai-ctx-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.ai-ctx-row[hidden], .ai-ctx-list[hidden], .ai-ctx button[hidden] { display: none; }
+.ai-ctx-row[hidden], .ai-ctx-list[hidden], .ai-ctx button[hidden], .ai-ctx.ai-ctx-empty { display: none; }
 .ai-ctx select, .ai-ctx input[type="search"] {
   font: inherit;
   color: var(--fg);
@@ -3903,14 +3960,14 @@ body.vault-dragging.vault-drop-no * {
   min-width: 0;
 }
 .ai-ctx input[type="search"] { flex: 1 1 auto; }
-.ai-ctx-summary { flex: 1 1 auto; min-width: 0; color: var(--fg-muted); overflow-wrap: anywhere; }
+.ai-ctx-summary { flex: 1 1 auto; min-width: 0; color: var(--fg-muted); overflow-wrap: anywhere; font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh); } /* REF-05: 11px */
 .ai-ctx-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .ai-ctx-item { border: 1px solid var(--border); border-radius: 4px; padding: 3px 6px; }
 .ai-ctx-item.skipped { color: var(--fg-muted); border-style: dashed; }
 .ai-ctx-head { display: flex; gap: 6px; align-items: baseline; min-width: 0; }
 .ai-ctx-label { font-weight: 600; }
 .ai-ctx-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ai-ctx-meta { color: var(--fg-muted); white-space: nowrap; }
+.ai-ctx-meta { color: var(--fg-muted); white-space: nowrap; font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh); }
 .ai-ctx-remove { font: inherit; border: none; background: none; color: var(--fg-muted); cursor: pointer; padding: 0 2px; }
 .ai-ctx-item summary { cursor: pointer; color: var(--fg-muted); }
 .ai-ctx-text {
@@ -3920,16 +3977,15 @@ body.vault-dragging.vault-drop-no * {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-family: Consolas, 'Cascadia Mono', monospace;
-  font-size: 11px;
+  font-size: var(--ai-fs); line-height: var(--ai-lh);
   background: var(--bg);
   border-radius: 3px;
   padding: 3px 5px;
 }
-.ai-sources { font-size: 12px; color: var(--fg-muted); margin-top: 3px; overflow-wrap: anywhere; }
+.ai-sources { font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh); color: var(--fg-muted); margin-top: 3px; overflow-wrap: anywhere; }
 .ai-cite {
   font: inherit;
-  font-size: 11px;
-  line-height: 1.3;
+  font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh);
   padding: 0 4px;
   margin: 0 1px;
   border: 1px solid var(--accent);
@@ -3940,78 +3996,116 @@ body.vault-dragging.vault-drop-no * {
   vertical-align: baseline;
 }
 .ai-cite:hover, .ai-cite:focus-visible { background: var(--accent); color: #fff; }
-.ai-composer {
-  display: flex;
-  gap: 6px;
-  align-items: flex-end;
-  padding: 8px;
-  border-top: 1px solid var(--border);
+/* v2.3.0 (002/005): option B. A strip (Context chip, Web, Edit) above a box holding the text and Send/Stop. */
+.ai-composer { display: flex; flex-direction: column; gap: 4px; padding: 4px 8px 8px; border-top: 1px solid var(--border); }
+.ai-strip { display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 26px; font-size: var(--ai-fs); line-height: var(--ai-lh); }
+.ai-strip-grow { flex: 1 1 auto; }
+.ai-strip button[hidden] { display: none; }
+.ai-ctx-chip {
+  display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%;
+  padding: 0 2px 0 8px; border: 1px solid var(--border); border-radius: 12px;
+  background: var(--bg-alt, var(--bg)); color: var(--fg);
 }
-.ai-composer textarea {
-  flex: 1 1 auto;
-  min-width: 0;
-  resize: vertical;
-  max-height: 40vh;
-  font: inherit;
-  color: var(--fg);
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 5px 7px;
+.ai-ctx-chip svg { flex: 0 0 auto; color: var(--fg-muted); }
+.ai-ctx-chip select {
+  font: inherit; color: inherit; background: transparent; border: none; border-radius: 10px;
+  padding: 2px 2px; min-width: 0; max-width: 100%; text-overflow: ellipsis; cursor: pointer;
 }
+.ai-ctx-chip select option { background: var(--bg); color: var(--fg); }
+/* v2.3.0 refinement A (REF-04/05): no blue ring; keyboard focus darkens the chip's own neutral border.
+   The chosen context and its options are 11px. */
+.ai-ctx-chip select, .ai-ctx-chip select option { font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh); }
+.ai-ctx-chip:has(select:focus-visible) { border-color: var(--fg-muted); }
+.ai-ctx-chip select:focus, .ai-ctx-chip select:focus-visible { outline: none; }
+.ai-toggle {
+  flex: 0 0 auto; width: 26px; height: 26px; padding: 0; display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid transparent; border-radius: 5px; background: none; color: var(--fg-muted); cursor: pointer;
+}
+.ai-toggle:hover { border-color: var(--border); color: var(--fg); }
+.ai-toggle.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.ai-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ai-box { position: relative; display: flex; align-items: flex-end; min-width: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+/* v2.3.0 refinement A (REF-02): one neutral focus state, the box's border darkened; no blue ring. */
+.ai-box:focus-within { border-color: var(--fg-muted); }
+.ai-box textarea {
+  /* REF-06: no native corner grip; the handle at the top right sets the height (ai-chat.js). */
+  flex: 1 1 auto; min-width: 0; resize: none; min-height: 40px; box-sizing: border-box;
+  font: inherit; font-size: var(--ai-fs); line-height: var(--ai-lh); color: var(--fg); background: transparent; border: none; border-radius: 8px; padding: 7px 9px; outline: none;
+}
+.ai-box textarea:focus, .ai-box textarea:focus-visible { outline: none; }
+/* REF-06: the composer's resize handle, upper right. Dragging up makes the box taller; its bottom stays put. */
+.ai-grip {
+  position: absolute; top: 0; right: 0; width: 16px; height: 12px; z-index: 1;
+  display: flex; align-items: flex-start; justify-content: flex-end; padding: 2px 3px 0 0; box-sizing: border-box;
+  color: var(--fg-muted); cursor: ns-resize; touch-action: none; user-select: none; border-radius: 0 8px 0 4px;
+}
+.ai-grip svg { display: block; opacity: 0.7; pointer-events: none; }
+.ai-grip:hover svg, .ai-grip.dragging svg { opacity: 1; }
+.ai-grip:focus { outline: none; }
+.ai-grip:focus-visible { outline: 1px solid var(--fg-muted); outline-offset: -1px; }
+body.ai-grip-dragging, body.ai-grip-dragging * { cursor: ns-resize !important; user-select: none !important; }
+@media (forced-colors: active) {
+  .ai-box:focus-within { outline: 2px solid Highlight; outline-offset: 1px; }
+  .ai-ctx-chip:has(select:focus-visible) { outline: 2px solid Highlight; outline-offset: 1px; }
+  .ai-grip:focus-visible { outline: 2px solid Highlight; }
+}
+.ai-sendslot { flex: 0 0 auto; display: inline-flex; padding: 5px; }
 .ai-send, .ai-stop {
-  flex: 0 0 auto;
-  font: inherit;
-  padding: 5px 12px;
-  border-radius: 4px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--fg);
-  cursor: pointer;
+  width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center;
+  border: none; border-radius: 50%; color: #fff; cursor: pointer;
 }
-.ai-send { background: var(--accent); border-color: var(--accent); color: #fff; }
+.ai-send { background: var(--accent); }
+.ai-stop { background: #c0392b; }
+.ai-send:focus-visible, .ai-stop:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .ai-send[hidden], .ai-stop[hidden] { display: none; }
+.ai-vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 /* Stage 4: the Edit toggle and proposed changes */
-.ai-edit-intent {
-  flex: 0 0 auto;
-  font: inherit;
-  padding: 5px 9px;
-  border-radius: 4px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--fg-muted);
-  cursor: pointer;
-}
-.ai-edit-intent.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
-.ai-edit-intent[hidden] { display: none; }
-.ai-edit-tag { font-size: 11px; color: var(--accent); margin-top: 3px; }
+.ai-edit-tag { font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh); color: var(--accent); margin-top: 3px; }
 /* Stage 5: web search and cost */
-.ai-web-toggle[aria-disabled="true"] { opacity: 0.55; cursor: default; }
-.ai-web-tag { font-size: 11px; color: var(--accent); margin-top: 3px; }
-.ai-web-note { font-size: 12px; color: var(--fg-muted); margin: 0; padding: 4px 8px; border-top: 1px solid var(--border); }
-.ai-web-note[hidden] { display: none; }
-.ai-panel.ai-web-on .ai-ctx { opacity: 0.5; }
-.ai-web-sources { font-size: 12px; color: var(--fg-muted); margin-top: 5px; overflow-wrap: anywhere; }
+.ai-web-toggle[aria-disabled="true"] { opacity: 0.4; cursor: default; }
+.ai-web-tag { font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh); color: var(--accent); margin-top: 3px; }
+.ai-web-progress { font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh); color: var(--fg-muted); margin-top: 3px; font-style: italic; }
+/* v2.3.0 Stage C (REF-09/19): Web is a session preference. "suspended": asked for, but not
+   available now (this context, Edit for this message, or the provider/model); it comes back. */
+.ai-toggle.ai-web-toggle.suspended { border-style: dashed; border-color: var(--accent); color: var(--accent); background: transparent; }
+/* REF-17/18: "Include selected text only", and the selection marked in the preview of what is sent. */
+.ai-ctx-selonly { display: inline-flex; align-items: center; gap: 3px; font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh); color: var(--fg); white-space: nowrap; cursor: pointer; }
+.ai-ctx-selonly[hidden] { display: none; }
+.ai-ctx-selonly input { margin: 0; }
+.ai-ctx-sel { background: var(--selection-bg, rgba(23, 62, 118, 0.25)); color: inherit; }
+.ai-web-sources { font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh); color: var(--fg-muted); margin-top: 5px; overflow-wrap: anywhere; }
 .ai-web-sources ul { margin: 2px 0 0; padding-left: 16px; }
 .ai-web-head { font-weight: 600; }
 .ai-web-host { opacity: 0.8; }
 .ai-web-extra { margin-top: 2px; }
-.ai-wcite { font-size: 11px; text-decoration: none; }
+.ai-wcite { font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh); text-decoration: none; }
 .ai-wcite:hover { text-decoration: underline; }
-.ai-cost { font-size: 11px; color: var(--fg-muted); margin-top: 4px; }
+/* v2.3.0 Stage B (REF-15): the non-modal exhausted note above the composer. Sending still works. */
+.ai-balance-note { margin: 0; padding: 6px 12px; font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh); color: var(--diag-warning); border-top: 1px solid var(--border); }
+.ai-balance-note[hidden] { display: none; }
+.ai-cost { font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh); color: var(--fg-muted); margin-top: 4px; }
 .ai-usage-title { margin: 14px 0 4px; font-size: 13px; }
 .ai-usage { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; margin: 4px 0 6px; font-size: 12px; }
 .ai-usage dt { font-weight: 600; }
 .ai-usage dd { margin: 0; overflow-wrap: anywhere; }
-.ai-rates { display: grid; grid-template-columns: max-content 8em max-content 8em; gap: 4px 8px; align-items: center; font-size: 12px; }
+/* v2.3.0 (010): the boxes fill shrinkable tracks (the 220px Settings width overflowed the 8em
+   tracks, so each box ran over the next label); narrow windows fall back to one pair per row. */
+.ai-rates { display: grid; grid-template-columns: max-content minmax(0, 9em) max-content minmax(0, 9em); gap: 4px 8px; align-items: center; font-size: 12px; }
+.modal-body .ai-rates input[type="text"] { width: 100%; min-width: 0; box-sizing: border-box; }
+@media (max-width: 560px) {
+  .ai-rates { grid-template-columns: max-content minmax(0, 12em); }
+}
 .ai-edits { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; }
 .ai-edit { border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
 .ai-edit.pending { border-color: var(--accent); }
 .ai-edit.failed { border-color: #d13438; }
-.ai-edit-head { font-weight: 600; font-size: 12px; overflow-wrap: anywhere; }
-.ai-edit-review summary { cursor: pointer; font-size: 12px; color: var(--fg-muted); margin: 3px 0; }
+.ai-edit-group { border: 1px solid var(--accent); border-radius: 6px; padding: 6px 8px; background: var(--hover); }
+.ai-edit-group.failed { border-color: #d13438; }
+.ai-edit-group.applied, .ai-edit-group.undone, .ai-edit-group.rejected { border-color: var(--border); }
+.ai-edit-head { font-weight: 600; font-size: var(--ai-fs); line-height: var(--ai-lh); overflow-wrap: anywhere; }
+.ai-edit-review summary { cursor: pointer; font-size: var(--ai-fs); line-height: var(--ai-lh); color: var(--fg-muted); margin: 3px 0; }
 .ai-hunk { margin: 4px 0; }
-.ai-hunk-line { font-size: 11px; color: var(--fg-muted); }
+.ai-hunk-line { font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh); color: var(--fg-muted); }
 .ai-hunk pre {
   margin: 1px 0;
   padding: 3px 6px;
@@ -4019,12 +4113,12 @@ body.vault-dragging.vault-drop-no * {
   overflow-wrap: anywhere;
   max-height: 240px;
   overflow: auto;
-  font-size: 12px;
+  font-size: var(--ai-fs); line-height: var(--ai-lh);
   border-radius: 3px;
 }
 .ai-del { background: rgba(209, 52, 56, 0.12); text-decoration: line-through; text-decoration-color: rgba(209, 52, 56, 0.5); }
 .ai-ins { background: rgba(16, 124, 16, 0.13); }
-.ai-edit-refused { font-size: 12px; color: var(--fg-muted); }
+.ai-edit-refused { font-size: var(--ai-fs); line-height: var(--ai-lh); color: var(--fg-muted); }
 .ai-edit-refused ul { margin: 2px 0 0 16px; padding: 0; }
 .ai-hist {
   flex: 1 1 auto;
@@ -4044,7 +4138,7 @@ body.vault-dragging.vault-drop-no * {
   padding: 4px 6px;
   min-width: 0;
 }
-.ai-hist-status { margin: 0; font-size: 12px; color: var(--fg-muted); overflow-wrap: anywhere; }
+.ai-hist-status { margin: 0; font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh); color: var(--fg-muted); overflow-wrap: anywhere; }
 .ai-hist-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1 1 auto; min-height: 0; }
 .ai-hist-item { display: flex; align-items: center; gap: 2px; border-radius: 4px; }
 .ai-hist-item.current { background: var(--border); }
@@ -4066,7 +4160,14 @@ body.vault-dragging.vault-drop-no * {
   border-radius: 4px;
 }
 .ai-hist-title { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ai-hist-meta { font-size: 11px; color: var(--fg-muted); }
+.ai-hist-meta { font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh); color: var(--fg-muted); }
 .ai-hist-act { flex: 0 0 auto; padding: 2px 4px; }
 .ai-hist-clear { align-self: flex-start; color: #d13438; }
 .ai-hist-clear[hidden] { display: none; }
+
+/* v2.3.0 018: Settings > General > Vault, the hidden files list. */
+.vault-hidden-files { list-style: none; margin: 4px 0 0; padding: 0; max-height: 160px; overflow-y: auto; }
+.vault-hidden-files li { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
+.vault-hidden-files .vault-hidden-file-path { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vault-hidden-files .vault-hidden-file-state { flex: none; }
+.vault-hidden-files button { flex: none; }

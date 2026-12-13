@@ -65,6 +65,41 @@ pub struct Message {
     /// The web pages such a reply cites: number, address, title, host. Checked again when loaded.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub web: Vec<WebMeta>,
+    /// v2.3.0: a reply refused because its model's price isn't known, with the exact provider and
+    /// model the request used, so "Enter prices" opens that pair's rates. Kept only when it is
+    /// valid as a whole; a doubtful pair is dropped, never shortened, so it can't name other rates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<Refused>,
+    /// v2.3.0 Stage 2 (006): what a web search reply came to (`search::OUTCOMES`). Older records
+    /// have none, and are never shown as if a search had run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_outcome: Option<String>,
+    /// The searches the stream showed had started (at most 99).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_searches: Option<u32>,
+    /// v2.3.0 Stage C: what the message could be derived from, bound to it (see scope.rs). Kept
+    /// only when well formed; it is checked again whenever it is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prov: Option<super::scope::Prov>,
+    /// A web search message: how many earlier messages went with it (at most 99).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_history: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Refused {
+    /// "price" (the only reason recorded).
+    pub reason: String,
+    pub provider: String,
+    pub model: String,
+}
+
+/// A refused pair is usable only if it names a priced provider and a plain model ID.
+fn refused_is_valid(r: &Refused) -> bool {
+    r.reason == "price"
+        && matches!(super::endpoint::Provider::from_id(&r.provider), Some(p) if p != super::endpoint::Provider::Compatible)
+        && super::providers::id_is_valid(&r.model)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -275,10 +310,31 @@ pub fn sanitize(mut c: Conversation) -> Result<Conversation, &'static str> {
                 m.finish = None;
             }
         }
+        if m.refused.as_ref().is_some_and(|r| m.role != Role::Assistant || m.state != "error" || !refused_is_valid(r)) {
+            m.refused = None;
+        }
         sanitize_sources(&mut m.sources);
         sanitize_web(&mut m.web);
         if m.role == Role::User {
             m.web.clear();
+        }
+        if m.web_outcome.as_deref().is_some_and(|o| m.role != Role::Assistant || !m.web_search || !super::search::OUTCOMES.contains(&o)) {
+            m.web_outcome = None;
+        }
+        if m.role != Role::Assistant || !m.web_search {
+            m.web_searches = None;
+        }
+        if let Some(n) = &mut m.web_searches {
+            *n = (*n).min(99);
+        }
+        if m.prov.as_ref().is_some_and(|p| !p.well_formed()) {
+            m.prov = None;
+        }
+        if m.role != Role::User || !m.web_search {
+            m.web_history = None;
+        }
+        if let Some(n) = &mut m.web_history {
+            *n = (*n).min(99);
         }
         out.push(m);
     }
@@ -576,7 +632,7 @@ mod tests {
     }
 
     fn msg(id: &str, role: Role, text: &str) -> Message {
-        Message { id: id.into(), role, text: text.into(), at: now_ms(), state: "complete".into(), error: None, model: None, finish: None, sources: vec![], web_search: false, web: vec![] }
+        Message { id: id.into(), role, text: text.into(), at: now_ms(), state: "complete".into(), error: None, model: None, finish: None, sources: vec![], web_search: false, web: vec![], refused: None, web_outcome: None, web_searches: None, prov: None, web_history: None }
     }
 
     fn conv(id: &str, updated: u64, first: &str) -> Conversation {
@@ -796,6 +852,50 @@ mod tests {
         let md = to_markdown(&c);
         assert!(md.starts_with("# Trip — 東京\n\n## You\n\nQuestion **bold**\n\n## Assistant (gpt-x)\n\nreply\n\n"));
         assert!(md.contains("## Assistant\n\nhalf an ans\n\n_(incomplete)_\n"));
+    }
+
+    /// v2.3.0 Stage 2 (006): a web outcome is kept only on a web reply and only when known; an
+    /// older record has none (so it is never shown as if a search had run).
+    #[test]
+    fn web_outcome_is_kept_only_when_valid() {
+        let mut c = conv("w1", 1, "x");
+        let o = |s: &str| Some(s.to_string());
+        c.messages.push(Message { web_search: true, ..msg("q", Role::User, "q") });
+        c.messages.push(Message { web_search: true, web_outcome: o("not_invoked"), web_searches: Some(0), ..msg("a1", Role::Assistant, "x") });
+        c.messages.push(Message { web_search: true, web_outcome: o("searched<script>"), web_searches: Some(500), ..msg("a2", Role::Assistant, "x") });
+        c.messages.push(Message { web_search: false, web_outcome: o("cited"), web_searches: Some(1), ..msg("a3", Role::Assistant, "x") });
+        c.messages.push(Message { web_search: true, web_outcome: o("cited"), web_searches: Some(1), ..msg("u2", Role::User, "x") });
+        c.messages.push(Message { web_search: true, ..msg("old", Role::Assistant, "x") });
+        let got = sanitize(c).unwrap();
+        let f = |id: &str| got.messages.iter().find(|m| m.id == id).map(|m| (m.web_outcome.clone(), m.web_searches)).unwrap();
+        assert_eq!(f("a1"), (o("not_invoked"), Some(0)));
+        assert_eq!(f("a2"), (None, Some(99)));
+        assert_eq!(f("a3"), (None, None));
+        assert_eq!(f("u2"), (None, None));
+        assert_eq!(f("old"), (None, None));
+    }
+
+    #[test]
+    fn refused_pair_is_kept_whole_or_dropped() {
+        let pair = |provider: &str, model: &str| Some(Refused { reason: "price".into(), provider: provider.into(), model: model.into() });
+        let err = |id: &str, r: Option<Refused>| Message { state: "error".into(), error: Some("price".into()), refused: r, ..msg(id, Role::Assistant, "") };
+        let mut c = conv("rf", 1, "x");
+        c.messages.push(err("ok", pair("openai", "gpt-6-luna")));
+        c.messages.push(err("compat", pair("compatible", "m")));
+        c.messages.push(err("badprov", pair("nope", "m")));
+        c.messages.push(err("badmodel", pair("anthropic", "a b")));
+        c.messages.push(err("long", pair("gemini", &"m".repeat(300))));
+        c.messages.push(Message { refused: pair("openai", "gpt-x"), ..msg("done", Role::Assistant, "fine") });
+        c.messages.push(Message { state: "error".into(), refused: pair("openai", "gpt-x"), ..msg("user", Role::User, "q") });
+        let got = sanitize(c).unwrap();
+        let r = |id: &str| got.messages.iter().find(|m| m.id == id).unwrap().refused.clone();
+        assert_eq!(r("ok"), pair("openai", "gpt-6-luna"));
+        for id in ["compat", "badprov", "badmodel", "long", "done", "user"] {
+            assert_eq!(r(id), None, "{id}");
+        }
+        // An older record has no pair at all.
+        let old: Message = serde_json::from_str(r#"{"id":"o","role":"assistant","text":"","at":1,"state":"error","error":"start"}"#).unwrap();
+        assert_eq!(old.refused, None);
     }
 
     #[test]

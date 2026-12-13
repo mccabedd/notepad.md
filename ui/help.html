@@ -427,6 +427,15 @@ tags: []
             the list is kept in notepad.md's own settings, and a hidden folder that is renamed or moved shows
             again.
           </li>
+          <li id="vault-hidden-file">
+            <strong>Hide File</strong> (right-click a file) does the same for one file: only that file, by its
+            full path, not other files with the same name. <strong>Show Hidden Folders</strong> shows hidden
+            files too, dimmed, with <strong>Unhide File</strong> on their menu. <strong>Settings &gt; General
+            &gt; Vault</strong> lists the hidden files, with <strong>Unhide</strong> for each; one that was moved
+            or deleted is marked <em>not found</em> (a moved file shows again in its new place). Hidden files are
+            left out of the AI Assistant's Vault search; a file you choose for the AI yourself is still sent,
+            labelled hidden. Nothing on disk, in Git or in GitHub Sync changes.
+          </li>
           <li>
             <strong>File &gt; Save to Vault…</strong> saves the current tab into the Vault folder.
           </li>
@@ -704,13 +713,16 @@ tags: []
         </ol>
         <h3 id="ai-context" tabindex="-1">What is sent</h3>
         <ul>
-          <li>Only your message, the earlier messages of the conversation and the context you choose: the current document, the selection, open tabs or chosen Vault files. The context picker lists exactly what will be sent before you send it.</li>
+          <li>Only your message, the earlier messages of the conversation and the context you choose: <strong>None</strong>, <strong>Current document</strong>, <strong>Open tabs</strong>, <strong>Chosen Vault files</strong> or <strong>Vault search</strong>. Choose it with the <strong>Context</strong> button (the paperclip) above the message box. Unless it is <strong>None</strong>, the line above shows how much will be sent, and <strong>Show</strong> lists exactly what will be sent before you send it.</li>
+          <li>With <strong>Current document</strong>, text you select in it (in the editor or the preview) is marked inside the document that is sent, so it isn't sent twice. If the selection can't be placed exactly, or is in a part cut off to fit, <strong>Show</strong> says so. While there is a selection, <strong>Include selected text only</strong> sends just the selected text, not the rest of the document. If the selection goes, or the document changes or closes, nothing is sent until you select text again or clear the box.</li>
+          <li>Type in the message box and press <kbd>Enter</kbd> or the round Send button; <kbd>Shift+Enter</kbd> starts a new line. While a reply is being written, the same button becomes Stop.</li>
+          <li>To make the message box taller or shorter, drag the handle at its top-right corner, or focus the handle and use the arrow keys. Double-click the handle for the default size. The height is remembered, and is reduced for now when the window is too small to fit it.</li>
           <li>Requests go only to the provider you chose, under that provider's terms and prices.</li>
           <li>Conversations are kept in <code>ai-history.json</code> in the app's data folder for as long as <strong>Delete history after</strong> says, or not at all with <strong>Keep conversation history</strong> off.</li>
         </ul>
         <h3 id="ai-edits" tabindex="-1">Changes to your documents</h3>
         <ul>
-          <li>With <strong>Allow edits</strong> on, press <strong>Edit</strong> before sending to ask for a change to an attached tab, or for a new note.</li>
+          <li>With <strong>Allow edits</strong> on, press the <strong>Edit</strong> button (the pencil, above the message box) before sending to ask for a change to an attached tab, or for a new note.</li>
           <li>Each change is shown with <strong>Apply</strong> and <strong>Reject</strong> (unless <strong>Ask before applying changes</strong> is off). An applied change can be undone with <strong>Undo</strong> or Edit &gt; Undo.</li>
           <li>The assistant never saves, deletes or renames files, never runs commands and never changes settings. A change to text you have edited since it was proposed is refused, never forced.</li>
           <li>Changes proposed in earlier conversations, reopened from history, can't be applied.</li>
@@ -718,36 +730,46 @@ tags: []
         <h3 id="ai-web" tabindex="-1">Web search</h3>
         <ul>
           <li>
-            With <strong>Web search</strong> allowed in Settings, the <strong>Web</strong> button by the
-            message box asks the provider to search the web for that one message. It is off for each new
-            message. It is available for OpenAI and Anthropic, for the models their search tools support. Google Gemini
-            and OpenAI-compatible endpoints are chat only: the button says why. No other provider or model is used instead.
+            With <strong>Web search</strong> allowed in Settings, the <strong>Web</strong> button (the globe, above the
+            message box) asks the provider to search the web for your messages. It stays on until you turn it off,
+            and is off again when notepad.md starts. It is available for OpenAI and Anthropic, for the models their search
+            tools support. Google Gemini and OpenAI-compatible endpoints are chat only: the button says why. No other
+            provider or model is used instead.
           </li>
-          <li>Only that message is sent, without your documents, attached context or earlier messages. Messages over 2,000 characters are refused.</li>
+          <li>It works with the context <strong>None</strong>, <strong>Current document</strong> or <strong>Include selected text only</strong>. With Open tabs, Chosen Vault files or Vault search it is paused (shown with a dashed outline), and comes back when you choose None or Current document again. Turning on <strong>Edit</strong> pauses it for that message; turning Web on turns Edit off. A web search reply can't propose changes.</li>
+          <li>What is sent: your message (up to 2,000 characters), the context you chose, and the most recent earlier messages of the conversation that used only that context (at most 16, and at most 8 KB of text). Earlier messages that used open tabs, Vault files, Vault search, another document, a different selection, a reply that was stopped or changed after it arrived, or that come from before this version are left out, together with anything older. The context goes exactly as the context preview showed it: if it changed since, you are asked to check it and send again. Your custom instructions are not sent. Under each web search message, the tag says what went with it.</li>
+          <li>Point at the button to see its state: <em>Enable web search.</em>, <em>Web search enabled until turned off.</em>, or why it is paused (the context, the provider or model, or Edit).</li>
+          <li>"Web search requested" means you asked for a search; the provider decides whether to run one. The line under the reply says whether it searched.</li>
           <li>The sources the provider cites are listed under the reply as links that open in your browser. Links that aren't plain web addresses are not shown.</li>
           <li>A web-search reply can't propose changes to your documents. The provider may charge for each search.</li>
         </ul>
-        <h3 id="ai-cost" tabindex="-1">Usage, cost and the spending limit</h3>
+        <h3 id="ai-cost" tabindex="-1">Usage, cost and API balances</h3>
         <ul>
           <li>
             <strong>Usage and cost</strong> shows the last request and estimates for today and this month,
             counted by notepad.md on this PC only: requests from other apps or PCs using the same account
             are not included. Figures are estimates from the token counts the provider reports and the
             prices built into notepad.md (with the date they were checked), or prices you enter.
+            Replies in the chat don't show token counts or routine cost estimates; a reply shows a cost
+            note only when something needs your attention (for example its cost is unknown or wasn't recorded).
           </li>
-          <li>A cost that can't be worked out is shown as unknown, never as $0. A request that was stopped, interrupted or failed in a way that doesn't show whether the provider did any work (for example a server error, a timeout or a broken connection) may still have been charged: its actual cost is shown as unknown, and the estimate reserved for it counts toward the monthly limit. The reservation is released only when the request clearly wasn't sent (the server couldn't be reached) or the provider documents that such a refusal isn't billed (Google Gemini, for an HTTP 4xx error). An error code alone, such as a refused key or a rate limit from OpenAI, Anthropic or an OpenAI-compatible endpoint, doesn't show that nothing was charged, so the reservation is kept.</li>
-          <li>Prices you enter for a model replace only its rates. The provider's billing rules still apply: for example OpenAI bills a fixed 8,000 input tokens for each web search on gpt-4o-mini and gpt-4.1-mini. If a request passes a model's long-context threshold and your rates don't include long-context prices, its cost is unknown.</li>
-          <li>Providers don't tell an API key how much credit is left. <strong>Open billing page</strong> opens your provider's own page.</li>
           <li>
-            <strong>Monthly spending limit</strong> (off by default) stops notepad.md sending requests once
-            its own estimate for the month would pass the limit. While it is on, a model without known
-            prices can't be used, and web search is sent only when its cost has a documented upper bound
-            (OpenAI gpt-4o-mini and gpt-4.1-mini); otherwise the message is refused with the reason, and
-            you can send it without web search. It is an estimate for notepad.md only, not a cap on your
-            account: set a limit with your provider too.
+            <strong>Available API balance (USD)</strong>: enter your available API balance. notepad.md estimates the
+            remaining balance based on usage within this application. Update this amount whenever you purchase
+            additional credits or check your provider's balance. This is an estimate, not your provider's actual
+            account balance. Usage outside notepad.md is not included.
           </li>
-          <li>If this month has requests of unknown cost (made while the limit was off, without prices, or after a damaged usage file), what is left of the limit can't be worked out, so requests are refused while the limit is on until next month or until you choose <strong>Reset figures</strong>.</li>
-          <li><strong>Reset figures</strong> asks first. It clears the figures and starts a new accounting period: earlier usage, including any of unknown cost, is left out of the limit even if the provider charged for it. Replies being written stay reserved. Your provider's billing page is not affected.</li>
+          <li>OpenAI, Anthropic and Google Gemini each have their own balance, and an OpenAI-compatible profile has one for each endpoint. Changing the model keeps the provider's balance (each request is priced for the model that answered it); changing the provider shows that provider's balance.</li>
+          <li>The amount you enter is the new starting point: usage before it isn't deducted again. For example, $10.00 less two requests of $0.1234 and $0.0066 leaves $9.87; after you buy credits and enter $15.00, the balance is $15.00. Leave the field empty to stop tracking a balance. Saving a new key for a provider, or removing its key, clears its balance (the usage history is kept).</li>
+          <li>While the AI panel is open, the status bar shows <strong>Estimated usage remaining</strong> for the provider in use, to the cent (rounded down): <em>Not configured</em> until you enter a balance, never $0.00. Click it to open the AI settings. Collapsing the panel only hides it: replies and the accounting carry on.</li>
+          <li>A balance that may be incomplete is marked with <strong>~</strong> and <em>may be incomplete</em>: some requests had an unknown cost (no prices for the model, or no usage reported), were counted from partial usage (stopped or cut off), or started before you last entered the balance. Unknown costs are never counted as $0 and never invented.</li>
+          <li>When the estimate reaches zero it shows <strong>$0.00 (exhausted)</strong> and a note in the panel: <em>Your estimated API balance has been exhausted. Check your provider's billing page and update your balance in Settings.</em> Nothing is blocked: messages and web search still send, and the provider decides whether to accept them.</li>
+          <li>A request that was stopped, interrupted or failed in a way that doesn't show whether the provider did any work (for example a server error, a timeout or a broken connection) may still have been charged: its cost is shown as unknown. It is counted as not charged only when it clearly wasn't sent (the server couldn't be reached) or the provider documents that such a refusal isn't billed (Google Gemini, for an HTTP 4xx error).</li>
+          <li>Prices you enter for a model replace only its rates. The provider's billing rules still apply: for example OpenAI bills a fixed 8,000 input tokens for each web search on gpt-4o-mini and gpt-4.1-mini. If a request passes a model's long-context threshold and your rates don't include long-context prices, its cost is unknown. Costs aren't estimated for OpenAI-compatible endpoints.</li>
+          <li>Providers don't tell an API key how much credit is left. <strong>Open billing page</strong> opens your provider's own page.</li>
+          <li>Balances are kept with the usage records on this PC (not in the settings, and not in a settings export). They don't reset at the start of a month.</li>
+          <li><strong>Clear usage history</strong> asks first. It clears the recent requests and the daily and monthly figures; your balances stay as they are. Your provider's billing page is not affected.</li>
+          <li>Usage recorded by an earlier test build is kept as history and is never turned into a balance; amounts it reserved for stopped or failed requests are shown as historical estimates, not charges.</li>
         </ul>
       </section>
 

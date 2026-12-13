@@ -17,6 +17,7 @@ pub mod endpoint;
 pub mod history;
 pub mod models;
 pub mod providers;
+pub mod scope;
 pub mod search;
 pub mod secrets;
 pub mod sse;
@@ -102,11 +103,9 @@ pub struct Config {
     pub web_search: bool,
     pub history_enabled: bool,
     pub history_retention_days: u32,
-    /// Stage 5: an optional monthly limit on notepad.md's own estimated spend (off by default).
-    /// Kept here, not in the usage file, so damage to that file can't turn the limit off.
-    pub spend_limit_enabled: bool,
-    /// Dollars, as typed ("25", "12.50"); checked by usage::parse_usd.
-    pub spend_limit: String,
+    // v2.3.0 Stage B: the Stage 5 monthly spending limit (`spendLimitEnabled`, `spendLimit`) is
+    // gone. An older file's fields are ignored on load and dropped at the next save; the API
+    // balances live in the usage file (usage.rs), never here, so they stay out of the export.
     /// Rates the user entered for models the built-in table doesn't cover, or to override it.
     pub rates: Vec<usage::UserRate>,
 }
@@ -126,8 +125,6 @@ impl Default for Config {
             web_search: false,
             history_enabled: true,
             history_retention_days: 0,
-            spend_limit_enabled: false,
-            spend_limit: String::new(),
             rates: Vec::new(),
         }
     }
@@ -147,6 +144,10 @@ struct State {
     next_chat: AtomicU64,
     /// Serialises read-modify-write of the model cache file.
     cache_lock: Mutex<()>,
+    /// v2.3.0 Stage C: held while a key, an endpoint or a balance changes (and while a balance's
+    /// account is checked), so a balance can't be saved for an account that changed meanwhile.
+    /// Order: this lock, then the usage ledger's.
+    account: Mutex<()>,
 }
 
 fn state() -> &'static State {
@@ -159,6 +160,7 @@ fn state() -> &'static State {
         chats: Mutex::new(HashMap::new()),
         next_chat: AtomicU64::new(1),
         cache_lock: Mutex::new(()),
+        account: Mutex::new(()),
     })
 }
 
@@ -193,8 +195,6 @@ fn sanitize(mut c: Config) -> Config {
             "customInstructions" => c.custom_instructions.clear(),
             "maxOutputTokens" => c.max_output_tokens = d.max_output_tokens,
             "historyRetentionDays" => c.history_retention_days = d.history_retention_days,
-            // A damaged limit stays on, at zero: nothing is sent until it's fixed (fails safe).
-            "spendLimit" => c.spend_limit = "0".into(),
             "rates" => c.rates.clear(),
             f => {
                 if let Some(p) = profile_field(f) {
@@ -264,25 +264,97 @@ pub fn field_errors(c: &Config) -> Vec<(&'static str, &'static str)> {
     if !RETENTION_DAYS.contains(&c.history_retention_days) {
         e.push(("historyRetentionDays", "Choose a retention period from the list."));
     }
-    if c.spend_limit_enabled || !c.spend_limit.is_empty() {
-        match usage::parse_usd(&c.spend_limit) {
-            Some(v) if v > 0 && v <= usage::MAX_LIMIT_MICRO => {}
-            _ if !c.spend_limit_enabled && c.spend_limit.trim().is_empty() => {}
-            _ => e.push(("spendLimit", "Enter a monthly limit in dollars, more than $0 and up to $100,000.")),
-        }
-    }
     if let Some(m) = usage::rate_errors(&c.rates) {
         e.push(("rates", m));
     }
     e
 }
 
-/// The monthly limit in micro-dollars when it's on. A limit that is on but invalid counts as 0.
-pub fn spend_limit(c: &Config) -> Option<i64> {
-    if !c.spend_limit_enabled {
-        return None;
+/// The balance a provider's requests count against (v2.3.0 Stage B): one per provider, and one
+/// per normalized endpoint for an OpenAI-compatible profile (none until it has an endpoint).
+/// Never derived from a key.
+fn billing_identity(c: &Config, p: Provider) -> Option<String> {
+    profile_endpoint(c, p).ok().map(|ep| usage::identity(p, ep.identity()))
+}
+
+/// The credential tag a profile's balance is bound to now (v2.3.0 Stage C), or None when no
+/// balance may be used (the key record can't be read). `ep_identity`: the profile's endpoint.
+///
+/// A key record written before Stage C has no tag. A balance entered under it (also untagged) is
+/// carried over only when the record is for this endpoint and wasn't written after the balance was
+/// entered: then the record gets a tag and the balance is bound to it. Otherwise the balance reads
+/// as not configured (its usage history is kept) and must be entered again.
+fn account_cred(p: Provider, ep_identity: &str, epoch: secrets::Epoch, book: &mut usage::Book, d: &usage::Day) -> Option<String> {
+    let id = usage::identity(p, ep_identity);
+    match epoch {
+        secrets::Epoch::Absent => Some("none".into()),
+        secrets::Epoch::Tagged(t) => Some(t),
+        secrets::Epoch::Unreadable => None,
+        secrets::Epoch::Legacy { modified_ms, endpoint } => {
+            let set_at = book.legacy_balance(&id, d)?;
+            if endpoint != ep_identity || modified_ms > set_at {
+                return None;
+            }
+            let tag = secrets::adopt(p.id()).ok()?;
+            // If this write fails, the balance stays untagged and the record is now tagged: it reads
+            // as not configured from here on (never as another account's balance).
+            let _ = book.bind_legacy(&id, &tag, d);
+            Some(tag)
+        }
     }
-    Some(usage::parse_usd(&c.spend_limit).filter(|v| *v > 0 && *v <= usage::MAX_LIMIT_MICRO).unwrap_or(0))
+}
+
+/// An opaque token for the account a balance field is showing: the billing identity and the
+/// credential tag, hashed with a key that is new each run. The tag itself never leaves the backend.
+fn balance_rev(identity: &str, cred: Option<&str>) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    static SALT: OnceLock<std::collections::hash_map::RandomState> = OnceLock::new();
+    let mut h = SALT.get_or_init(std::collections::hash_map::RandomState::new).build_hasher();
+    h.write(identity.as_bytes());
+    h.write_u8(0xff);
+    h.write(cred.unwrap_or(usage::NO_TAG).as_bytes());
+    format!("{:016x}", h.finish())
+}
+
+/// After a key record has been replaced or removed (`what`: "saved" or "removed"): the earlier
+/// balance is tidied away and the key generation moves on. The record's new tag already keeps the
+/// old balance out, so a failure here is reported as it is and never as the key change undone.
+fn after_key_change(p: Provider, identity: Option<&str>, book: &Mutex<usage::Book>, bump: impl FnOnce() -> Result<Config, String>, what: &str) -> Result<Config, String> {
+    let forgot = match identity {
+        Some(id) => lock(book).forget_balance(id, &usage::today()),
+        None => Ok(()),
+    };
+    let bumped = bump();
+    if bumped.is_err() {
+        // Requests under the earlier key still stop, even though the settings file wasn't updated.
+        bump_gen(p);
+    }
+    match (forgot, bumped) {
+        (Ok(()), Ok(c)) => Ok(c),
+        (Err(_), Ok(_)) => Err(format!("The key was {what}, but the usage file couldn't be updated. The earlier balance won't be used; enter the balance again if you track one.")),
+        (Ok(()), Err(_)) => Err(format!("The key was {what}, but the AI settings file couldn't be updated. Refresh the model list before choosing a model.")),
+        (Err(_), Err(_)) => Err(format!("The key was {what}, but neither the usage file nor the AI settings file could be updated. The earlier balance won't be used.")),
+    }
+}
+
+/// Sets a balance for the account the form was showing (`expected`, from `balance_rev`). Called
+/// with the account lock held, so the endpoint and key can't change between the check and the write.
+fn set_balance_checked(p: Provider, c: &Config, book: &mut usage::Book, amount: Option<i64>, expected: &str, d: &usage::Day) -> Result<(), String> {
+    const STALE: &str = "The provider's endpoint or key changed while you were editing, so the balance wasn't saved. Check the account shown and enter it again.";
+    let ep = profile_endpoint(c, p).map_err(|_| STALE.to_string())?;
+    let id = usage::identity(p, ep.identity());
+    let mut cred = account_cred(p, ep.identity(), secrets::epoch(p.id()), book, d);
+    if expected != balance_rev(&id, cred.as_deref()) {
+        return Err(STALE.into());
+    }
+    if cred.is_none() {
+        // A key record from an earlier build with no balance to carry over: tag it now.
+        if let secrets::Epoch::Legacy { .. } = secrets::epoch(p.id()) {
+            cred = secrets::adopt(p.id()).ok();
+        }
+    }
+    let cred = cred.ok_or_else(|| "The saved key can't be read. Enter the key again before setting a balance.".to_string())?;
+    book.set_balance_tagged(&id, &cred, amount, d)
 }
 
 fn model_field(p: Provider) -> &'static str {
@@ -417,6 +489,16 @@ pub struct ModelsView {
     fetched_at: u64,
     age_secs: u64,
     truncated: bool,
+    /// Entries the provider sent (before invalid and duplicate IDs were dropped).
+    received: u64,
+    more_hint: bool,
+    /// Why the list stopped, the pages fetched and what was left out of them (see `models::Entry`).
+    stop: String,
+    pages: u64,
+    unusable: u64,
+    duplicates: u64,
+    unexamined: u64,
+    page_error: String,
     last_error: Option<models::StoredError>,
     failures: u32,
     next_refresh_at: u64,
@@ -441,6 +523,14 @@ fn models_view(c: &Config, p: Provider, error: Option<DiscoveryError>) -> Models
         fetched_at: entry.map(|e| e.fetched_at).unwrap_or(0),
         age_secs: entry.filter(|e| e.fetched_at > 0).map(|e| now.saturating_sub(e.fetched_at)).unwrap_or(0),
         truncated: entry.is_some_and(|e| e.truncated),
+        received: entry.map(|e| e.received).unwrap_or(0),
+        more_hint: entry.is_some_and(|e| e.more_hint),
+        stop: entry.map(|e| e.stop.clone()).unwrap_or_default(),
+        pages: entry.map(|e| e.pages).unwrap_or(0),
+        unusable: entry.map(|e| e.unusable).unwrap_or(0),
+        duplicates: entry.map(|e| e.duplicates).unwrap_or(0),
+        unexamined: entry.map(|e| e.unexamined).unwrap_or(0),
+        page_error: entry.map(|e| e.page_error.clone()).unwrap_or_default(),
         last_error: entry.and_then(|e| e.last_error.clone()),
         failures: entry.map(|e| e.failures).unwrap_or(0),
         next_refresh_at: models::next_due(entry),
@@ -566,6 +656,7 @@ pub fn cmd_ai_get(window: tauri::WebviewWindow) -> Result<View, String> {
 #[tauri::command]
 pub fn cmd_ai_set(window: tauri::WebviewWindow, config: Config, revision: u64) -> Result<SetResult, String> {
     main_only(&window)?;
+    let _account = lock(&state().account);
     if revision != state().revision.load(Ordering::SeqCst) {
         return Err("The AI settings changed since this page was loaded. Reopen Settings and try again.".into());
     }
@@ -584,10 +675,6 @@ pub fn cmd_ai_set(window: tauri::WebviewWindow, config: Config, revision: u64) -
             "customInstructions" => next.custom_instructions = old.custom_instructions.clone(),
             "maxOutputTokens" => next.max_output_tokens = old.max_output_tokens,
             "historyRetentionDays" => next.history_retention_days = old.history_retention_days,
-            "spendLimit" => {
-                next.spend_limit = old.spend_limit.clone();
-                next.spend_limit_enabled = old.spend_limit_enabled;
-            }
             "rates" => next.rates = old.rates.clone(),
             f => {
                 if let Some(p) = profile_field(f) {
@@ -610,6 +697,7 @@ pub fn cmd_ai_set(window: tauri::WebviewWindow, config: Config, revision: u64) -
 #[tauri::command]
 pub fn cmd_ai_reset(window: tauri::WebviewWindow) -> Result<View, String> {
     main_only(&window)?;
+    let _account = lock(&state().account);
     cancel_all();
     let mut failed = false;
     for p in Provider::ALL {
@@ -623,8 +711,14 @@ pub fn cmd_ai_reset(window: tauri::WebviewWindow) -> Result<View, String> {
     save(&d)?;
     *lock(&state().cfg) = Some(d.clone());
     state().revision.fetch_add(1, Ordering::SeqCst);
+    // Every key gone: every balance back to not configured (the usage history is kept). The new
+    // key records' tags already keep the old balances out if this can't be written.
+    let forgot = lock(usage::global()).forget_all(&usage::today());
     if failed {
         return Err("The AI settings were reset, but a saved key couldn't be removed.".into());
+    }
+    if forgot.is_err() {
+        return Err("The AI settings were reset, but the usage file couldn't be updated. Earlier balances won't be used.".into());
     }
     Ok(view(d))
 }
@@ -646,9 +740,14 @@ pub fn cmd_ai_key_set(window: tauri::WebviewWindow, profile: String, key: String
         return Err("Turn on the AI Assistant first.".into());
     }
     let ep = profile_endpoint(&c, p).map_err(str::to_string)?;
+    let _account = lock(&state().account);
+    // One atomic write replaces the key and its credential tag: from here on no balance entered
+    // under the earlier key is used, whatever happens to the writes below.
     secrets::save(p.id(), ep.identity(), key.trim())?;
     drop(key);
-    Ok(view(bump_key_generation(p)?))
+    // A new key may be another account: its balance is unknown until entered again.
+    let id = usage::identity(p, ep.identity());
+    Ok(view(after_key_change(p, Some(&id), usage::global(), || bump_key_generation(p), "saved")?))
 }
 
 /// Removes a profile's saved key. Works whether the assistant is on or off.
@@ -656,8 +755,10 @@ pub fn cmd_ai_key_set(window: tauri::WebviewWindow, profile: String, key: String
 pub fn cmd_ai_key_clear(window: tauri::WebviewWindow, profile: String) -> Result<View, String> {
     main_only(&window)?;
     let p = provider_arg(&profile)?;
+    let _account = lock(&state().account);
     secrets::clear(p.id())?;
-    Ok(view(bump_key_generation(p)?))
+    let id = billing_identity(&current(), p);
+    Ok(view(after_key_change(p, id.as_deref(), usage::global(), || bump_key_generation(p), "removed")?))
 }
 
 /// The cached model list of a profile. No network.
@@ -728,39 +829,77 @@ pub fn cmd_ai_cancel(window: tauri::WebviewWindow, profile: String) -> Result<()
 #[serde(rename_all = "camelCase")]
 pub struct UsageView {
     summary: usage::Summary,
+    /// The active provider's estimated balance (v2.3.0 Stage B).
+    balance: usage::BalanceView,
     /// The provider in use, its billing page and pricing page (official links only).
     provider: String,
     dashboard: Option<&'static str>,
     pricing_page: Option<&'static str>,
     /// Cost can't be estimated for an OpenAI-compatible endpoint (no published prices).
     priced: bool,
+    /// v2.3.0 Stage C: the account the balance belongs to (opaque; see `balance_rev`). The page
+    /// sends it back with a balance it saves; empty when there's no account (no endpoint).
+    balance_rev: String,
 }
 
 /// notepad.md's own usage figures. Local only: no billing or balance API is called.
 #[tauri::command]
 pub fn cmd_ai_usage(window: tauri::WebviewWindow) -> Result<UsageView, String> {
     main_only(&window)?;
+    let _account = lock(&state().account);
     let c = current();
-    let summary = lock(usage::global()).summary(&usage::today(), spend_limit(&c));
     let p = Provider::from_id(&c.provider);
+    let ep = p.and_then(|p| profile_endpoint(&c, p).ok().map(|ep| (p, ep)));
+    let id = ep.as_ref().map(|(p, ep)| usage::identity(*p, ep.identity()));
+    let (summary, balance, balance_rev) = {
+        let mut b = lock(usage::global());
+        let today = usage::today();
+        let cred = ep.as_ref().and_then(|(p, ep)| account_cred(*p, ep.identity(), secrets::epoch(p.id()), &mut b, &today));
+        let rev = id.as_deref().map(|i| self::balance_rev(i, cred.as_deref())).unwrap_or_default();
+        (b.summary(&today), b.balance_tagged(id.as_deref(), cred.as_deref(), &today), rev)
+    };
     let priced = p.is_some_and(|p| {
         let m = &c.profiles.get(p).model;
         !m.is_empty() && usage::price_for(p, m, &c.rates, usage::today().n).is_some()
     });
     Ok(UsageView {
         summary,
+        balance,
         provider: p.map(|p| p.id().to_string()).unwrap_or_default(),
         dashboard: p.and_then(usage::dashboard),
         pricing_page: p.and_then(usage::pricing_page),
         priced,
+        balance_rev,
     })
 }
 
-/// Clears the usage figures (requests in flight keep their reservations).
+/// Clears the usage history (records and totals). Balances and requests in flight are kept.
 #[tauri::command]
 pub fn cmd_ai_usage_reset(window: tauri::WebviewWindow) -> Result<UsageView, String> {
     main_only(&window)?;
     lock(usage::global()).reset(&usage::today())?;
+    cmd_ai_usage(window)
+}
+
+/// Sets (or clears, with an empty amount) a provider's available API balance: a new baseline,
+/// so nothing used before it is deducted again. Not a setting: kept in the usage file only.
+/// `expected`: the account the form was showing when editing began (`UsageView::balance_rev`).
+/// If the endpoint or key changed since, nothing is saved (for either account).
+#[tauri::command]
+pub fn cmd_ai_balance_set(window: tauri::WebviewWindow, profile: String, amount: String, expected: String) -> Result<UsageView, String> {
+    main_only(&window)?;
+    let p = provider_arg(&profile)?;
+    let amount = usage::parse_balance(&amount).map_err(str::to_string)?;
+    {
+        let _account = lock(&state().account);
+        let c = current();
+        if c.provider != p.id() {
+            return Err("The provider changed while you were editing, so the balance wasn't saved.".into());
+        }
+        profile_endpoint(&c, p).map_err(|_| "Enter the endpoint's base URL first.".to_string())?;
+        let mut b = lock(usage::global());
+        set_balance_checked(p, &c, &mut b, amount, &expected, &usage::today())?;
+    }
     cmd_ai_usage(window)
 }
 
@@ -845,36 +984,52 @@ fn check_items(items: &[context::ItemIn]) -> Result<(), String> {
 /// Exactly what would be attached to a message now (the preview): the same composition
 /// cmd_ai_chat_start makes from the same items.
 #[tauri::command]
-pub fn cmd_ai_context_prepare(window: tauri::WebviewWindow, items: Vec<context::ItemIn>) -> Result<context::Composition, String> {
+pub fn cmd_ai_context_prepare(window: tauri::WebviewWindow, items: Vec<context::ItemIn>, scope: Option<scope::Scope>, conversation_id: Option<String>) -> Result<context::Composition, String> {
     main_only(&window)?;
     let c = require_enabled()?;
     check_items(&items)?;
+    if let Some(s) = &scope {
+        scope::check(s, &items, false)?;
+    }
     let comp = context::compose(&items, context_limit(&c).0);
-    Ok(if c.write_enabled { comp } else { comp.read_only() })
+    let mut out = if c.write_enabled { comp.clone() } else { comp.clone().read_only() };
+    // Corrective A2: a context a web search may carry gets a sealed handle for the attachment a
+    // web search request would make from it (read-only, as such a request is).
+    if let (Some(s), Some(conv), Some(p)) = (&scope, conversation_id.as_deref(), Provider::from_id(&c.provider)) {
+        if scope::web_allowed(&s.mode) && !items.is_empty() && conversation_id_is_valid(conv) {
+            let model = c.profiles.get(p).model.clone();
+            let web = comp.read_only();
+            let f = scope::PrepFor { window: window.label(), conv, scope: s, provider: p.id(), model: &model, comp: &web };
+            out.prep = scope::prep_seal(&f, history::now_ms());
+        }
+    }
+    Ok(out)
 }
 
 /// Reads Vault files the user chose, through the checked Vault reader. `hidden`: the Vault
 /// panel's hidden folders (a chosen file in one is accepted but labelled hidden).
 #[tauri::command]
-pub async fn cmd_ai_context_files(window: tauri::WebviewWindow, root: String, paths: Vec<String>, hidden: Vec<String>) -> Result<context::FoundList, String> {
+pub async fn cmd_ai_context_files(window: tauri::WebviewWindow, root: String, paths: Vec<String>, hidden: Vec<String>, hidden_files: Option<Vec<String>>) -> Result<context::FoundList, String> {
     main_only(&window)?;
     require_enabled()?;
-    if paths.len() > 64 || hidden.len() > 10_000 {
+    let hidden_files = hidden_files.unwrap_or_default();
+    if paths.len() > 64 || hidden.len() > 10_000 || hidden_files.len() > 10_000 {
         return Err("Too many files.".into());
     }
-    tauri::async_runtime::spawn_blocking(move || context::files(std::path::Path::new(&root), &paths, &hidden)).await.map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || context::files(std::path::Path::new(&root), &paths, &hidden, &hidden_files)).await.map_err(|e| e.to_string())
 }
 
 /// Searches the Vault for context (AI only: the Vault panel's search is not touched). Hidden and
 /// dot folders are always left out.
 #[tauri::command]
-pub async fn cmd_ai_context_search(window: tauri::WebviewWindow, root: String, query: String, hidden: Vec<String>, gen: u64) -> Result<context::FoundList, String> {
+pub async fn cmd_ai_context_search(window: tauri::WebviewWindow, root: String, query: String, hidden: Vec<String>, gen: u64, hidden_files: Option<Vec<String>>) -> Result<context::FoundList, String> {
     main_only(&window)?;
     require_enabled()?;
-    if hidden.len() > 10_000 {
+    let hidden_files = hidden_files.unwrap_or_default();
+    if hidden.len() > 10_000 || hidden_files.len() > 10_000 {
         return Err("Too many hidden folders.".into());
     }
-    tauri::async_runtime::spawn_blocking(move || context::search(std::path::Path::new(&root), &query, &hidden, gen)).await.map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || context::search(std::path::Path::new(&root), &query, &hidden, &hidden_files, gen)).await.map_err(|e| e.to_string())
 }
 
 /// Stops an AI Vault search.
@@ -950,8 +1105,12 @@ pub fn cmd_ai_chat_start(
     context: Option<Vec<context::ItemIn>>,
     edit_intent: Option<bool>,
     web_search: Option<bool>,
+    scope: Option<scope::Scope>,
+    prepared: Option<String>,
     on_event: tauri::ipc::Channel<serde_json::Value>,
-) -> Result<u64, String> {
+) -> Result<u64, serde_json::Value> {
+    // Errors are text, except a refusal for an unknown price: an object naming the exact provider
+    // and model that were refused, so the page can open that pair's rates (v2.3.0 corrective).
     main_only(&window)?;
     let c = current();
     let web = web_search == Some(true);
@@ -970,28 +1129,34 @@ pub fn cmd_ai_chat_start(
         return Err("Choose a model in Settings > AI Assistant first.".into());
     }
     let ep = profile_endpoint(&c, p).map_err(str::to_string)?;
-    let key = secrets::load(p.id(), ep.identity());
+    // The key and the credential state come from one read: the request's balance is the one
+    // entered under this key record (Stage C).
+    let (key, key_epoch) = secrets::load_with_epoch(p.id(), ep.identity());
+    let billing = usage::identity(p, ep.identity());
+    let billing_ep = ep.identity().to_string();
     if p != Provider::Compatible && key.is_none() {
         return Err("Enter an API key in Settings > AI Assistant first.".into());
     }
     let (budget, max_tokens) = input_budget(&c, p, &ep, &model, c.max_output_tokens);
-    // Stage 5: a web search request is isolated. Only the message just typed is sent, with a
-    // fixed instruction: no attached context, earlier turns, custom instructions or edit rules,
-    // so nothing private can become part of a search. The page asks for it one message at a time.
+    // v2.3.0 Stage C (REF-19): the request names the context the user chose, and carries exactly
+    // what that context allows, checked here before anything is sent. A web search request is
+    // allowed only with None, Current document or selected text only (REF-09).
+    let scope = scope.ok_or("Choose a context for the message.")?;
+    let mut items = context.unwrap_or_default();
+    check_items(&items)?;
+    scope::check(&scope, &items, web)?;
+    let last_user = turns.last().filter(|t| t.role == chat::Role::User).ok_or("There is no message to send.")?.text.clone();
     let tool = if web {
         if !c.web_search {
             return Err("Web search is off. Turn it on in Settings > AI Assistant.".into());
         }
         let tool = search::support(p, &model).map_err(|(_, why)| why.to_string())?;
-        let last = turns.last().filter(|t| t.role == chat::Role::User).ok_or("There is no message to search with.")?;
-        search::check_query(&last.text)?;
+        search::check_query(&last_user)?;
         Some(tool)
     } else {
         None
     };
-    let turns = if web { turns.last().cloned().into_iter().collect() } else { turns };
-    let mut items = if web { Vec::new() } else { context.unwrap_or_default() };
-    check_items(&items)?;
+    // Web search requests never carry edit authority (Stage 5): no write rules, no whole texts.
     let write = c.write_enabled && !web;
     if !write {
         // Read-only: the whole texts are not kept at all.
@@ -1001,6 +1166,21 @@ pub fn cmd_ai_chat_start(
     }
     let comp = context::compose(&items, context::limit_for(budget));
     let comp = if write { comp } else { comp.read_only() };
+    // Corrective A2: a web search request carries only the attachment that was prepared (and
+    // shown) for this window, conversation, context, provider and model; checked before anything
+    // is sent. None attaches nothing and needs no preparation.
+    if web && !items.is_empty() {
+        let f = scope::PrepFor { window: window.label(), conv: &conversation_id, scope: &scope, provider: p.id(), model: &model, comp: &comp };
+        scope::prep_check(prepared.as_deref(), &f, history::now_ms())?;
+    }
+    // REF-20: what this message and its reply could be derived from. A web search request sends
+    // only the newest earlier turns this context allows (none from before Stage C, nothing from
+    // Vault files, Vault search, open tabs or another document), and always the message just typed.
+    let own = scope::own_class(&scope, &comp);
+    let (turns, web_history) = if web { scope::web_turns(&turns, &own) } else { (turns, 0) };
+    let class = scope::request_class(own, &turns[..turns.len() - 1]);
+    let prov_user = scope::bind_user(&class, &last_user);
+    let marked = comp.sources.iter().any(|s| s.selection == "marked");
     let block = context::render(&comp, &context::nonce());
     // Stage 4: what a proposal in the reply may be bound to (nothing in read-only mode).
     let targets = if write { edit::targets(&comp) } else { Vec::new() };
@@ -1013,8 +1193,25 @@ pub fn cmd_ai_chat_start(
     if turns.is_empty() {
         return Err("There is no message to send.".into());
     }
+    let web_history = web_history.min(turns.len() - 1);
     let system = if web {
-        search::SYSTEM.to_string()
+        // A fixed instruction: the custom instructions and edit rules never go with a search.
+        if !comp.sources.is_empty() {
+            if let Some(last) = turns.last_mut() {
+                last.text = format!("{block}{}", last.text);
+            }
+        }
+        let mut parts: Vec<&str> = vec![search::SYSTEM];
+        if !comp.sources.is_empty() {
+            parts.push(context::PREAMBLE);
+        }
+        if marked {
+            parts.push(context::SELECTION_NOTE);
+        }
+        if web_history > 0 {
+            parts.push(search::EARLIER_TURNS);
+        }
+        parts.join("\n\n")
     } else if comp.sources.is_empty() && !write {
         c.custom_instructions.clone()
     } else {
@@ -1024,6 +1221,9 @@ pub fn cmd_ai_chat_start(
                 last.text = format!("{block}{}", last.text);
             }
             parts.push(preamble);
+        }
+        if marked {
+            parts.push(context::SELECTION_NOTE);
         }
         if write {
             parts.push(rules);
@@ -1036,7 +1236,6 @@ pub fn cmd_ai_chat_start(
     let sources = source_meta(&comp);
     let skipped = serde_json::to_value(&comp.skipped).unwrap_or_default();
     let request = chat::ChatRequest { provider: p, endpoint: ep, model: model.clone(), system, turns, max_tokens, web_search: tool };
-    let payload_bytes = chat::build(&request).body.len() as u64;
     let conv_for_edits = conversation_id.clone();
     // Proposals belong to the conversation on screen: a message here retires the others' for good.
     edit::forget_other_conversations(&conv_for_edits);
@@ -1056,23 +1255,27 @@ pub fn cmd_ai_chat_start(
         chats.insert(id, ChatEntry { cancel: cancel.clone(), provider: p, conversation: conversation_id });
         id
     };
-    // Usage (Stage 5): priced, and with the spending limit on, an upper bound reserved first.
-    let begin = usage::Begin { provider: p, model: model.clone(), payload_bytes, max_output: max_tokens as u64, web };
-    let ticket = match lock(usage::global()).begin(&begin, spend_limit(&c), &c.rates, &usage::today()) {
-        Ok(t) => t,
-        Err(e) => {
-            lock(&state().chats).remove(&id);
-            return Err(e);
-        }
+    // Usage (v2.3.0 Stage B): recorded as in flight, never refused for its cost. Unknown pricing
+    // or an exhausted balance doesn't stop a request; the cost is settled once, when it ends.
+    let begin = usage::Begin { provider: p, model: model.clone(), web };
+    let ticket = {
+        let mut b = lock(usage::global());
+        let today = usage::today();
+        let cred = account_cred(p, billing_ep.as_str(), key_epoch, &mut b, &today);
+        b.begin_tagged(&begin, &billing, cred.as_deref(), &c.rates, &today)
     };
     let generation = gen_of(p);
-    let _ = on_event.send(serde_json::json!({ "type": "start", "requestId": id, "provider": p.id(), "model": model, "omittedTurns": omitted, "sources": sources, "skipped": skipped, "webSearch": web, "reserved": ticket.reserved }));
+    let _ = on_event.send(serde_json::json!({ "type": "start", "requestId": id, "provider": p.id(), "model": model, "omittedTurns": omitted, "sources": sources, "skipped": skipped, "webSearch": web, "webHistory": web_history, "prov": { "user": prov_user } }));
     std::thread::spawn(move || {
         // Text is passed on only while the request is current: not cancelled, and the profile's
         // endpoint and key unchanged since it started.
         let live = |cancel: &AtomicBool| !cancel.load(Ordering::SeqCst) && gen_of(p) == generation;
         // The reply is kept (bounded) only when it may hold proposals.
         let mut reply = String::new();
+        // Corrective A1: the exact text the page received, for the reply's provenance binding.
+        // Bounded by what a web search could ever replay; a longer reply gets no binding.
+        let mut said = String::new();
+        let mut said_whole = true;
         let mut on_text = |t: &str| -> bool {
             if !live(&cancel) {
                 return false;
@@ -1080,9 +1283,25 @@ pub fn cmd_ai_chat_start(
             if write && reply.len() + t.len() <= edit::MAX_REPLY_BYTES {
                 reply.push_str(t);
             }
-            on_event.send(serde_json::json!({ "type": "delta", "requestId": id, "text": t })).is_ok()
+            let sent = on_event.send(serde_json::json!({ "type": "delta", "requestId": id, "text": t })).is_ok();
+            if sent && said_whole {
+                if said.len() + t.len() <= scope::WEB_TEXT_BYTES {
+                    said.push_str(t);
+                } else {
+                    said_whole = false;
+                    said = String::new();
+                }
+            }
+            sent
         };
-        let mut outcome = chat::stream(&request, key.as_deref(), &cancel, &mut on_text);
+        // v2.3.0 Stage 2: "Searching the web…" only when the stream shows a search began.
+        let progress = on_event.clone();
+        let mut on_search = |n: u64| {
+            if live(&cancel) {
+                let _ = progress.send(serde_json::json!({ "type": "search", "requestId": id, "started": n }));
+            }
+        };
+        let mut outcome = chat::stream_with(&request, key.as_deref(), &cancel, &mut on_text, &mut on_search);
         drop(key);
         if !live(&cancel) {
             outcome = chat::Outcome { status: "cancelled", finish: None, error: None, ..outcome };
@@ -1101,6 +1320,8 @@ pub fn cmd_ai_chat_start(
         if write && outcome.status == "complete" && reply.len() < edit::MAX_REPLY_BYTES {
             let now = current();
             if now.enabled && now.write_enabled {
+                // v2.3.0 Stage 3 (011): several proposals form one group (`edit::parse`), applied
+                // together or not at all.
                 let (ps, r) = edit::parse(&reply, &targets, &conv_for_edits, intent);
                 shown = ps.iter().map(edit::Proposal::shown).collect();
                 refused = r;
@@ -1109,6 +1330,10 @@ pub fn cmd_ai_chat_start(
         }
         drop(reply);
         drop(targets);
+        // A1: only a complete reply, whole, is bound (to its exact text); a stopped, failed or
+        // over-long one is never replayed with a web search.
+        let prov_reply = (outcome.status == "complete" && said_whole && !said.trim().is_empty()).then(|| scope::bind_reply(&class, &prov_user, &said));
+        drop(said);
         let _ = on_event.send(serde_json::json!({
             "type": "done",
             "requestId": id,
@@ -1122,7 +1347,9 @@ pub fn cmd_ai_chat_start(
             "editIntent": intent,
             "webSearch": web,
             "citations": if web { serde_json::to_value(&outcome.citations).unwrap_or_default() } else { serde_json::Value::Null },
+            "webOutcome": if web { serde_json::json!(outcome.web_outcome()) } else { serde_json::Value::Null },
             "cost": cost,
+            "prov": prov_reply.map(|r| serde_json::json!({ "reply": r })),
         }));
     });
     Ok(id)
@@ -1155,6 +1382,53 @@ pub fn cmd_ai_edit_apply(
         _ => None,
     };
     edit::apply(&id, now, auto, c.approval_required, root.as_deref())
+}
+
+/// One proposal of a grouped Apply and its target tab now (see `cmd_ai_edit_apply_group`).
+#[derive(serde::Deserialize)]
+pub struct GroupArg {
+    pub id: String,
+    pub doc: Option<String>,
+    pub path: Option<String>,
+    pub text: Option<String>,
+}
+
+/// v2.3.0 Stage 3 (011): applies the proposals of one reply as one operation. `group`: the
+/// identity the reply's proposals were given; `items` must be exactly its members (see
+/// `edit::apply_group`). Every target is checked first; only when all pass are they used up and
+/// their texts returned (in order). When one fails, nothing is returned, no document is changed and
+/// the group's members are used up. Nothing is written to disk.
+#[tauri::command]
+pub fn cmd_ai_edit_apply_group(
+    window: tauri::WebviewWindow,
+    group: String,
+    items: Vec<GroupArg>,
+    auto: bool,
+    root: Option<String>,
+) -> Result<Vec<edit::Applied>, String> {
+    main_only(&window)?;
+    let c = require_enabled()?;
+    if !c.write_enabled {
+        edit::clear();
+        return Err("Write access is off in Settings > AI Assistant.".into());
+    }
+    if items.is_empty()
+        || items.len() > edit::MAX_GROUP
+        || items.iter().any(|i| i.id.len() > 64 || i.text.as_ref().is_some_and(|t| t.len() > edit::MAX_TARGET_BYTES))
+    {
+        return Err("These changes have expired.".into());
+    }
+    let items_now: Vec<edit::GroupItem> = items
+        .iter()
+        .map(|i| edit::GroupItem {
+            id: &i.id,
+            now: match (&i.doc, &i.text) {
+                (Some(d), Some(t)) => Some(edit::Now { doc: d, path: i.path.as_deref().unwrap_or(""), text: t }),
+                _ => None,
+            },
+        })
+        .collect();
+    edit::apply_group(&group, &items_now, auto, c.approval_required, root.as_deref())
 }
 
 /// A proposal for a Vault file chosen by name: checks the file again (same Vault as `root`, the
@@ -1352,6 +1626,229 @@ fn fixture_export_path() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const EP: &str = "https://api.openai.com/v1";
+    const KEY_A: &str = "sk-synthetic-account-A-0000000000";
+    const KEY_B: &str = "sk-synthetic-account-B-1111111111";
+
+    fn set_ro(p: &std::path::Path, ro: bool) {
+        let mut perm = std::fs::metadata(p).unwrap().permissions();
+        perm.set_readonly(ro);
+        std::fs::set_permissions(p, perm).unwrap();
+    }
+
+    fn openai_config() -> Config {
+        let mut c = Config::default();
+        c.enabled = true;
+        c.provider = "openai".into();
+        c.profiles.openai.model = "gpt-4.1".into();
+        c
+    }
+
+    /// The balance view and form token for a profile now, as `cmd_ai_usage` works them out.
+    fn shown(p: Provider, c: &Config, book: &mut usage::Book) -> (usage::BalanceView, String) {
+        let d = usage::today();
+        let ep = profile_endpoint(c, p).unwrap();
+        let id = usage::identity(p, ep.identity());
+        let cred = account_cred(p, ep.identity(), secrets::epoch(p.id()), book, &d);
+        (book.balance_tagged(Some(&id), cred.as_deref(), &d), balance_rev(&id, cred.as_deref()))
+    }
+
+    fn enter(p: Provider, c: &Config, book: &Mutex<usage::Book>, amount: i64) {
+        let rev = shown(p, c, &mut lock(book)).1;
+        set_balance_checked(p, c, &mut lock(book), Some(amount * usage::MICRO), &rev, &usage::today()).unwrap();
+    }
+
+    #[test]
+    fn a_failed_ledger_write_after_a_key_change_never_brings_back_the_earlier_balance() {
+        secrets::tests::with_data_dir(|d| {
+            let path = d.join("ai-usage.json");
+            let c = openai_config();
+            let id = usage::identity(Provider::OpenAi, EP);
+            for removal in [false, true] {
+                let book = Mutex::new(usage::Book::new(Some(path.clone())));
+                secrets::save("openai", EP, KEY_A).unwrap();
+                enter(Provider::OpenAi, &c, &book, 10);
+                assert_eq!(shown(Provider::OpenAi, &c, &mut lock(&book)).0.text, "$10.00");
+                // The ledger can't be written; the key is replaced (or removed); the app then exits.
+                set_ro(&path, true);
+                if removal {
+                    secrets::clear("openai").unwrap();
+                } else {
+                    secrets::save("openai", EP, KEY_B).unwrap();
+                }
+                let what = if removal { "removed" } else { "saved" };
+                let e = after_key_change(Provider::OpenAi, Some(&id), &book, || Ok(c.clone()), what).unwrap_err();
+                assert!(e.starts_with(&format!("The key was {what}, but the usage file")) && !e.contains("rolled back"), "{e}");
+                drop(book);
+                set_ro(&path, false);
+                // Next launch: the old balance is still in the file, and can't be used.
+                let raw = std::fs::read_to_string(&path).unwrap();
+                assert!(raw.contains("10000000"), "the write really failed");
+                let mut b = usage::Book::new(Some(path.clone()));
+                let (v, _) = shown(Provider::OpenAi, &c, &mut b);
+                assert_eq!((v.text.as_str(), v.configured, v.reenter, v.remaining), ("Not configured", false, true, None), "removal={removal}");
+                for k in [KEY_A, KEY_B] {
+                    assert!(!raw.contains(k), "no key in the ledger");
+                }
+                let _ = std::fs::remove_file(&path);
+            }
+        });
+    }
+
+    #[test]
+    fn key_replacement_and_removal_unconfigure_the_balance_and_report_each_failed_write() {
+        secrets::tests::with_data_dir(|d| {
+            let path = d.join("ai-usage.json");
+            let c = openai_config();
+            let id = usage::identity(Provider::OpenAi, EP);
+            let book = Mutex::new(usage::Book::new(Some(path.clone())));
+            secrets::save("openai", EP, KEY_A).unwrap();
+            enter(Provider::OpenAi, &c, &book, 10);
+            // Success: replaced, the ledger tidied (baseline gone on disk too).
+            secrets::save("openai", EP, KEY_B).unwrap();
+            after_key_change(Provider::OpenAi, Some(&id), &book, || Ok(c.clone()), "saved").unwrap();
+            assert_eq!(shown(Provider::OpenAi, &c, &mut lock(&book)).0.text, "Not configured");
+            assert!(!shown(Provider::OpenAi, &c, &mut lock(&book)).0.reenter);
+            assert!(!std::fs::read_to_string(&path).unwrap().contains("10000000"));
+            // A balance under key B; a model-only switch keeps it (same account and form token).
+            enter(Provider::OpenAi, &c, &book, 7);
+            let before = shown(Provider::OpenAi, &c, &mut lock(&book));
+            let mut c2 = c.clone();
+            c2.profiles.openai.model = "gpt-4o-mini".into();
+            c2.profiles.openai.model_manual = true;
+            let after = shown(Provider::OpenAi, &c2, &mut lock(&book));
+            assert_eq!((after.0.text.as_str(), &after.1), ("$7.00", &before.1));
+            // The key is saved, then the settings file can't be written: reported as such, the
+            // key change stands, and the old balance is gone.
+            secrets::save("openai", EP, KEY_A).unwrap();
+            let e = after_key_change(Provider::OpenAi, Some(&id), &book, || Err("x".into()), "saved").unwrap_err();
+            assert!(e.contains("key was saved") && e.contains("AI settings file"), "{e}");
+            assert_eq!(secrets::load("openai", EP).as_deref(), Some(KEY_A));
+            assert_eq!(shown(Provider::OpenAi, &c, &mut lock(&book)).0.text, "Not configured");
+            // Both writes fail.
+            enter(Provider::OpenAi, &c, &book, 3);
+            set_ro(&path, true);
+            secrets::clear("openai").unwrap();
+            let e = after_key_change(Provider::OpenAi, Some(&id), &book, || Err("x".into()), "removed").unwrap_err();
+            set_ro(&path, false);
+            assert!(e.contains("key was removed") && e.contains("neither"), "{e}");
+            drop(book);
+            let mut b = usage::Book::new(Some(path.clone()));
+            assert_eq!(shown(Provider::OpenAi, &c, &mut b).0.text, "Not configured");
+            // A crash right after the key write (nothing else written) reads the same way.
+            secrets::save("openai", EP, KEY_B).unwrap();
+            let book = Mutex::new(b);
+            enter(Provider::OpenAi, &c, &book, 9);
+            drop(book);
+            secrets::save("openai", EP, KEY_A).unwrap();
+            assert_eq!(shown(Provider::OpenAi, &c, &mut usage::Book::new(Some(path))).0.text, "Not configured");
+        });
+    }
+
+    #[test]
+    fn a_stale_balance_form_saves_nothing_for_either_account() {
+        secrets::tests::with_data_dir(|d| {
+            let path = d.join("ai-usage.json");
+            let day = usage::today();
+            let mut a = Config::default();
+            a.enabled = true;
+            a.provider = "compatible".into();
+            a.profiles.compatible.base_url = "https://a.example/v1".into();
+            a.profiles.compatible.model = "m".into();
+            let mut bcfg = a.clone();
+            bcfg.profiles.compatible.base_url = "https://b.example/v1".into();
+            let book = Mutex::new(usage::Book::new(Some(path.clone())));
+            let p = Provider::Compatible;
+            enter(p, &a, &book, 4);
+            enter(p, &bcfg, &book, 6);
+            // Editing began on endpoint A; the endpoint is now B.
+            let rev_a = shown(p, &a, &mut lock(&book)).1;
+            let e = set_balance_checked(p, &bcfg, &mut lock(&book), Some(99 * usage::MICRO), &rev_a, &day).unwrap_err();
+            assert!(e.contains("changed while you were editing"), "{e}");
+            assert_eq!(shown(p, &a, &mut lock(&book)).0.text, "$4.00");
+            assert_eq!(shown(p, &bcfg, &mut lock(&book)).0.text, "$6.00");
+            // Unchanged endpoint: saved to A only.
+            set_balance_checked(p, &a, &mut lock(&book), Some(5 * usage::MICRO), &rev_a, &day).unwrap();
+            assert_eq!(shown(p, &a, &mut lock(&book)).0.text, "$5.00");
+            assert_eq!(shown(p, &bcfg, &mut lock(&book)).0.text, "$6.00");
+            // The key changes while editing (A, keyless until now): stale too, nothing saved.
+            let rev_a = shown(p, &a, &mut lock(&book)).1;
+            secrets::save("compatible", "https://a.example/v1", KEY_A).unwrap();
+            assert!(set_balance_checked(p, &a, &mut lock(&book), Some(MICRO_TEST), &rev_a, &day).is_err());
+            let ida = usage::identity(p, "https://a.example/v1");
+            let raw = std::fs::read_to_string(&path).unwrap();
+            assert!(raw.contains("5000000") && raw.contains("6000000") && !raw.contains(&MICRO_TEST.to_string()));
+            assert!(raw.contains(&ida));
+            // A model-only change keeps the form current.
+            let mut a2 = a.clone();
+            a2.profiles.compatible.model = "other".into();
+            let rev = shown(p, &a, &mut lock(&book)).1;
+            set_balance_checked(p, &a2, &mut lock(&book), Some(2 * usage::MICRO), &rev, &day).unwrap();
+            assert_eq!(shown(p, &a, &mut lock(&book)).0.text, "$2.00");
+            // A made-up token (direct call) is refused.
+            assert!(set_balance_checked(p, &a, &mut lock(&book), Some(MICRO_TEST), "0000", &day).is_err());
+            assert!(set_balance_checked(p, &a, &mut lock(&book), Some(MICRO_TEST), "", &day).is_err());
+        });
+    }
+    const MICRO_TEST: i64 = 1_234_560_000;
+
+    #[test]
+    fn it9_balances_carry_over_only_when_the_key_record_is_older_than_the_balance() {
+        secrets::tests::with_data_dir(|d| {
+            let path = d.join("ai-usage.json");
+            let c = openai_config();
+            let day = usage::today();
+            let id = usage::identity(Provider::OpenAi, EP);
+            // it9: key saved, then a balance entered (untagged ledger entry).
+            secrets::tests::save_untagged("openai", EP, KEY_A);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            usage::Book::new(Some(path.clone())).set_balance_tagged(&id, "", Some(8 * usage::MICRO), &day).unwrap();
+            let mut b = usage::Book::new(Some(path.clone()));
+            assert_eq!(shown(Provider::OpenAi, &c, &mut b).0.text, "$8.00", "carried over");
+            assert!(matches!(secrets::epoch("openai"), secrets::Epoch::Tagged(_)), "record adopted");
+            assert_eq!(secrets::load("openai", EP).as_deref(), Some(KEY_A));
+            drop(b);
+            assert_eq!(shown(Provider::OpenAi, &c, &mut usage::Book::new(Some(path.clone()))).0.text, "$8.00", "bound on disk");
+            let _ = std::fs::remove_file(&path);
+            // it9: balance entered, then the key replaced and the ledger write lost: key newer.
+            usage::Book::new(Some(path.clone())).set_balance_tagged(&id, "", Some(8 * usage::MICRO), &day).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            secrets::tests::save_untagged("openai", EP, KEY_B);
+            let mut b = usage::Book::new(Some(path.clone()));
+            let v = shown(Provider::OpenAi, &c, &mut b).0;
+            assert_eq!((v.text.as_str(), v.reenter), ("Not configured", true));
+            assert!(matches!(secrets::epoch("openai"), secrets::Epoch::Legacy { .. }), "left as it was");
+            // A new balance can be entered: the record is tagged then.
+            let rev = shown(Provider::OpenAi, &c, &mut b).1;
+            set_balance_checked(Provider::OpenAi, &c, &mut b, Some(2 * usage::MICRO), &rev, &day).unwrap();
+            assert_eq!(shown(Provider::OpenAi, &c, &mut b).0.text, "$2.00");
+            let _ = std::fs::remove_file(&path);
+            // it9: key removed (file deleted) with the ledger write lost: no carry-over.
+            secrets::tests::save_untagged("openai", EP, KEY_A);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            usage::Book::new(Some(path.clone())).set_balance_tagged(&id, "", Some(8 * usage::MICRO), &day).unwrap();
+            std::fs::remove_file(d.join("ai-keys").join("openai.bin")).unwrap();
+            assert_eq!(shown(Provider::OpenAi, &c, &mut usage::Book::new(Some(path.clone()))).0.text, "Not configured");
+            let _ = std::fs::remove_file(&path);
+            // Compatible: a record for another endpoint doesn't carry over this endpoint's balance.
+            let mut cc = Config::default();
+            cc.enabled = true;
+            cc.provider = "compatible".into();
+            cc.profiles.compatible.base_url = "https://b.example/v1".into();
+            secrets::tests::save_untagged("compatible", "https://a.example/v1", KEY_A);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let idb = usage::identity(Provider::Compatible, "https://b.example/v1");
+            usage::Book::new(Some(path.clone())).set_balance_tagged(&idb, "", Some(8 * usage::MICRO), &day).unwrap();
+            assert_eq!(shown(Provider::Compatible, &cc, &mut usage::Book::new(Some(path.clone()))).0.text, "Not configured");
+            // An unreadable record: no balance, and none can be entered.
+            std::fs::write(d.join("ai-keys").join("openai.bin"), b"garbage").unwrap();
+            let mut b = usage::Book::new(Some(path.clone()));
+            let rev = shown(Provider::OpenAi, &c, &mut b).1;
+            let e = set_balance_checked(Provider::OpenAi, &c, &mut b, Some(MICRO_TEST), &rev, &day).unwrap_err();
+            assert!(e.contains("can't be read"), "{e}");
+        });
+    }
 
     #[test]
     fn defaults_are_off_and_unconfigured() {

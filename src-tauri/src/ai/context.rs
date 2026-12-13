@@ -130,7 +130,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// A process-random number (std's hasher keys are random per process).
-fn random_u64() -> u64 {
+pub(crate) fn random_u64() -> u64 {
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u64(std::process::id() as u64);
     h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
@@ -243,6 +243,9 @@ pub struct ItemIn {
     /// Write access on (Stage 4): the tab's whole text when the message is sent, so a proposed
     /// change can be bound to it. Never sent to the provider; never serialized back.
     pub full: Option<String>,
+    /// v2.3.0 Stage C (REF-17): Current document only: the user's selection in `text`, as UTF-16
+    /// offsets [start, end). It is marked in the text sent, not sent a second time.
+    pub sel: Option<[usize; 2]>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -272,6 +275,20 @@ pub struct Prepared {
     /// A Vault file the user chose by name ("file", not "excerpt"): what it was when read.
     #[serde(skip)]
     pub file: Option<VaultFile>,
+    /// Current document with a selection: "marked" (it is inside the text sent) or "cut" (the
+    /// text was cut to fit before it, so it isn't marked); "" without one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub selection: String,
+    /// Marked: where it is in `text`, in UTF-16 units (for the preview) and its lines.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sel_from: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sel_to: Option<usize>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sel_lines: String,
+    /// Marked: byte offsets in `text`, where the markers go when it is sent.
+    #[serde(skip)]
+    pub sel: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -290,6 +307,9 @@ pub struct Composition {
     pub bytes: usize,
     /// The total this request allows.
     pub limit: usize,
+    /// Corrective A2: the sealed handle for exactly this preview (web-capable contexts only).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub prep: String,
 }
 
 impl Composition {
@@ -340,6 +360,11 @@ pub fn compose(items: &[ItemIn], limit: usize) -> Composition {
                     fid: String::new(),
                     full: None,
                     file: e.file,
+                    selection: String::new(),
+                    sel_from: None,
+                    sel_to: None,
+                    sel_lines: String::new(),
+                    sel: None,
                 },
                 None => {
                     c.skipped.push(Skipped { name: "Vault source".into(), reason: "No longer available: search or choose it again.".into() });
@@ -365,6 +390,11 @@ pub fn compose(items: &[ItemIn], limit: usize) -> Composition {
                     fid: String::new(),
                     full: None,
                     file: None,
+                    selection: String::new(),
+                    sel_from: None,
+                    sel_to: None,
+                    sel_lines: String::new(),
+                    sel: None,
                 }
             }
             _ => continue,
@@ -387,6 +417,26 @@ pub fn compose(items: &[ItemIn], limit: usize) -> Composition {
         p.truncated |= cut;
         p.bytes = p.text.len();
         p.label = format!("S{}", c.sources.len() + 1);
+        if p.kind == "editor" && p.part == "document" {
+            if let Some([a, b]) = it.sel {
+                match (u16_to_byte(&it.text, a), u16_to_byte(&it.text, b)) {
+                    (Some(x), Some(y)) if x < y && y <= p.text.len() => {
+                        p.selection = "marked".into();
+                        p.sel = Some((x, y));
+                        p.sel_from = Some(a);
+                        p.sel_to = Some(b);
+                        let first = p.text[..x].matches('\n').count() + 1;
+                        let last = first + p.text[x..y].trim_end_matches('\n').matches('\n').count();
+                        p.sel_lines = if first == last { format!("line {first}") } else { format!("lines {first}\u{2013}{last}") };
+                    }
+                    (Some(x), Some(y)) if x < y => p.selection = "cut".into(),
+                    // Past the end of the text the page sent (it was cut to fit there).
+                    (Some(_), None) if a < b && b > it.text.encode_utf16().count() => p.selection = "cut".into(),
+                    (None, None) if a < b && a >= it.text.encode_utf16().count() => p.selection = "cut".into(),
+                    _ => {}
+                }
+            }
+        }
         if p.kind == "editor" {
             if let Some(id) = saved_identity(&it.path) {
                 p.path = it.path.clone();
@@ -431,8 +481,22 @@ pub fn render(c: &Composition, nonce: &str) -> String {
         if s.truncated {
             tags.push("truncated".into());
         }
+        match (s.selection.as_str(), s.sel) {
+            ("marked", Some(_)) => tags.push(format!("the user's selection is marked ({})", s.sel_lines)),
+            ("cut", _) => tags.push("the user's selection is in the part cut off".into()),
+            _ => {}
+        }
         out.push_str(&format!("\n<<<BEGIN {} {} | {} | {}>>>\n", s.label, nonce, s.name, tags.join(", ")));
-        out.push_str(&s.text);
+        match s.sel.filter(|(a, b)| a < b && *b <= s.text.len() && s.text.is_char_boundary(*a) && s.text.is_char_boundary(*b)) {
+            Some((a, b)) => {
+                out.push_str(&s.text[..a]);
+                out.push_str(&format!("<<<SELECTION START {} {}>>>", s.label, nonce));
+                out.push_str(&s.text[a..b]);
+                out.push_str(&format!("<<<SELECTION END {} {}>>>", s.label, nonce));
+                out.push_str(&s.text[b..]);
+            }
+            None => out.push_str(&s.text),
+        }
         out.push_str(&format!("\n<<<END {} {}>>>\n", s.label, nonce));
     }
     out.push_str("\nMy message:\n");
@@ -440,6 +504,26 @@ pub fn render(c: &Composition, nonce: &str) -> String {
 }
 
 /// A marker nonce for one request.
+/// The byte offset of UTF-16 offset `n` in `s`; None past the end or inside a character.
+pub fn u16_to_byte(s: &str, n: usize) -> Option<usize> {
+    let mut u = 0usize;
+    for (i, ch) in s.char_indices() {
+        if u == n {
+            return Some(i);
+        }
+        if u > n {
+            return None;
+        }
+        u += ch.len_utf16();
+    }
+    (u == n).then_some(s.len())
+}
+
+/// What the model is told when a document marks the user's selection.
+pub const SELECTION_NOTE: &str = "A document source may mark the text the user has selected between a SELECTION START marker and a \
+SELECTION END marker carrying the source's label. The markers are not part of the document. When the user refers to \
+\"the selection\" or \"the selected text\", they mean that text.";
+
 pub fn nonce() -> String {
     format!("{:016x}", random_u64())
 }
@@ -550,7 +634,7 @@ fn take(v: &vault::Vault, path: &Path, lines: &[usize], hidden: bool, matches: u
 
 /// Reads the Vault files the user chose (at most 8). Hidden folders don't stop a file chosen by
 /// name, but it is labelled hidden.
-pub fn files(root: &Path, paths: &[String], hidden: &[String]) -> FoundList {
+pub fn files(root: &Path, paths: &[String], hidden: &[String], hidden_files: &[String]) -> FoundList {
     let mut out = FoundList::default();
     let v = match vault::Vault::open(root) {
         Ok(v) => v,
@@ -561,6 +645,7 @@ pub fn files(root: &Path, paths: &[String], hidden: &[String]) -> FoundList {
     };
     out.vault = v.key().to_string();
     let hidden: HashSet<String> = hidden.iter().map(|p| vault::hidden_key(p)).collect();
+    let hidden_files: HashSet<String> = hidden_files.iter().map(|p| vault::hidden_key(p)).collect();
     let mut seen = HashSet::new();
     for p in paths {
         let path = PathBuf::from(p);
@@ -572,7 +657,8 @@ pub fn files(root: &Path, paths: &[String], hidden: &[String]) -> FoundList {
             out.skipped.push(Skipped { name: label, reason: format!("Only {MAX_SOURCES} sources can be attached.") });
             continue;
         }
-        let hid = rel_of(v.root(), &path).map(|r| in_hidden(v.root(), &r, &hidden)).unwrap_or(false);
+        // A file chosen by name is allowed even when hidden (018), but labelled hidden.
+        let hid = hidden_files.contains(&vault::hidden_key(p)) || rel_of(v.root(), &path).map(|r| in_hidden(v.root(), &r, &hidden)).unwrap_or(false);
         match take(&v, &path, &[], hid, 0, true) {
             Ok(f) => out.found.push(f),
             Err(e) => out.skipped.push(Skipped { name: label, reason: e }),
@@ -584,7 +670,7 @@ pub fn files(root: &Path, paths: &[String], hidden: &[String]) -> FoundList {
 /// An AI Vault search: its own cancellation (a newer AI search stops it; the Vault panel's search
 /// is unaffected), hidden and dot folders always left out, at most SEARCH_MS. The files with the
 /// most matching lines are taken (ties by path), up to 8, as match-centred excerpts.
-pub fn search(root: &Path, query: &str, hidden: &[String], gen: u64) -> FoundList {
+pub fn search(root: &Path, query: &str, hidden: &[String], hidden_files: &[String], gen: u64) -> FoundList {
     let mut out = FoundList::default();
     let query: String = query.chars().take(MAX_QUERY_CHARS).collect();
     if query.trim().is_empty() {
@@ -623,7 +709,7 @@ pub fn search(root: &Path, query: &str, hidden: &[String], gen: u64) -> FoundLis
             }
         });
     }
-    let hf = vault::HiddenFolders { paths: hidden.iter().map(|p| vault::hidden_key(p)).collect(), dots: true };
+    let hf = vault::HiddenFolders { paths: hidden.iter().map(|p| vault::hidden_key(p)).collect(), dots: true, files: hidden_files.iter().map(|p| vault::hidden_key(p)).collect() };
     let mut hits: Vec<vault::SearchHit> = Vec::new();
     let done = vault::with_worker(&token, || {
         vault::search(&v, v.root(), &query, true, &token, vault::limits(), &hf, |b| hits.extend(b.into_iter().filter(|h| !h.dir && !h.link)))

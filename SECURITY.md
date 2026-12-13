@@ -25,7 +25,12 @@ reply can take a while.
   swapped on the way; it doesn't prove who published it.)
 - **Your settings, sessions and file associations stay on your PC** in `%APPDATA%\com.notepadmd.app`
   and your own registry keys. notepad.md sends nothing anywhere except when you check for updates,
-  open a link, or preview a document that contains pictures from the web.
+  open a link, preview a document that contains pictures from the web, translate text, use GitHub
+  Sync, or send a message with the AI Assistant (off by default) to the provider you chose.
+- **API keys stay on this PC.** The Google Cloud Translation key and AI Assistant keys are encrypted
+  for your Windows account (DPAPI). They are never shown again, put on a command line, or written to
+  settings files, history, logs or exports. A new key replaces the saved one in a single step, and a
+  key that can't be removed is reported as still saved.
 
 ## Known limitations
 

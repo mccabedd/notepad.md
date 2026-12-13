@@ -18,6 +18,12 @@
 const AI_WIDTH_DEFAULT = 360;
 const AI_WIDTH_MIN = 260;
 const AI_MIN_EDITOR = 300;
+// v2.3.0 refinement A (REF-06/07): the message box's height. settings.aiComposerH is the height you
+// chose (CSS pixels; 0 = the compact default); the box is shown shorter for now when the panel has
+// no room, keeping at least AI_COMPOSER_LOG_MIN of conversation in view.
+const AI_COMPOSER_MIN = 40;
+const AI_COMPOSER_MAX = 2000;
+const AI_COMPOSER_LOG_MIN = 96;
 // While a reply streams, the partial text is saved (tagged incomplete) this often, so closing the
 // window mid-reply still leaves it in history.
 const AI_PARTIAL_SAVE_MS = 5000;
@@ -168,9 +174,14 @@ function aiSyncPanel() {
     b.setAttribute('aria-pressed', show ? 'true' : 'false');
     b.classList.toggle('active', show);
   }
+  // v2.3.0 Stage B (REF-01): the balance shows only while the panel is expanded. Collapsing it
+  // changes the presentation only: replies, accounting and the figures go on as before.
+  if (typeof aiSyncRemaining === 'function') aiSyncRemaining(typeof ai === 'object' ? ai.usage : null);
+  if (show && typeof aiUsageLoad === 'function') aiUsageLoad();
   if (show) {
     aiApplyWidth();
     acRenderAll();
+    acApplyComposerHeight();
   } else if (typeof applyNavWidth === 'function' && settings.navOpen) {
     applyNavWidth();
   }
@@ -190,6 +201,7 @@ function aiOpenPanel(focus) {
 
 function aiClosePanel() {
   const panel = acEl('ai-panel');
+  if (typeof acCtxClearSel === 'function') acCtxClearSel(); // corrective 013
   const hadFocus = panel.contains(document.activeElement);
   settings.aiOpen = false;
   scheduleSessionSave();
@@ -258,6 +270,123 @@ function acWireSplitter() {
   });
 }
 
+/* ---------- the message box's height (REF-06/07) ---------- */
+
+/** The tallest the box can be shown now: its height plus the conversation's room above the minimum. */
+function acComposerMax(ta) {
+  const log = acEl('ai-log');
+  if (!log || log.classList.contains('hidden') || !log.offsetParent) return null; // History is showing: keep it as it is
+  const max = ta.getBoundingClientRect().height + log.clientHeight - AI_COMPOSER_LOG_MIN;
+  return Math.max(AI_COMPOSER_MIN, Math.floor(max));
+}
+
+/** Shows the chosen height, as tall as fits for now. Never changes the saved choice. */
+function acApplyComposerHeight() {
+  const ta = acEl('ai-input');
+  if (!ta || !aiPanelVisible() || aiChat.gripDrag) return;
+  const pref = settings.aiComposerH || 0;
+  const grip = acEl('ai-grip');
+  if (!pref) {
+    if (ta.style.height) ta.style.height = '';
+  } else {
+    const max = acComposerMax(ta);
+    if (max === null) return;
+    const h = Math.max(AI_COMPOSER_MIN, Math.min(pref, max));
+    if (ta.style.height !== h + 'px') ta.style.height = h + 'px';
+  }
+  if (grip) {
+    const max = acComposerMax(ta);
+    grip.setAttribute('aria-valuemin', String(AI_COMPOSER_MIN));
+    if (max !== null) grip.setAttribute('aria-valuemax', String(max));
+    grip.setAttribute('aria-valuenow', String(Math.round(ta.getBoundingClientRect().height)));
+  }
+}
+
+/** Saves a height you set (a finished drag or a key), shown as tall as fits. */
+function acSetComposerHeight(h) {
+  const ta = acEl('ai-input');
+  const max = acComposerMax(ta);
+  const v = Math.round(Math.max(AI_COMPOSER_MIN, Math.min(h, max === null ? AI_COMPOSER_MAX : max, AI_COMPOSER_MAX)));
+  settings.aiComposerH = v;
+  acApplyComposerHeight();
+  scheduleSessionSave();
+}
+
+function acWireComposerGrip() {
+  const grip = acEl('ai-grip');
+  const ta = acEl('ai-input');
+  if (!grip || !ta) return;
+  grip.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || aiChat.gripDrag) return;
+    e.preventDefault(); // no text selection, and the focus stays where it is (the text is untouched)
+    const d = { id: e.pointerId, startY: e.clientY, startH: ta.getBoundingClientRect().height, h: null, done: false };
+    d.h = d.startH;
+    aiChat.gripDrag = d;
+    try { grip.setPointerCapture(e.pointerId); } catch (_) { /* the pointer is already gone */ }
+    grip.classList.add('dragging');
+    document.body.classList.add('ai-grip-dragging');
+    d.esc = (ev) => {
+      if (ev.key !== 'Escape') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      end(false); // Escape during a drag puts the box back
+    };
+    window.addEventListener('keydown', d.esc, true);
+  });
+  grip.addEventListener('pointermove', (e) => {
+    const d = aiChat.gripDrag;
+    if (!d || d.done || e.pointerId !== d.id) return;
+    // The box's bottom stays put: dragging up (a smaller clientY) makes it taller. The limits are
+    // worked out on every move, so a window resized during the drag is respected.
+    const room = ta.getBoundingClientRect().height + acEl('ai-log').clientHeight - AI_COMPOSER_LOG_MIN;
+    d.h = Math.round(Math.max(AI_COMPOSER_MIN, Math.min(d.startH + d.startY - e.clientY, Math.max(AI_COMPOSER_MIN, room), AI_COMPOSER_MAX)));
+    ta.style.height = d.h + 'px';
+    grip.setAttribute('aria-valuenow', String(d.h));
+  });
+  const end = (commit) => {
+    const d = aiChat.gripDrag;
+    if (!d || d.done) return;
+    d.done = true;
+    aiChat.gripDrag = null;
+    window.removeEventListener('keydown', d.esc, true);
+    grip.classList.remove('dragging');
+    document.body.classList.remove('ai-grip-dragging');
+    try { if (grip.hasPointerCapture(d.id)) grip.releasePointerCapture(d.id); } catch (_) { /* released already */ }
+    if (commit && Math.round(d.h) !== Math.round(d.startH)) acSetComposerHeight(d.h); // saved once, when the drag ends
+    else acApplyComposerHeight(); // cancelled (or not moved): back to the chosen height
+  };
+  grip.addEventListener('pointerup', (e) => { if (aiChat.gripDrag && e.pointerId === aiChat.gripDrag.id) end(true); });
+  grip.addEventListener('pointercancel', () => end(false));
+  grip.addEventListener('lostpointercapture', () => end(true));
+  grip.addEventListener('dblclick', () => {
+    settings.aiComposerH = 0;
+    acApplyComposerHeight();
+    scheduleSessionSave();
+  });
+  grip.addEventListener('keydown', (e) => {
+    if (aiChat.gripDrag) return;
+    const cur = ta.getBoundingClientRect().height;
+    const step = e.shiftKey ? 64 : 16;
+    let h = null;
+    if (e.key === 'ArrowUp') h = cur + step;
+    else if (e.key === 'ArrowDown') h = cur - step;
+    else if (e.key === 'Home') h = AI_COMPOSER_MIN;
+    else if (e.key === 'End') h = AI_COMPOSER_MAX;
+    if (h === null) return;
+    e.preventDefault();
+    acSetComposerHeight(h);
+  });
+  // Window size, the context list growing, History closing: the box is refitted (never saved).
+  let queued = false;
+  const later = () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { queued = false; acApplyComposerHeight(); });
+  };
+  window.addEventListener('resize', later);
+  if (typeof ResizeObserver === 'function') new ResizeObserver(later).observe(acEl('ai-log'));
+}
+
 /* ---------- announcing ---------- */
 
 function acAnnounce(text) {
@@ -276,23 +405,54 @@ const AC_ERROR_TEXT = {
   reply_too_long: 'The reply was too long and was cut off.',
 };
 
+const AC_PROVIDER_NAMES = { openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Google Gemini' };
+const AC_MODEL_ID = /^(?!\/)(?!.*(^|\/)\.\.?(\/|$))[A-Za-z0-9\-_.:/@+]{1,200}$/;
+
+/** v2.3.0: the provider and model a refused reply named, if valid as a whole (else null). */
+function acRefusedPair(m) {
+  const r = m && m.refused;
+  if (!r || typeof r !== 'object' || m.role !== 'assistant' || m.state !== 'error') return null;
+  if (!Object.prototype.hasOwnProperty.call(AC_PROVIDER_NAMES, r.provider) || typeof r.model !== 'string' || !AC_MODEL_ID.test(r.model)) return null;
+  return { provider: r.provider, model: r.model };
+}
+
 function acStateNote(m) {
   if (m.streaming) return '';
   if (m.state === 'cancelled') return 'Stopped.';
   if (m.state === 'incomplete') return m.errorMessage || AC_ERROR_TEXT[m.error] || 'Incomplete: the reply was interrupted.';
+  if (m.state === 'error' && !m.errorMessage && acRefusedPair(m)) return 'Not sent: the price of ' + m.refused.model + ' (' + AC_PROVIDER_NAMES[m.refused.provider] + ") isn't known.";
   if (m.state === 'error') return m.errorMessage || 'The request failed' + (m.error ? ' (' + m.error + ').' : '.');
   if (m.finish === 'length') return 'The reply reached the length limit.';
   if (m.finish === 'content_filter') return 'The provider stopped the reply (content filter).';
   return '';
 }
 
+// v2.3.0 (003): compact icon buttons (constant markup; the name is the button's label and tooltip).
+const AC_ICON_COPY = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8.5" rx="1.2"/><path d="M10.5 3.5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h.5"/></svg>';
+const AC_ICON_REGENERATE = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.4 8A5.4 5.4 0 1 1 11.8 4.2"/><path d="M13.6 1.8v3h-3"/></svg>';
+
+function acIconBtn(act, label, svg) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'ai-icon-btn';
+  b.dataset.act = act;
+  b.title = label;
+  b.setAttribute('aria-label', label);
+  b.innerHTML = svg;
+  return b;
+}
+
 function acMessageEl(m, index, last) {
   const box = document.createElement('div');
   box.className = 'ai-msg ai-' + m.role + (m.streaming ? ' streaming' : '') + (m.state === 'error' ? ' failed' : '');
   box.dataset.id = m.id;
+  // v2.3.0 (003/007): who is speaking is told to screen readers only (the layout shows it: your
+  // messages on the right, replies full width); the model's name is no longer shown.
   const who = document.createElement('div');
   who.className = 'ai-who';
-  who.textContent = m.role === 'user' ? 'You' : 'Assistant' + (m.model ? ' · ' + m.model : '');
+  who.textContent = m.role === 'user' ? 'You said:' : 'The assistant replied:';
+  box.setAttribute('aria-label', m.role === 'user' ? 'Your message' : 'Assistant reply');
+  box.setAttribute('role', 'article');
   box.appendChild(who);
   const body = document.createElement('div');
   body.className = 'ai-body';
@@ -303,11 +463,15 @@ function acMessageEl(m, index, last) {
     body.appendChild(acReplyFrag(m));
   } else if (m.streaming) {
     body.innerHTML = '<span class="ai-typing">Thinking…</span>';
+    // v2.3.0 Stage 2 (006): only when the provider's events showed a search began.
+    if (awProgressText(m)) body.firstChild.textContent = awProgressText(m);
   }
   box.appendChild(body);
-  if (m.role === 'user' && m.sources && m.sources.length) box.appendChild(acSourcesEl(m));
+  if (m.role === 'assistant' && m.streaming && m.text && awProgressText(m)) box.appendChild(aeText('div', 'ai-web-progress', awProgressText(m)));
+  // Corrective 012: no visible list of attached sources under your message; they stay recorded
+  // (m.sources) for the reply's [S1] citations, the preview, history and Regenerate.
   if (m.role === 'user' && m.editIntent) box.appendChild(aeText('div', 'ai-edit-tag', 'Edit request'));
-  if (m.role === 'user' && m.webSearch) box.appendChild(aeText('div', 'ai-web-tag', 'Web search (sent alone)'));
+  if (m.role === 'user' && m.webSearch) box.appendChild(aeText('div', 'ai-web-tag', awTagText(aiChat.conv && aiChat.conv.messages[index + 1], m)));
   if (m.role === 'assistant' && m.webSearch && !m.streaming) box.appendChild(awSourcesEl(m));
   const note = acStateNote(m);
   if (note) {
@@ -315,27 +479,28 @@ function acMessageEl(m, index, last) {
     n.className = 'ai-note' + (m.state === 'error' ? ' error' : '');
     n.setAttribute('role', m.state === 'error' ? 'alert' : 'note');
     n.textContent = note;
+    // v2.3.0 (001): a refusal for an unpriced model leads straight to the rates of the exact
+    // provider and model refused. A record without a valid pair (older ones) offers nothing,
+    // so it can never open another model's rates.
+    const rf = acRefusedPair(m);
+    if (rf) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'ai-note-act';
+      b.dataset.act = 'rates';
+      b.textContent = 'Enter prices';
+      b.title = 'Prices for ' + rf.model + ' (' + AC_PROVIDER_NAMES[rf.provider] + ')';
+      b.setAttribute('aria-label', 'Enter prices for ' + rf.model + ' (' + AC_PROVIDER_NAMES[rf.provider] + ') in Settings');
+      n.appendChild(document.createTextNode(' '));
+      n.appendChild(b);
+    }
     box.appendChild(n);
   }
   if (m.role === 'assistant' && !m.streaming) {
     const acts = document.createElement('div');
     acts.className = 'ai-actions';
-    if (m.text) {
-      const copy = document.createElement('button');
-      copy.type = 'button';
-      copy.dataset.act = 'copy';
-      copy.textContent = 'Copy';
-      copy.setAttribute('aria-label', 'Copy this reply');
-      acts.appendChild(copy);
-    }
-    if (last && !aiChat.req) {
-      const again = document.createElement('button');
-      again.type = 'button';
-      again.dataset.act = 'regenerate';
-      again.textContent = 'Regenerate';
-      again.setAttribute('aria-label', 'Write this reply again');
-      acts.appendChild(again);
-    }
+    if (m.text) acts.appendChild(acIconBtn('copy', 'Copy this reply', AC_ICON_COPY));
+    if (last && !aiChat.req) acts.appendChild(acIconBtn('regenerate', 'Regenerate: write this reply again', AC_ICON_REGENERATE));
     if (acts.childNodes.length) box.appendChild(acts);
     const cost = awCostEl(m);
     if (cost) box.appendChild(cost);
@@ -363,12 +528,8 @@ function acRenderAll() {
   const msgs = aiChat.conv.messages;
   const lastAssistant = msgs.map((m) => m.role).lastIndexOf('assistant');
   log.replaceChildren(...msgs.map((m, i) => acMessageEl(m, i, i === lastAssistant)));
-  if (!msgs.length) {
-    const empty = document.createElement('div');
-    empty.className = 'ai-empty';
-    empty.textContent = 'Ask a question to start. What you type here is sent, with only the context chosen below (None sends nothing from your documents).';
-    log.appendChild(empty);
-  }
+  // v2.3.0 refinement A (REF-08): an empty conversation shows no introduction; the Context chip's
+  // tooltip and Help say what is sent.
   if (aiChat.notice) {
     const n = document.createElement('div');
     n.className = 'ai-note';
@@ -397,6 +558,12 @@ function acRenderStream() {
   if (!box) return acRenderAll();
   const stick = acNearBottom(log);
   box.replaceChildren(acReplyFrag(r.msg));
+  // v2.3.0 Stage 2 (006): keep the search progress line once reply text has started (only the body is redrawn here).
+  const pt = r.msg.text ? awProgressText(r.msg) : '';
+  let pr = box.parentElement.querySelector(':scope > .ai-web-progress');
+  if (pt && !pr) box.after(aeText('div', 'ai-web-progress', pt));
+  else if (pt) pr.textContent = pt;
+  else if (pr) pr.remove();
   if (stick) log.scrollTop = log.scrollHeight; // a reader who scrolled up keeps their place
 }
 
@@ -431,11 +598,20 @@ function acForStore(conv) {
         else if (m.error) out.error = m.error;
         if (m.model) out.model = m.model;
         if (m.finish) out.finish = m.finish;
+        const rf = acRefusedPair(m);
+        if (rf) out.refused = { reason: 'price', provider: rf.provider, model: rf.model };
         // Which sources were attached (names and references only: never their text).
         if (m.sources && m.sources.length) out.sources = m.sources.map(({ text, ...meta }) => meta);
         // Stage 5: a web search message or reply, and the pages it cites (number, address, title, host).
         if (m.webSearch) out.webSearch = true;
         if (m.webSearch && m.web && m.web.length) out.web = m.web.map((s) => ({ n: s.n, url: s.url, title: s.title, host: s.host }));
+        // v2.3.0 Stage 2: what the search came to, so a reopened conversation says the same.
+        if (m.webSearch && m.role === 'assistant' && !m.streaming && AW_OUTCOMES.includes(awOutcome(m))) out.webOutcome = awOutcome(m);
+        if (m.webSearch && m.role === 'assistant' && awStarted(m) > 0) out.webSearches = Math.min(99, awStarted(m));
+        // v2.3.0 Stage C (REF-20): what the message could be derived from (checked by the backend
+        // whenever it is used), and how many earlier messages went with a web search.
+        if (m.prov && typeof m.prov === 'object') out.prov = m.prov;
+        if (m.webSearch && m.role === 'user' && Number.isInteger(m.webHistory)) out.webHistory = Math.min(99, m.webHistory);
         return out;
       }),
   };
@@ -473,7 +649,7 @@ function acTurnsUpTo(end) {
   return aiChat.conv.messages
     .slice(0, end)
     .filter((m) => m.text && m.text.trim() && !m.streaming)
-    .map((m) => ({ role: m.role, text: m.text, web: m.role === 'assistant' && !!m.webSearch }));
+    .map((m) => ({ role: m.role, text: m.text, web: m.role === 'assistant' && !!m.webSearch, prov: m.prov && typeof m.prov === 'object' ? m.prov : undefined }));
 }
 
 let acSending = false;
@@ -482,28 +658,38 @@ async function aiSend() {
   const input = acEl('ai-input');
   if (!input.value.trim()) return;
   acSending = true;
-  // Stage 5: a web search message goes alone, so the context isn't checked or sent.
-  const web = awState.on && awAllowed() && awSupported();
-  let context;
+  // v2.3.0 Stage C: a web search message carries the context too (None, Current document or
+  // selected text only); whether it is one is decided now and must still hold after the check.
+  const web = awEffective();
+  let ctx;
   try {
-    context = web ? [] : await acCtxForSend(); // exactly what the preview shows, or null when it changed
+    ctx = await acCtxForSend(); // exactly what the preview shows, or null when it changed
   } finally {
     acSending = false;
   }
-  if (context === null || aiChat.req || !aiChat.on) return;
+  if (ctx === null || aiChat.req || !aiChat.on) return;
+  if (awEffective() !== web) {
+    awSyncToggle();
+    const s = acEl('ai-status');
+    s.textContent = 'Web search availability changed. Check the Web button, then press Send again.';
+    s.hidden = false;
+    acAnnounce(s.textContent);
+    return;
+  }
   const text = input.value;
   if (!text.trim()) return;
   input.value = '';
   const conv = aiChat.conv;
   const webOn = awTake() && web;
-  const intent = webOn ? (aeTakeIntent(), false) : aeTakeIntent();
-  conv.messages.push({ id: acId(), role: 'user', text, at: Date.now(), state: 'complete', editIntent: intent || undefined, webSearch: webOn || undefined });
-  acCtx.last = context.length ? { convId: conv.id, items: context } : null;
-  acStart(webOn ? [] : context, intent, webOn);
+  const intent = aeTakeIntent() && !webOn; // never both: Web is paused while Edit is on
+  const um = { id: acId(), role: 'user', text, at: Date.now(), state: 'complete', editIntent: intent || undefined, webSearch: webOn || undefined };
+  conv.messages.push(um);
+  acCtx.last = { convId: conv.id, msgId: um.id, items: ctx.items, scope: ctx.scope, prep: ctx.prep || '', comp: ctx.comp || null };
+  acStart(ctx.items, intent, webOn, ctx.scope, ctx.prep);
 }
 
 /** Starts a reply to everything before it, with the context attached to the last message. */
-function acStart(context, intent, web) {
+function acStart(context, intent, web, scope, prep) {
   const conv = aiChat.conv;
   const msg = { id: acId(), role: 'assistant', text: '', at: Date.now(), state: 'incomplete', streaming: true, model: acModel(), webSearch: web || undefined };
   const turns = acTurnsUpTo(conv.messages.length);
@@ -523,15 +709,20 @@ function acStart(context, intent, web) {
   const channel = new window.__TAURI__.core.Channel();
   channel.onmessage = (ev) => acOnEvent(token, ev);
   // Stage 4: with write access on, each attached tab carries its whole text as it is now.
-  const items = web ? null : aeAttachFull(context);
-  invoke('cmd_ai_chat_start', { conversationId: conv.id, turns, context: items && items.length ? items : null, editIntent: !!intent && !web, webSearch: !!web, onEvent: channel }).then(
+  // Stage 4: with write access on, each attached tab carries its whole text (never with web search).
+  const items = web ? context : aeAttachFull(context);
+  const sc = scope && typeof scope === 'object' ? scope : { mode: 'none', doc: '' };
+  invoke('cmd_ai_chat_start', { conversationId: conv.id, turns, context: items && items.length ? items : null, editIntent: !!intent && !web, webSearch: !!web, scope: sc, prepared: prep || null, onEvent: channel }).then(
     (id) => {
       if (aiChat.req && aiChat.req.token === token) aiChat.req.requestId = id;
       else invoke('cmd_ai_chat_cancel', { requestId: id }).catch(() => {}); // stopped before it began
     },
     (e) => {
       if (!aiChat.req || aiChat.req.token !== token) return;
-      acFinish({ status: 'error', error: { code: 'start', message: typeof e === 'string' ? e : 'The request could not be started.' } });
+      // v2.3.0: a refusal for an unknown price names the exact provider and model refused.
+      const obj = e && typeof e === 'object' ? e : null;
+      const message = typeof e === 'string' ? e : obj && typeof obj.message === 'string' ? obj.message : 'The request could not be started.';
+      acFinish({ status: 'error', error: { code: obj && obj.refused ? 'price' : 'start', message, refused: obj ? obj.refused : undefined } });
     }
   );
 }
@@ -544,8 +735,11 @@ function acOnEvent(token, ev) {
     if (ev.cost && typeof ev.cost === 'object') {
       st.msg.cost = ev.cost;
       if (ev.usage && typeof ev.usage === 'object') st.msg.usage = ev.usage;
-      acRenderAll();
     }
+    // v2.3.0 Stage 2: a stopped web search reply takes what the provider's events showed.
+    if (st.msg.webSearch) awTakeFinish(st.msg, { webOutcome: ev.webOutcome, citations: ev.citations, status: 'cancelled' });
+    acRenderAll();
+    if (aiChat.conv && aiChat.conv.messages.includes(st.msg)) acSave();
     if (typeof aiUsageLoad === 'function') aiUsageLoad();
     return;
   }
@@ -554,7 +748,12 @@ function acOnEvent(token, ev) {
   if (r.requestId !== null && ev.requestId !== r.requestId) return;
   if (ev.type === 'start') {
     if (r.requestId === null) r.requestId = ev.requestId;
+    if (typeof aiUsageLoad === 'function') aiUsageLoad(); // v2.3.0 Stage B: the reply in flight shows in the usage figures
     if (ev.model) r.msg.model = ev.model;
+    // REF-20: what this message could be derived from, as the backend assembled it. The reply's
+    // binding comes with 'done', for its exact final text (corrective A1).
+    if (ev.prov && typeof ev.prov === 'object' && r.userMsg && r.userMsg.role === 'user') r.userMsg.prov = ev.prov.user;
+    if (ev.webSearch && r.userMsg && r.userMsg.role === 'user' && Number.isInteger(ev.webHistory)) r.userMsg.webHistory = ev.webHistory;
     const sources = acCtxSourcesFrom(ev.sources);
     if (sources.length) {
       r.msg.sources = sources;
@@ -564,6 +763,13 @@ function acOnEvent(token, ev) {
     if (Array.isArray(ev.skipped) && ev.skipped.length)
       aiChat.notice = ev.skipped.length + ' source' + (ev.skipped.length === 1 ? ' was' : 's were') + ' left out: ' + ev.skipped.map((k) => k.name + ' (' + k.reason + ')').join('; ');
     if (ev.omittedTurns > 0) aiChat.notice = ev.omittedTurns + ' earlier message' + (ev.omittedTurns === 1 ? ' was' : 's were') + " left out because the conversation is longer than the model's limit.";
+  } else if (ev.type === 'search' && Number.isInteger(ev.started) && ev.started > 0) {
+    // v2.3.0 Stage 2 (006): the provider's events showed a search began.
+    if (r.msg.webSearch) {
+      r.msg.webStarted = Math.min(99, ev.started);
+      acRenderAll();
+      acAnnounce('Searching the web.');
+    }
   } else if (ev.type === 'delta' && typeof ev.text === 'string') {
     r.msg.text += ev.text;
     acScheduleStreamRender();
@@ -589,8 +795,11 @@ function acFinish(ev) {
   m.finish = ev.finish || undefined;
   m.error = ev.error && ev.error.code ? String(ev.error.code) : undefined;
   m.errorMessage = ev.error && ev.error.message ? String(ev.error.message) : undefined;
+  m.refused = m.state === 'error' && ev.error ? acRefusedPair({ state: 'error', role: 'assistant', refused: ev.error.refused }) || undefined : undefined;
   m.at = Date.now();
   if (m.state === 'error' && !m.text) m.text = '';
+  // A1: only a complete reply carries a binding, issued by the backend for the text it streamed.
+  m.prov = m.state === 'complete' && ev.prov && typeof ev.prov === 'object' && ev.prov.reply && typeof ev.prov.reply === 'object' ? ev.prov.reply : undefined;
   const conv = aiChat.conv && aiChat.conv.id === r.convId ? aiChat.conv : null;
   if (conv) conv.updated = Date.now();
   awTakeFinish(m, ev);
@@ -612,27 +821,95 @@ function aiStop() {
   acFinish({ status: 'cancelled' });
 }
 
+/** Fix of the Web Regenerate freshness gap: Regenerate of a web search message with an attachment
+ *  is held (the reply stays) with this explanation whenever the attachment can't be shown to be
+ *  the document or selection it was asked about, exactly as it is now. */
+const AC_REGEN_STALE = 'The context changed since this message was sent (or can\u2019t be checked any more). Nothing was sent. Review the context, then send the message again.';
+
+function acRegenHold(conv) {
+  if (aiChat.conv !== conv) return;
+  const s = acEl('ai-status');
+  s.textContent = AC_REGEN_STALE;
+  s.hidden = false;
+  acAnnounce(AC_REGEN_STALE);
+}
+
+/** Whether the context the composer would attach now is exactly `last` (same scope: mode, tab;
+ *  same bounded items: document text or selected text, and where the selection is). Read with the
+ *  same capture as Send, so a selection kept while the focus moved to the panel still counts. */
+function acRegenFresh(last) {
+  if (typeof acCtxItems !== 'function') return false;
+  const cur = acCtxItems();
+  if (cur.blocked || !cur.items.length) return false;
+  return acCtxKey(cur.scope) === acCtxKey(last.scope) && acCtxKey(cur.items) === acCtxKey(last.items);
+}
+
 function acRegenerate() {
-  if (aiChat.req) return;
+  if (aiChat.req || aiChat.regenBusy) return;
   const msgs = aiChat.conv.messages;
   const i = msgs.map((m) => m.role).lastIndexOf('assistant');
   if (i < 0) return;
-  msgs.splice(i);
-  if (!msgs.some((m) => m.role === 'user')) return acRenderAll();
-  // The same context as when it was asked (this session only; from history, none is attached).
-  const last = acCtx.last && acCtx.last.convId === aiChat.conv.id ? acCtx.last.items : null;
-  const u = msgs[msgs.length - 1];
-  // A web search message is asked again the same way, only while web search is still available.
-  if (u && u.role === 'user' && u.webSearch) {
+  const u0 = msgs.slice(0, i).reverse().find((m) => m.role === 'user');
+  if (u0 && u0.webSearch) {
+    // A web search message is asked again only while web search is still available. When it is
+    // not, the reply and the conversation stay exactly as they are and nothing is sent (never as
+    // ordinary chat, never without its attachment).
     if (!awAllowed() || !awSupported()) {
       const s = acEl('ai-status');
       s.textContent = 'This message used web search, which is not available now: ' + (awAllowed() ? awReason() : 'it is off in Settings.');
       s.hidden = false;
-      return acRenderAll();
+      acAnnounce(s.textContent);
+      return;
     }
-    return acStart([], false, true);
+    return acRegenerateWeb(i, u0);
   }
-  acStart(last, !!(u && u.role === 'user' && u.editIntent && aeWriteOn()));
+  msgs.splice(i);
+  if (!msgs.some((m) => m.role === 'user')) return acRenderAll();
+  // The same context as when it was asked (this session only; from history, none is attached).
+  const last = acCtx.last && acCtx.last.convId === aiChat.conv.id ? acCtx.last : null;
+  const items = last ? last.items : [];
+  const scope = last ? last.scope : { mode: 'none', doc: '' };
+  const u = msgs[msgs.length - 1];
+  acStart(items, !!(u && u.role === 'user' && u.editIntent && aeWriteOn()), false, scope);
+}
+
+/**
+ * Regenerate of a web search message (web search available). The reply at `i` stays until every
+ * check has passed:
+ * - asked with no attachment (none recorded in this session, no sources saved with it): asked again
+ *   with none;
+ * - asked with one: only in this session (from history the attachment can't be checked), only
+ *   while the composer's current context is exactly that attachment, prepared again by the backend
+ *   to the same composition, and still the same after that preparation. Otherwise held, with
+ *   nothing sent: never the new selection, never the whole document, never without it.
+ */
+async function acRegenerateWeb(i, u) {
+  const conv = aiChat.conv;
+  const msgs = conv.messages;
+  const mine = acCtx.last && acCtx.last.convId === conv.id && acCtx.last.msgId === u.id ? acCtx.last : null;
+  const attached = mine ? mine.items.length > 0 : Array.isArray(u.sources) && u.sources.length > 0;
+  if (!attached) {
+    msgs.splice(i);
+    return acStart([], false, true, { mode: 'none', doc: '' }, '');
+  }
+  if (!mine || !acRegenFresh(mine)) return acRegenHold(conv);
+  const { items, scope } = mine;
+  let comp = null;
+  aiChat.regenBusy = true;
+  try {
+    comp = await invoke('cmd_ai_context_prepare', { items, scope, conversationId: conv.id });
+  } catch (_) {
+    comp = null;
+  } finally {
+    aiChat.regenBusy = false;
+  }
+  if (aiChat.req || aiChat.conv !== conv || msgs[i] === undefined || msgs[i].role !== 'assistant') return;
+  // Rechecked after the preparation: the document, the selection, the tab and the mode may have
+  // changed while it ran; the backend's handle must reproduce what was sent.
+  if (!comp || !comp.prep || acCtxCompKey(comp) !== acCtxCompKey(mine.comp) || !acRegenFresh(mine) || !awAllowed() || !awSupported()) return acRegenHold(conv);
+  mine.prep = comp.prep;
+  msgs.splice(i);
+  acStart(items, false, true, scope, comp.prep);
 }
 
 async function acCopy(id) {
@@ -846,6 +1123,7 @@ function acWire() {
   if (aiChat.wired) return;
   aiChat.wired = true;
   acWireSplitter();
+  acWireComposerGrip();
   acEl('tb-ai').addEventListener('click', aiTogglePanel);
   acEl('ai-close').addEventListener('click', aiClosePanel);
   acEl('ai-new').addEventListener('click', aiNewConversation);
@@ -883,6 +1161,11 @@ function acWire() {
     if (b.dataset.act.startsWith('ae-')) return aeAct(b, box);
     if (b.dataset.act === 'copy') acCopy(box.dataset.id);
     else if (b.dataset.act === 'regenerate') acRegenerate();
+    else if (b.dataset.act === 'rates') {
+      const m = aiChat.conv.messages.find((x) => x.id === box.dataset.id);
+      const rf = m && acRefusedPair(m);
+      if (rf) aiOpenRates(rf);
+    }
   });
   acEl('ai-hist-search').addEventListener('input', () => {
     clearTimeout(aiChat.histTimer);

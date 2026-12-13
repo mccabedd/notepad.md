@@ -325,18 +325,19 @@ function computeDiagStatus(el) {
   const auto = settings.validateAuto && (len <= VALIDATE_AUTO_MAX || (settings.validateLarge && len <= VALIDATE_LARGE_MAX));
   if (!doc.diag || doc.diag.mode !== mode) {
     el.textContent = auto ? VALIDATION_NAMES[mode] + ': checking...' : VALIDATION_NAMES[mode] + ': not checked';
-    el.title = auto ? '' : 'Not checked automatically (' + (settings.validateAuto ? 'large file' : 'automatic checking is off') + '). Search > Check Syntax Now checks it.';
+    el.title = auto ? 'Checking the syntax of this file (' + VALIDATION_NAMES[mode] + ')...' : 'Not checked automatically (' + (settings.validateAuto ? 'large file' : 'automatic checking is off') + '). Search > Check Syntax Now checks it.';
     return;
   }
   const list = visibleDiagnostics(doc);
   const e = list.filter((d) => d.severity === 'error').length;
   if (!list.length) {
     el.textContent = '✓ ' + VALIDATION_NAMES[mode];
-    el.title = 'No syntax problems found' + (doc.diag.text !== doc.content ? ' (checking the latest changes...)' : '');
+    el.title = 'Syntax check of this file (' + VALIDATION_NAMES[mode] + '): no problems found' + (doc.diag.text !== doc.content ? ' (checking the latest changes...)' : '');
   } else {
     el.textContent = (e ? '✕ ' : '⚠ ') + diagSummary(list);
     el.classList.add(e ? 'error' : 'warning');
-    el.title = VALIDATION_NAMES[mode] + ': ' + diagSummary(list) + '. Click (or F8) to go to the next one.';
+    // v2.3.0 refinement A (REF-22): says what is counted: this file's syntax problems, nothing else.
+    el.title = 'Syntax check of this file (' + VALIDATION_NAMES[mode] + '): ' + diagSummary(list) + '. Click (or F8) to go to the next one.';
   }
 }
 

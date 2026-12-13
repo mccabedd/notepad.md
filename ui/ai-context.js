@@ -1,8 +1,14 @@
 /* ---------- AI Assistant: document context and sources (Stage 3) ----------
  * What the composer attaches to a message, chosen in the picker above it (None by default):
  *
- * - Selection / Current document / Open tabs: a snapshot of the editor text as it is now, saved or
- *   not (labelled "unsaved" when it differs from the file).
+ * - Current document / Open tabs: a snapshot of the editor text as it is now, saved or not
+ *   (labelled "unsaved" when it differs from the file).
+ * - v2.3.0 Stage C (REF-17/18): with Current document, a selection in it is marked inside the
+ *   document sent (not sent twice); "Include selected text only" sends just the selected text.
+ *   The selection is captured with its document, position and the document's text at that moment
+ *   (in Edit, Preview or Split), so moving to the chat box keeps it. If the selection goes, can't
+ *   be placed exactly, or the document changes or closes, it is dropped: selected text only then
+ *   waits for a new selection (or for the box to be cleared), never sending the whole document.
  * - Chosen Vault files: files picked with "Add file..." or the Vault's "Attach to AI chat". The Rust
  *   side reads them (checked against the Vault folder: no links, nothing outside it) and keeps the
  *   text under an opaque reference; the page only ever sends the reference back.
@@ -37,11 +43,56 @@ const acCtx = {
   note: '',
   timer: 0,
   seq: 0,
-  sel: { doc: null, text: '' },
+  // The selection last made in a document: its tab, text, UTF-16 position in the document text
+  // (-1 when it can't be placed exactly), and the document text it was made in.
+  sel: { doc: null, text: '', start: -1, end: -1, content: null },
+  // Corrective 013: after an explicit clear the editor's selection is not read again (held) until
+  // a new one is made; heldAt keeps, per document, the selection that was forgotten.
+  held: false,
+  heldAt: {},
+  selOnly: false, // Current document: Include selected text only
   open: false,
   wired: false,
-  last: null, // { convId, items } of the last message sent with context (Regenerate reuses it)
+  last: null, // { convId, items, scope, prep, comp } of the last message sent (Regenerate reuses it)
+  prep: '', // corrective A2: the backend's sealed handle for the preview shown
+  prepAt: 0,
 };
+
+/** Corrective A2: a preparation is good only for the conversation, provider and model it was made
+ *  for; any change makes the shown preview stale, so it is prepared (and shown) again. */
+function acCtxFor() {
+  const conv = typeof aiChat !== 'undefined' && aiChat.conv ? aiChat.conv.id : '';
+  const cfg = (typeof aiChat !== 'undefined' && aiChat.config) || {};
+  // 018: hiding or unhiding a Vault item also makes a shown preview stale.
+  return { conv, provider: cfg.provider || '', model: typeof acModel === 'function' ? acModel() : '', hid: acCtx.hiddenGen || 0 };
+}
+
+/** Corrective 018: what is hidden in the Vault changed. A Vault search (running or shown) is run
+ *  again so it leaves the newly hidden files out, and a shown preview is prepared again. */
+function acCtxHiddenChanged() {
+  acCtx.hiddenGen = (acCtx.hiddenGen || 0) + 1;
+  if (typeof aiChat === 'undefined' || !aiChat.on) return;
+  if (acCtx.mode === 'search' && acCtx.search.query) {
+    if (acCtx.search.running) {
+      invoke('cmd_ai_context_cancel', { gen: acCtx.search.gen }).catch(() => {});
+      acCtx.search.gen++;
+      acCtx.search.running = false;
+    }
+    const q = acEl('ai-ctx-query');
+    if (q && !q.value.trim()) q.value = acCtx.search.query;
+    acCtx.search.found = [];
+    acCtxSearch();
+    return;
+  }
+  acCtxSchedule();
+}
+
+/** The composition as shown, without its handle: what a re-preparation must reproduce. */
+function acCtxCompKey(c) {
+  return c ? JSON.stringify(Object.assign({}, c, { prep: '' })) : '';
+}
+
+const AC_CTX_PREP_REFRESH_MS = 8 * 60 * 1000; // the backend accepts a handle for 10 minutes
 
 /* ---------- what is attached ---------- */
 
@@ -77,22 +128,133 @@ function acCtxCheckRoot() {
   return 'The Vault folder changed: choose files or search again.';
 }
 
-/** The items for the mode chosen, and a note when there are none. */
+/** Where the selected text is in the document text: its position when it occurs exactly once
+ *  (the preview shows rendered text, which may not occur as it is), otherwise -1. */
+function acCtxPlace(content, text) {
+  const i = content.indexOf(text);
+  return i >= 0 && content.indexOf(text, i + 1) < 0 ? i : -1;
+}
+
+/** The page's selection when it lies in the preview (anchor and focus both inside), else null.
+ *  Corrective 013: a preview that can't be edited (a large or unmapped document) never takes the
+ *  focus, so its selection is found by where it is, not by what has focus. */
+function acCtxPreviewSel() {
+  const s = window.getSelection();
+  return s && s.rangeCount && preview.contains(s.anchorNode) && preview.contains(s.focusNode) ? s : null;
+}
+
+/** Corrective 013: the one remembered selection (per window) is cleared only by an explicit act:
+ *  a new, collapsed selection in the document itself (a click there), an edit, another tab, another
+ *  context, turning off selected text only, or closing the panel. Focus moving to the chat box (or
+ *  anywhere else) only hides it on screen and keeps it. */
+/** Whether the focus is in the editor. The editor is a facade over CodeMirror (or the plain
+ *  textarea), never document.activeElement itself: ask it whether it holds the focused node. */
+function acCtxInEditor(a) {
+  return !!a && a !== document.body && typeof editor.contains === 'function' && editor.contains(a);
+}
+
+function acCtxClearSel() {
+  // Remember what is being forgotten: the remembered range in its own document (a tab switch
+  // clears after the other tab is shown) and the editor's current range in the shown one.
+  const s = acCtx.sel;
+  if (s && s.doc != null && s.end > s.start) acCtx.heldAt[s.doc] = s.start + ':' + s.end;
+  const d = typeof getActive === 'function' ? getActive() : null;
+  if (d && editor.selectionEnd > editor.selectionStart) acCtx.heldAt[d.id] = editor.selectionStart + ':' + editor.selectionEnd;
+  acCtx.sel = { doc: null, text: '', start: -1, end: -1, content: null };
+  // The editor keeps its (now hidden) selection: it is not read again until a new selection is
+  // made in the document.
+  acCtx.held = true;
+}
+
+/** Which of the two had the selection last ('editor' or 'preview'): in Split View the remembered
+ *  selection comes from that one. */
+function acCtxSurface() {
+  return acCtx.surface || (typeof lastFocused !== 'undefined' ? lastFocused : 'editor');
+}
+
+/** Remembers the selection as it is now in the active document (editor or preview). */
+function acCtxCapture() {
+  const d = typeof getActive === 'function' ? getActive() : null;
+  if (!d) return;
+  const a = document.activeElement;
+  const inPreview = a === preview || (a && preview.contains(a));
+  const ps = acCtxPreviewSel();
+  const content = acCtxDocText(d);
+  // The editor keeps its selection while the chat box has focus: it counts when the editor was
+  // the last of the two with a selection. In Preview mode the editor is hidden, so its (old)
+  // selection never counts; in Edit mode the preview's never does.
+  const edVisible = typeof layoutMode === 'undefined' || layoutMode !== 'preview-only';
+  const pvVisible = typeof layoutMode === 'undefined' || layoutMode !== 'edit-only';
+  if (acCtxInEditor(a) || (!acCtx.held && !inPreview && !ps && edVisible && acCtxSurface() === 'editor')) {
+    const st = editor.selectionStart;
+    const en = editor.selectionEnd;
+    // The editor gives a document its old selection back when it gets the focus again (the tab
+    // shown again, the panel closed): that is not a new selection, so it stays forgotten.
+    // An empty selection (a caret) changes nothing either, but after it the same range selected
+    // again is a new selection.
+    if (acCtx.held) {
+      if (en <= st) {
+        delete acCtx.heldAt[d.id];
+        return;
+      }
+      if (acCtx.heldAt[d.id] === st + ':' + en) return;
+    }
+    acCtx.held = false;
+    acCtx.heldAt = {};
+    const text = editor.value.slice(st, en);
+    const ok = en > st && content.slice(st, en) === text;
+    acCtx.sel = { doc: d.id, text, start: ok ? st : -1, end: ok ? en : -1, content };
+    acCtx.surface = 'editor';
+  } else if ((inPreview || ps) && pvVisible) {
+    acCtx.held = false;
+    acCtx.heldAt = {};
+    const text = ps ? ps.toString() : '';
+    const at = text ? acCtxPlace(content, text) : -1;
+    acCtx.sel = { doc: d.id, text, start: at, end: at < 0 ? -1 : at + text.length, content };
+    acCtx.surface = 'preview';
+  }
+}
+
+/** The selection in the active document, while it is still valid: the same tab, text not blank,
+ *  and the document unchanged since it was made. `placed`: its position is known exactly. */
+function acCtxSelection(d) {
+  const s = acCtx.sel;
+  if (!d || s.doc !== d.id || !s.text || !s.text.trim() || s.content !== acCtxDocText(d)) return null;
+  const placed = s.start >= 0 && s.content.slice(s.start, s.end) === s.text;
+  return { text: s.text, start: placed ? s.start : -1, end: placed ? s.end : -1, placed };
+}
+
+/** The context the composer names to the backend: its mode (selected text only is "selection"). */
+function acCtxScopeMode() {
+  return acCtx.mode === 'document' && acCtx.selOnly ? 'selection' : acCtx.mode;
+}
+
+/** The items for the mode chosen, the scope they are sent under, a note when there are none, and
+ *  `blocked` when nothing may be sent (selected text only, without a valid selection). */
 function acCtxItems() {
+  const r = acCtxItemsFor();
+  const d = typeof getActive === 'function' ? getActive() : null;
+  r.scope = { mode: acCtxScopeMode(), doc: d && (acCtx.mode === 'document') ? d.id : '' };
+  return r;
+}
+
+function acCtxItemsFor() {
   const changed = acCtxCheckRoot();
   const d = typeof getActive === 'function' ? getActive() : null;
   switch (acCtx.mode) {
-    case 'selection': {
-      // The editor keeps its selection when the chat box takes focus; the preview's is remembered.
-      let t = '';
-      if (d && lastFocused === 'editor' && editor.selectionEnd > editor.selectionStart) t = editor.value.slice(editor.selectionStart, editor.selectionEnd);
-      else if (d && acCtx.sel.doc === d.id) t = acCtx.sel.text;
-      if (!d || !t.trim()) return { items: [], note: 'Select some text in the editor first.' };
-      return { items: [acCtxEditorItem(d, 'selection', t)], note: '' };
+    case 'document': {
+      if (!d) return { items: [], note: 'No document is open.', blocked: acCtx.selOnly };
+      // The editor's selection is read as it is now (a collapsed one means there is none).
+      if (acCtxSurface() === 'editor' && layoutMode !== 'preview-only') acCtxCapture();
+      const sel = acCtxSelection(d);
+      if (acCtx.selOnly) {
+        if (!sel) return { items: [], note: 'Select text in the document, or turn off Include selected text only.', blocked: true };
+        return { items: [acCtxEditorItem(d, 'selection', sel.text)], note: '' };
+      }
+      const item = acCtxEditorItem(d, 'document', acCtxDocText(d));
+      if (sel && sel.placed) item.sel = [sel.start, sel.end];
+      return { items: [item], note: sel && !sel.placed ? 'The selection can\u2019t be placed exactly in the document text, so it isn\u2019t marked.' : '' };
     }
-    case 'document':
-      if (!d) return { items: [], note: 'No document is open.' };
-      return { items: [acCtxEditorItem(d, 'document', acCtxDocText(d))], note: '' };
     case 'tabs': {
       const order = d ? [d, ...docs.filter((x) => x !== d)] : docs.slice();
       const items = order.slice(0, AC_CTX_MAX_TABS).map((x) => acCtxEditorItem(x, 'document', acCtxDocText(x)));
@@ -119,28 +281,33 @@ async function acCtxPrepare() {
   clearTimeout(acCtx.timer);
   acCtx.timer = 0;
   const seq = ++acCtx.seq;
-  const { items, note } = acCtxItems();
-  const key = acCtxKey(items);
+  const { items, note, scope } = acCtxItems();
+  const at = acCtxFor();
+  const key = acCtxKey({ items, scope, at });
   let comp = null;
   let problem = '';
   if (items.length) {
     try {
-      comp = await invoke('cmd_ai_context_prepare', { items });
+      comp = await invoke('cmd_ai_context_prepare', { items, scope, conversationId: at.conv || null });
     } catch (e) {
       problem = typeof e === 'string' ? e : 'The context could not be prepared.';
     }
   }
   if (seq !== acCtx.seq) return false; // a newer one is on its way
   acCtx.comp = comp;
-  acCtx.shownKey = comp ? key : acCtxKey([]);
+  acCtx.prep = (comp && comp.prep) || '';
+  acCtx.prepAt = Date.now();
+  acCtx.shownKey = comp || !items.length ? key : '';
   acCtx.shownItems = comp ? items : [];
+  acCtx.shownScope = scope;
   acCtx.note = problem || note;
   acCtxRender();
   return true;
 }
 
 function acCtxSchedule() {
-  if (!aiChat.on || acCtx.mode === 'none') return;
+  if (!aiChat.on) return;
+  if (acCtx.mode === 'none') return awSyncToggle();
   clearTimeout(acCtx.timer);
   acCtx.timer = setTimeout(acCtxPrepare, AC_CTX_PREVIEW_MS);
 }
@@ -150,12 +317,26 @@ function acCtxSchedule() {
  * the preview) when it changed since it was shown, so the user sees it before it is sent.
  */
 async function acCtxForSend() {
-  if (acCtx.mode === 'none') return [];
-  const { items } = acCtxItems();
-  if (acCtxKey(items) === acCtx.shownKey && !acCtx.timer) return acCtx.shownItems;
+  if (acCtx.mode === 'none') return { items: [], scope: { mode: 'none', doc: '' }, prep: '' };
+  const { items, scope, blocked, note } = acCtxItems();
+  const key = acCtxKey({ items, scope, at: acCtxFor() });
+  const s = acEl('ai-status');
+  if (blocked) {
+    await acCtxPrepare();
+    acAnnounce(note);
+    s.textContent = note;
+    s.hidden = false;
+    return null;
+  }
+  if (key === acCtx.shownKey && !acCtx.timer) {
+    // An old handle is renewed only when the preparation reproduces exactly what is shown.
+    if (items.length && Date.now() - acCtx.prepAt > AC_CTX_PREP_REFRESH_MS) {
+      const was = acCtxCompKey(acCtx.comp);
+      if ((await acCtxPrepare()) && acCtx.shownKey === key && acCtxCompKey(acCtx.comp) === was) return { items: acCtx.shownItems, scope, prep: acCtx.prep, comp: acCtx.comp };
+    } else return { items: acCtx.shownItems, scope, prep: acCtx.prep, comp: acCtx.comp };
+  }
   await acCtxPrepare();
   acAnnounce('The attached context changed. Check it, then press Send again.');
-  const s = acEl('ai-status');
   s.textContent = 'The attached context changed since it was shown. Check it, then press Send again.';
   s.hidden = false;
   return null;
@@ -170,10 +351,12 @@ function acCtxSize(n) {
 function acCtxTags(s) {
   const t = [];
   if (s.kind === 'vault') t.push(s.part === 'excerpt' ? 'excerpt' : 'Vault file');
-  else t.push(s.part === 'selection' ? 'selection' : 'document');
+  else t.push(s.part === 'selection' ? 'selected text only' : 'document');
   if (s.hidden) t.push('hidden folder');
   if (s.unsaved) t.push('unsaved');
   if (s.truncated) t.push('cut to fit');
+  if (s.selection === 'marked') t.push('selection marked (' + s.selLines + ')');
+  if (s.selection === 'cut') t.push('selection not marked: it is in the part cut off');
   return t;
 }
 
@@ -182,6 +365,15 @@ function acCtxRender() {
   if (!box) return;
   const mode = acCtx.mode;
   acEl('ai-ctx-mode').value = mode;
+  // "Include selected text only": with Current document, while there is a valid selection (or the
+  // box is ticked, so it can be cleared).
+  const d = typeof getActive === 'function' ? getActive() : null;
+  const so = acEl('ai-ctx-selonly-row');
+  if (so) {
+    so.hidden = !(mode === 'document' && (acCtx.selOnly || acCtxSelection(d)));
+    acEl('ai-ctx-selonly').checked = acCtx.selOnly;
+  }
+  if (typeof awSyncToggle === 'function') awSyncToggle();
   acEl('ai-ctx-add').hidden = mode !== 'vaultFiles';
   acEl('ai-ctx-search').hidden = mode !== 'vaultSearch';
   acEl('ai-ctx-find').hidden = acCtx.search.running;
@@ -200,6 +392,10 @@ function acCtxRender() {
     sum.textContent = acCtx.note || (c && c.skipped.length ? 'Nothing can be attached: see the details.' : 'Nothing is attached.');
   }
   const has = !!(c && (c.sources.length || c.skipped.length));
+  // v2.3.0 (005): with None the chip says so and the line below is noise; it stays the select's description.
+  acEl('ai-ctx-sumrow').hidden = mode === 'none';
+  box.classList.toggle('ai-ctx-empty', mode === 'none');
+  acEl('ai-ctx-chip').title = 'Context: ' + sum.textContent;
   toggle.hidden = !has;
   toggle.setAttribute('aria-expanded', acCtx.open && has ? 'true' : 'false');
   toggle.textContent = acCtx.open && has ? 'Hide' : 'Show';
@@ -238,7 +434,14 @@ function acCtxRender() {
     ds.textContent = 'Text sent';
     const pre = document.createElement('pre');
     pre.className = 'ai-ctx-text';
-    pre.textContent = s.text; // text only: never markup
+    // Text only, never markup. A marked selection is shown highlighted where it is.
+    const f = Number.isInteger(s.selFrom) && Number.isInteger(s.selTo) && s.selFrom < s.selTo && s.selTo <= s.text.length ? [s.selFrom, s.selTo] : null;
+    if (f) {
+      const mark = document.createElement('mark');
+      mark.className = 'ai-ctx-sel';
+      mark.textContent = s.text.slice(f[0], f[1]);
+      pre.append(document.createTextNode(s.text.slice(0, f[0])), mark, document.createTextNode(s.text.slice(f[1])));
+    } else pre.textContent = s.text;
     det.append(ds, pre);
     li.appendChild(det);
     rows.push(li);
@@ -253,9 +456,17 @@ function acCtxRender() {
 }
 
 function acCtxSetMode(mode) {
-  acCtx.mode = ['none', 'selection', 'document', 'tabs', 'vaultFiles', 'vaultSearch'].includes(mode) ? mode : 'none';
+  // A legacy "Selection" (Settings' default, or a saved choice) is Current document with selected
+  // text only: never wider than before.
+  if (mode === 'selection') {
+    mode = 'document';
+    acCtx.selOnly = true;
+  }
+  const was = acCtx.mode;
+  acCtx.mode = ['none', 'document', 'tabs', 'vaultFiles', 'vaultSearch'].includes(mode) ? mode : 'none';
+  if (was !== acCtx.mode) acCtxClearSel(); // 013: another context
   acCtx.comp = null;
-  acCtx.shownKey = acCtxKey([]);
+  acCtx.shownKey = '';
   acCtx.shownItems = [];
   if (acCtx.mode === 'none') {
     acCtx.note = '';
@@ -284,7 +495,7 @@ async function acCtxAddPaths(paths) {
   acCtxCheckRoot();
   let r;
   try {
-    r = await invoke('cmd_ai_context_files', { root: vNorm(settings.vaultRoot), paths: paths.map(vNorm), hidden: settings.vaultHidden || [] });
+    r = await invoke('cmd_ai_context_files', { root: vNorm(settings.vaultRoot), paths: paths.map(vNorm), hidden: settings.vaultHidden || [], hiddenFiles: settings.vaultHiddenFiles || [] });
   } catch (e) {
     showToast(typeof e === 'string' ? e : 'The files could not be read.', 4000);
     return;
@@ -344,7 +555,7 @@ async function acCtxSearch() {
   let r = null;
   let err = '';
   try {
-    r = await invoke('cmd_ai_context_search', { root: vNorm(settings.vaultRoot), query: q, hidden: settings.vaultHidden || [], gen });
+    r = await invoke('cmd_ai_context_search', { root: vNorm(settings.vaultRoot), query: q, hidden: settings.vaultHidden || [], hiddenFiles: settings.vaultHiddenFiles || [], gen });
   } catch (e) {
     err = typeof e === 'string' ? e : 'The search failed.';
   }
@@ -359,7 +570,7 @@ async function acCtxSearch() {
     if (r.cancelled) bits.push('stopped');
     if (r.timedOut) bits.push('stopped at the time limit');
     if (r.incomplete) bits.push('some files were not searched');
-    if (r.hiddenLeftOut) bits.push('hidden folders left out');
+    if (r.hiddenLeftOut) bits.push('hidden items left out');
     acCtx.search.note = r.matched
       ? r.matched + ' file' + (r.matched === 1 ? '' : 's') + ' matched' + (r.matched > r.found.length ? ', top ' + r.found.length + ' attached' : '') + (bits.length ? ' (' + bits.join(', ') + ')' : '')
       : 'No files match' + (bits.length ? ' (' + bits.join(', ') + ')' : '') + '.';
@@ -401,22 +612,6 @@ function acCiteButton(s) {
   b.title = 'Open ' + where;
   b.setAttribute('aria-label', 'Source ' + s.label + ': open ' + s.name);
   return b;
-}
-
-/** "Sources: [S1] name..." under a message (app-made buttons only). */
-function acSourcesEl(m) {
-  const box = document.createElement('div');
-  box.className = 'ai-sources';
-  box.appendChild(document.createTextNode('Sources: '));
-  m.sources.forEach((s, i) => {
-    if (i) box.appendChild(document.createTextNode(' '));
-    box.appendChild(acCiteButton(s));
-    const n = document.createElement('span');
-    n.className = 'ai-source-name';
-    n.textContent = ' ' + s.name + (s.folder ? ' (' + s.folder + ')' : '') + (s.truncated ? ', cut to fit' : '');
-    box.appendChild(n);
-  });
-  return box;
 }
 
 /**
@@ -524,21 +719,34 @@ function acCtxWire() {
     acCtx.files = acCtx.files.filter((f) => f.ref !== b.dataset.ref);
     acCtxPrepare();
   });
-  // The selection is remembered as it changes (the editor's is lost when the chat box takes focus).
-  document.addEventListener('selectionchange', () => {
-    const d = getActive();
-    if (!d) return;
-    const a = document.activeElement;
-    if (a === editor) acCtx.sel = { doc: d.id, text: editor.value.slice(editor.selectionStart, editor.selectionEnd) };
-    else if (a === preview || (a && preview.contains(a))) {
-      const s = window.getSelection();
-      acCtx.sel = { doc: d.id, text: s && preview.contains(s.anchorNode) ? s.toString() : '' };
-    } else return;
-    if (acCtx.mode === 'selection') acCtxSchedule();
+  acEl('ai-ctx-selonly').addEventListener('change', (e) => {
+    acCtx.selOnly = !!e.target.checked;
+    if (!acCtx.selOnly) acCtxClearSel(); // 013: turning it off forgets the selection
+    acCtxPrepare();
   });
+  // The selection is remembered as it changes, with where it is (the editor's is lost when the
+  // chat box takes focus; the chat box's own selection never counts).
+  document.addEventListener('selectionchange', () => {
+    const a = document.activeElement;
+    if (!(acCtxInEditor(a) || a === preview || (a && preview.contains(a)) || acCtxPreviewSel())) return;
+    acCtxCapture();
+    if (acCtx.mode === 'document') acCtxSchedule();
+  });
+  // 013: where the selection is being made (a preview that can't be edited takes no focus).
+  editor.addEventListener('focus', () => (acCtx.surface = 'editor'));
+  preview.addEventListener('mousedown', () => (acCtx.surface = 'preview'));
+  preview.addEventListener('focus', () => (acCtx.surface = 'preview'));
   // Typing in a document, or switching tabs, updates what Current document / Open tabs would send.
-  for (const el of [editor, preview]) el.addEventListener('input', () => acCtx.mode !== 'none' && acCtxSchedule());
-  editor.addEventListener('select', () => acCtx.mode === 'selection' && acCtxSchedule());
+  // An edit to the document also forgets the remembered selection (013).
+  for (const el of [editor, preview])
+    el.addEventListener('input', () => {
+      if (el === preview || !acCtxInEditor(document.activeElement)) acCtxClearSel();
+      if (acCtx.mode !== 'none') acCtxSchedule();
+    });
+  editor.addEventListener('select', () => {
+    acCtxCapture();
+    if (acCtx.mode === 'document') acCtxSchedule();
+  });
   acEl('ai-input').addEventListener('focus', () => acCtx.mode !== 'none' && acCtxPrepare());
   const tabs = document.getElementById('tabbar');
   if (tabs) tabs.addEventListener('click', () => acCtx.mode !== 'none' && acCtxSchedule());
@@ -554,8 +762,9 @@ function acCtxSync(config) {
     acCtx.search = { gen: acCtx.search.gen + 1, running: false, query: '', found: [], note: '' };
     acCtx.last = null;
     acCtx.mode = 'none';
+    acCtx.selOnly = false;
     acCtx.comp = null;
-    acCtx.shownKey = acCtxKey([]);
+    acCtx.shownKey = '';
     acCtx.shownItems = [];
     acCtx.inited = false;
     acCtxRender();
@@ -563,6 +772,7 @@ function acCtxSync(config) {
   }
   if (!acCtx.inited) {
     acCtx.inited = true;
+    acCtx.selOnly = false;
     acCtxSetMode((config && config.defaultContext) || 'none');
   }
 }
