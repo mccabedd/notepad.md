@@ -323,9 +323,12 @@ try {
     # W13 Anthropic: the web_search server tool; web result locations only.
     Mock-Reset
     $r = Setup-Ai 'anthropic' 'claude-haiku-4-5'
-    $r2 = J "$P await panel(); const m = await ask('Weather in Paris? @web', true); const el = lastEl(); return JSON.stringify([m.state, [...el.querySelectorAll('.ai-web-sources a')].map(a => a.getAttribute('href')), el.textContent.includes('weather paris'), /max_uses|most searches|search limit/i.test(el.textContent), window.__pwned || 0, (el.querySelector('.ai-cost') || {}).textContent || ''])"
+    # v2.4.0 Stage 5 (retired default, MIG-01): the picker now starts at Automatic, which attaches the current document,
+    # and earlier turns about that document may then go along (scope rule unchanged). v2.3.0 started at No context:
+    # choose it explicitly so the case still checks a one-message web request.
+    $r2 = J "$P await panel(); acCtxSetMode('none', true); await pause(200); const m = await ask('Weather in Paris? @web', true); const el = lastEl(); return JSON.stringify([m.state, [...el.querySelectorAll('.ai-web-sources a')].map(a => a.getAttribute('href')), el.textContent.includes('weather paris'), /max_uses|most searches|search limit/i.test(el.textContent), window.__pwned || 0, (el.querySelector('.ai-cost') || {}).textContent || ''])"
     $b = Last-Body
-    T 'W13 Anthropic: one message, the web_search tool with max_uses; the one safe source shown; the script URL dropped; no query line (v2.3.0 017)' "$r $r2 msgs=$(@($b.O.messages).Count) tool=$($b.O.tools[0].type)/$($b.O.tools[0].max_uses)" ($r -eq 'true|anthropic|claude-haiku-4-5|true' -and $r2 -match '^\["complete",\["https://w\.example/paris"\],false,' -and $r2 -match ',0,""\]$' -and @($b.O.messages).Count -eq 1 -and "$($b.O.tools[0].type)" -match '^web_search_' -and $b.O.tools[0].max_uses -ge 1 -and "$($b.O.system)".StartsWith($SYS))
+    T 'W13 Anthropic: one message, the web_search tool with max_uses; the one safe source shown; the script URL dropped; no query line (v2.3.0 017)' "$r $r2 msgs=$(@($b.O.messages).Count) [$((@($b.O.messages) | ForEach-Object { $c = $_.content; $t = if ($c -is [string]) { $c } else { (@($c) | ForEach-Object { $_.text }) -join ' ' }; $_.role.Substring(0,1) + ':' + "$t".Substring(0, [Math]::Min(40, "$t".Length)) }) -join ' / ')] tool=$($b.O.tools[0].type)/$($b.O.tools[0].max_uses)" ($r -eq 'true|anthropic|claude-haiku-4-5|true' -and $r2 -match '^\["complete",\["https://w\.example/paris"\],false,' -and $r2 -match ',0,""\]$' -and @($b.O.messages).Count -eq 1 -and "$($b.O.tools[0].type)" -match '^web_search_' -and $b.O.tools[0].max_uses -ge 1 -and "$($b.O.system)".StartsWith($SYS))
 
     # ================= C: usage, cost and API balances (v2.3.0 Stage B) =================
     $r = Setup-Ai 'openai' 'gpt-5-mini'

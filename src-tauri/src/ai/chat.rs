@@ -74,11 +74,40 @@ pub struct ChatRequest {
     pub web_search: Option<search::Tool>,
 }
 
+/// v2.4.0 Stage 1 (CTX-09): what a provider's tool schema and its use may take of the input, at
+/// most, reserved whenever a request carries a tool (web search).
+pub const TOOL_RESERVE_TOKENS: u64 = 1_000;
+pub const OVER_BUDGET: &str = "This message and its attached context are too long for the model's limit. Nothing was sent. Remove an attachment or shorten the message.";
+
+/// The one budget plan, shared by preparation (the preview) and admission (the request): the
+/// input budget (the model's window less the output allowance) first holds the request's fixed
+/// parts, the system text and instructions with the rendered context (`fixed_chars`), the current
+/// message (`query_chars`) and, with a tool, TOOL_RESERVE_TOKENS; earlier turns get what is left
+/// (the returned tokens). Fixed parts that don't fit are refused: never cut, never overbooked.
+pub fn plan(budget_tokens: u64, fixed_chars: usize, query_chars: usize, tool: bool) -> Result<u64, String> {
+    let fixed = fixed_chars.saturating_add(query_chars).div_ceil(CHARS_PER_TOKEN) as u64 + if tool { TOOL_RESERVE_TOKENS } else { 0 };
+    if fixed > budget_tokens { Err(OVER_BUDGET.into()) } else { Ok(budget_tokens - fixed) }
+}
+
+/// The characters of the message `prepare_turns` sends last: the trailing user turns, merged.
+pub fn last_user_chars(turns: &[Turn]) -> usize {
+    let mut n = 0usize;
+    let mut k = 0usize;
+    for t in turns.iter().rev().filter(|t| !t.text.trim().is_empty()) {
+        if t.role != Role::User {
+            break;
+        }
+        n += t.text.chars().count();
+        k += 1;
+    }
+    n + 2 * k.saturating_sub(1)
+}
+
 /// Turns ready to send: empty turns dropped, the same role in a row merged, starting with the user
-/// and ending with the user's message, and within `budget_tokens` (the oldest turns go first; the
-/// last user message is always kept, cut if it alone is too long). Returns the turns and how many
-/// of the given turns were left out.
-pub fn prepare_turns(turns: &[Turn], budget_tokens: u64) -> (Vec<Turn>, usize) {
+/// and ending with the user's message. The last user message is always kept whole (the caller
+/// reserved it, see `plan`); earlier turns are kept, newest first, within `history_tokens` (the
+/// oldest go first). Returns the turns and how many of the given turns were left out.
+pub fn prepare_turns(turns: &[Turn], history_tokens: u64) -> (Vec<Turn>, usize) {
     let mut merged: Vec<Turn> = Vec::new();
     let mut source_count: Vec<usize> = Vec::new();
     for t in turns {
@@ -109,12 +138,16 @@ pub fn prepare_turns(turns: &[Turn], budget_tokens: u64) -> (Vec<Turn>, usize) {
         merged.pop();
         source_count.pop();
     }
-    let budget = (budget_tokens as usize).saturating_mul(CHARS_PER_TOKEN);
+    let budget = (history_tokens as usize).saturating_mul(CHARS_PER_TOKEN);
     let mut used = 0usize;
     let mut keep_from = merged.len();
     for (i, t) in merged.iter().enumerate().rev() {
+        if keep_from == merged.len() {
+            keep_from = i; // the message being sent: reserved by the caller
+            continue;
+        }
         let n = t.text.chars().count();
-        if keep_from < merged.len() && (used + n > budget || merged.len() - i > MAX_TURNS) {
+        if used + n > budget || merged.len() - i > MAX_TURNS {
             break;
         }
         used += n;
@@ -125,12 +158,7 @@ pub fn prepare_turns(turns: &[Turn], budget_tokens: u64) -> (Vec<Turn>, usize) {
         keep_from += 1;
     }
     let kept_sources: usize = source_count[keep_from..].iter().sum();
-    let mut out: Vec<Turn> = merged.split_off(keep_from);
-    if let Some(last) = out.last_mut() {
-        if last.text.chars().count() > budget.max(1) {
-            last.text = last.text.chars().take(budget.max(1)).collect();
-        }
-    }
+    let out: Vec<Turn> = merged.split_off(keep_from);
     let omitted = turns.iter().filter(|t| !t.text.trim().is_empty()).count() - kept_sources;
     (out, omitted)
 }
@@ -1342,6 +1370,7 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
             base: None,
             file: None,
             unusable: None,
+            mem: None,
         };
         // The reply reported in backlog 011 (sanitized): a bare ======= between FIND and END.
         let bare = "I'll tick it.\n\n```nmd-edit S1\n<<<<<<< FIND\n- [ ] Buy seeds\n=======\n- [x] Buy seeds\n>>>>>>> END\n```\n";
@@ -1578,16 +1607,20 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         );
         assert_eq!(out, vec![t(User, "a\n\nb"), t(Assistant, "c"), t(User, "d")]);
         assert_eq!(omitted, 2);
-        // Budget: 10 tokens = 30 chars. The oldest turns go first; the result starts with the user.
+        // History budget: 10 tokens = 30 chars for the earlier turns (the last is reserved by the
+        // caller). The oldest turns go first; the result starts with the user.
         let long = "x".repeat(20);
         let (out, omitted) = prepare_turns(&[t(User, &long), t(Assistant, &long), t(User, "q1"), t(Assistant, "r1"), t(User, "q2")], 10);
         assert_eq!(out, vec![t(User, "q1"), t(Assistant, "r1"), t(User, "q2")]);
         assert_eq!(omitted, 2);
-        // The last message alone too long: kept, cut to the budget.
+        // v2.4.0 Stage 1: the message being sent is never cut (it was reserved, see `plan`), and a
+        // zero history budget sends it alone.
         let (out, _) = prepare_turns(&[t(User, &"y".repeat(100))], 10);
-        assert_eq!(out[0].text.len(), 30);
+        assert_eq!(out[0].text.len(), 100);
+        let (out, omitted) = prepare_turns(&[t(User, "a"), t(Assistant, "b"), t(User, "c")], 0);
+        assert_eq!((out, omitted), (vec![t(User, "c")], 2));
         // Unicode counts characters, not bytes.
-        let (out, omitted) = prepare_turns(&[t(User, "日本語"), t(Assistant, "はい"), t(User, "🎉🎉")], 3);
+        let (out, omitted) = prepare_turns(&[t(User, "日本語"), t(Assistant, "はい"), t(User, "🎉🎉")], 2);
         assert_eq!((out.len(), omitted), (3, 0));
         // At most MAX_TURNS.
         let many: Vec<Turn> = (0..(MAX_TURNS + 50)).map(|i| t(if i % 2 == 0 { User } else { Assistant }, "z")).collect();
@@ -1595,6 +1628,26 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         let (out, _) = prepare_turns(&many, 1_000_000);
         assert!(out.len() <= MAX_TURNS && out.last().unwrap().text == "end" && out[0].role == User);
         assert!(prepare_turns(&[], 100).0.is_empty());
+    }
+
+    #[test]
+    fn the_budget_plan_reserves_before_history_and_never_overbooks() {
+        use Role::*;
+        // 100 tokens: 60 chars fixed + 30 chars query = 30 tokens; 70 left for history.
+        assert_eq!(plan(100, 60, 30, false), Ok(70));
+        // A tool reserves TOOL_RESERVE_TOKENS more.
+        assert_eq!(plan(2000, 60, 30, true), Ok(2000 - 30 - TOOL_RESERVE_TOKENS));
+        // Exactly full: nothing for history; one more character: refused, not cut.
+        assert_eq!(plan(30, 60, 30, false), Ok(0));
+        assert_eq!(plan(30, 60, 31, false).unwrap_err(), OVER_BUDGET);
+        assert!(plan(500, 0, 0, true).is_err());
+        // The old floor (budget / 4) is gone: fixed parts of 90 of 100 tokens leave 10, not 25.
+        assert_eq!(plan(100, 270, 0, false), Ok(10));
+        // The reserved message is what prepare_turns sends last: trailing user turns, merged.
+        assert_eq!(last_user_chars(&[t(User, "ab"), t(Assistant, "x"), t(User, "cd"), t(Assistant, " "), t(User, "e")]), 5);
+        let turns = [t(User, "q"), t(Assistant, "r"), t(User, "a"), t(User, "b")];
+        let (out, _) = prepare_turns(&turns, 0);
+        assert_eq!(out.last().unwrap().text.chars().count(), last_user_chars(&turns));
     }
 
     /// A one-shot server on 127.0.0.1 that sends `head`, then each piece of `pieces` after `gap`,

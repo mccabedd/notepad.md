@@ -147,6 +147,9 @@ pub struct SourceMeta {
     pub hidden: bool,
     pub truncated: bool,
     pub bytes: u64,
+    /// v2.4.0 Stage 2: an excerpt from a Vault search that stopped before every note was read.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub vault: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -157,6 +160,13 @@ pub struct SourceMeta {
     pub doc: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub path: String,
+    /// v2.4.0 Stage 3: from the memory file (labels only: excerpt text is never stored).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub memory: bool,
+    /// Codex Stage 3 finding 2: the memory association the excerpt came from (scope::mem_tag,
+    /// 16 hex), so an old citation never opens a file chosen later. Never a path.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub memory_tag: String,
 }
 
 pub const MAX_SOURCES_PER_MESSAGE: usize = 8;
@@ -165,7 +175,7 @@ pub const MAX_SOURCES_PER_MESSAGE: usize = 8;
 fn sanitize_sources(v: &mut Vec<SourceMeta>) {
     v.retain(|s| {
         let n = s.label.strip_prefix('S').unwrap_or("");
-        (s.kind == "vault" || s.kind == "editor") && !n.is_empty() && n.len() <= 2 && n.chars().all(|c| c.is_ascii_digit())
+        (s.kind == "vault" || s.kind == "editor" || s.kind == "memory") && !n.is_empty() && n.len() <= 2 && n.chars().all(|c| c.is_ascii_digit())
     });
     v.truncate(MAX_SOURCES_PER_MESSAGE);
     for s in v.iter_mut() {
@@ -183,7 +193,24 @@ fn sanitize_sources(v: &mut Vec<SourceMeta>) {
             s.doc.clear();
         }
         cut_chars(&mut s.path, 2000);
-        if s.kind == "vault" {
+        if s.memory_tag.len() != 16 || !s.memory_tag.bytes().all(|b| b.is_ascii_hexdigit()) || !(s.memory || s.kind == "memory") {
+            s.memory_tag.clear();
+        }
+        if s.memory && s.kind == "editor" {
+            // The memory file attached as a document: no path or identity in history.
+            s.doc.clear();
+            s.path.clear();
+            s.fid.clear();
+        }
+        if s.kind == "memory" {
+            s.memory = true;
+            s.part = "excerpt".into();
+            s.doc.clear();
+            s.path.clear();
+            s.vault.clear();
+            s.rel.clear();
+            s.fid.clear();
+        } else if s.kind == "vault" {
             s.doc.clear();
             s.path.clear();
         } else {

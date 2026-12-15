@@ -35,11 +35,11 @@ Fixture 'esc.md' "# Esc`n`nStart MARK here.`n`n- one MARK`n- two`n" | Out-Null
 Fixture 'old.md' "# Old`n`nOld Computer\\HKEY\_CURRENT\_USER\\Software MARK end.`n" | Out-Null
 Start-App $Exe $null
 Start-Sleep -Milliseconds 800
-$path = 'Computer\HKEY_CURRENT_USER\Software and \\care.local\shared\scans and %LOCALAPPDATA%\Nox Medical x_y'
+$path = 'Computer\HKEY_CURRENT_USER\Software and \\care.local\shared\scans and %LOCALAPPDATA%\Example Vendor x_y'
 $pj = $path.Replace('\', '\\')
 $r = J "const d = await openFx('esc.md'); await typeAfter('Start MARK', ' $pj'); await sleep(400); const para = d.content; await typeAfter('one MARK', ' $pj'); await sleep(400); const out = { para, list: d.content, shown: preview.innerText }; out.saved = await saveClose(d); return JSON.stringify(out);"
 $o = $null; try { $o = $r | ConvertFrom-Json } catch {}
-$want = 'Computer\HKEY_CURRENT_USER\Software and \\\care.local\shared\scans and %LOCALAPPDATA%\Nox Medical x_y'
+$want = 'Computer\HKEY_CURRENT_USER\Software and \\\care.local\shared\scans and %LOCALAPPDATA%\Example Vendor x_y'
 T 'PE01 A Windows path typed in a paragraph in the preview is written to the source as typed (\\ before a UNC name gets the one escape)' $(if ($o) { $o.para } else { $r }) ($null -ne $o -and $o.para.Contains("Start MARK $want here."))
 T 'PE02 The same in a list item' $(if ($o) { $o.list } else { $r }) ($null -ne $o -and $o.list.Contains("- one MARK $want`n"))
 T 'PE03 The preview shows the text exactly as typed, in the paragraph and the list item' $(if ($o) { $o.shown } else { $r }) ($null -ne $o -and ([regex]::Matches($o.shown, [regex]::Escape($path))).Count -eq 2)

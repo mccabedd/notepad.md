@@ -713,7 +713,7 @@ tags: []
         </ol>
         <h3 id="ai-context" tabindex="-1">What is sent</h3>
         <ul>
-          <li>Only your message, the earlier messages of the conversation and the context you choose: <strong>None</strong>, <strong>Current document</strong>, <strong>Open tabs</strong>, <strong>Chosen Vault files</strong> or <strong>Vault search</strong>. Choose it with the <strong>Context</strong> button (the paperclip) above the message box. Unless it is <strong>None</strong>, the line above shows how much will be sent, and <strong>Show</strong> lists exactly what will be sent before you send it.</li>
+          <li>Only your message, the earlier messages of the conversation and the context for that message. <strong>Automatic</strong> (the default) attaches only what the message names: the selected text, the current document, open tabs, or notes found in your Vault when you ask about it (for example <em>What do my notes say about “budget”?</em>). The search is local; if it is unclear what to look for, you are asked. A search that ran out of time sends only what it found, marked <em>partial</em>; <strong>Retry</strong> searches again and <strong>Stop</strong> ends it. To choose yourself, use the <strong>Context</strong> button (the paperclip) above the message box: <strong>Selected text</strong>, <strong>Current document</strong>, <strong>Open tabs</strong>, <strong>Vault files…</strong> or <strong>No context</strong>; the ✕ returns to Automatic. Unless it is <strong>None</strong>, the line above shows how much will be sent, and <strong>Show</strong> lists exactly what will be sent before you send it.</li>
           <li>With <strong>Current document</strong>, text you select in it (in the editor or the preview) is marked inside the document that is sent, so it isn't sent twice. If the selection can't be placed exactly, or is in a part cut off to fit, <strong>Show</strong> says so. While there is a selection, <strong>Include selected text only</strong> sends just the selected text, not the rest of the document. If the selection goes, or the document changes or closes, nothing is sent until you select text again or clear the box.</li>
           <li>Type in the message box and press <kbd>Enter</kbd> or the round Send button; <kbd>Shift+Enter</kbd> starts a new line. While a reply is being written, the same button becomes Stop.</li>
           <li>To make the message box taller or shorter, drag the handle at its top-right corner, or focus the handle and use the arrow keys. Double-click the handle for the default size. The height is remembered, and is reduced for now when the window is too small to fit it.</li>
@@ -736,8 +736,9 @@ tags: []
             tools support. Google Gemini and OpenAI-compatible endpoints are chat only: the button says why. No other
             provider or model is used instead.
           </li>
-          <li>It works with the context <strong>None</strong>, <strong>Current document</strong> or <strong>Include selected text only</strong>. With Open tabs, Chosen Vault files or Vault search it is paused (shown with a dashed outline), and comes back when you choose None or Current document again. Turning on <strong>Edit</strong> pauses it for that message; turning Web on turns Edit off. A web search reply can't propose changes.</li>
+          <li>It works with the context <strong>None</strong>, <strong>Current document</strong> or <strong>Include selected text only</strong>. With Open tabs or Vault notes it is paused (shown with a dashed outline), and comes back when you choose None or Current document again. Turning on <strong>Edit</strong> pauses it for that message; turning Web on turns Edit off. A web search reply can't propose changes.</li>
           <li>What is sent: your message (up to 2,000 characters), the context you chose, and the most recent earlier messages of the conversation that used only that context (at most 16, and at most 8 KB of text). Earlier messages that used open tabs, Vault files, Vault search, another document, a different selection, a reply that was stopped or changed after it arrived, or that come from before this version are left out, together with anything older. The context goes exactly as the context preview showed it: if it changed since, you are asked to check it and send again. Your custom instructions are not sent. Under each web search message, the tag says what went with it.</li>
+          <li>Your AI memory file is not sent with a web search. For one message, you can tick <strong>Use a memory excerpt with this search</strong>: the one part of your memory file that best matches the message (never the Core section, never the whole file) is shown above the message box, and goes only if you choose <strong>Allow for this message</strong>. The search provider receives it and may use it to formulate searches. Any change (the message, the excerpt, the memory file, the provider or model) asks again; the next message starts with it off, and Regenerate doesn't reuse it. If no part matches, nothing from the file goes; a message about your memory waits until you change it or untick the box. Earlier messages that used memory are never sent with a web search. The memory file itself can't be attached to, or changed with, a web search.</li>
           <li>Point at the button to see its state: <em>Enable web search.</em>, <em>Web search enabled until turned off.</em>, or why it is paused (the context, the provider or model, or Edit).</li>
           <li>"Web search requested" means you asked for a search; the provider decides whether to run one. The line under the reply says whether it searched.</li>
           <li>The sources the provider cites are listed under the reply as links that open in your browser. Links that aren't plain web addresses are not shown.</li>
@@ -770,6 +771,16 @@ tags: []
           <li>Balances are kept with the usage records on this PC (not in the settings, and not in a settings export). They don't reset at the start of a month.</li>
           <li><strong>Clear usage history</strong> asks first. It clears the recent requests and the daily and monthly figures; your balances stay as they are. Your provider's billing page is not affected.</li>
           <li>Usage recorded by an earlier test build is kept as history and is never turned into a balance; amounts it reserved for stopped or failed requests are shown as historical estimates, not charges.</li>
+        </ul>
+        <h3 id="ai-shared" tabindex="-1">Shared balance (optional)</h3>
+        <ul>
+          <li>By default each PC keeps its own balance (<strong>This PC only</strong>). If several notepad.md installations use the same provider account, they can share one estimate through a folder you choose in <strong>Settings &gt; AI Assistant &gt; Shared balance</strong>, for example a folder your sync tool keeps on each PC.</li>
+          <li>One PC chooses the folder and creates an account with an opening balance; the others choose the same folder and join it. Joining adds no balance and no history. Each request then adds a small record to the folder; notepad.md never edits or replaces a record, and adds them all up.</li>
+          <li>Records hold only an amount, a time and random IDs: no key, prompt, model, document or file name. A record that can't be written yet (the folder is unavailable) waits on this PC and is published later; <strong>Waiting to publish</strong> shows how many.</li>
+          <li><strong>Add top-up</strong> adds credits you bought. <strong>Set balance</strong> replaces everything merged so far with the balance shown by your provider (use it after checking the billing page, or to settle a warning); spending that hasn't reached the folder yet still counts afterwards. <strong>Start new account</strong> carries the exact balance to a new account when one grows large; the old records are kept, and anything that reaches the old account later is flagged. Settings suggests it (a notice you can dismiss) once an account reaches 4,000 records or 80% of its size limit; a balance below zero has to be reconciled first.</li>
+          <li>The estimate is marked <em>may be incomplete</em>, with the reason, when records are missing, unreadable, conflicting or still being read, or when corrections were made on two PCs without seeing each other. The last complete figures are kept meanwhile.</li>
+          <li>Saving a new key pauses the link: requests count on this PC only until you choose <strong>Confirm same account</strong>, which shares requests made after it; requests made while the link was paused stay on this PC, because notepad.md can't tell which provider account paid for them. <strong>Use local balance</strong> leaves the shared account (records already written stay in the folder).</li>
+          <li>Spending from other apps, the provider's website or installations not linked to the account isn't included. A merge on this PC shows what has reached this folder; it can't show whether the other PCs have received the records yet. Nothing is blocked by the shared balance.</li>
         </ul>
       </section>
 
@@ -1087,24 +1098,149 @@ tags: []
 
       <section id="keys">
         <h2 tabindex="-1">Keyboard shortcuts</h2>
-        <p>Besides the menu shortcuts above:</p>
+        <p>
+          Every shortcut the app handles, by area. Unless a note says otherwise they work anywhere in the
+          main window. A shortcut shown in a menu works whether or not the menu bar is visible.
+        </p>
+
+        <h3 id="keys-files" tabindex="-1">Files and tabs</h3>
         <table>
           <thead>
-            <tr><th scope="col">Keys</th><th scope="col">Does</th></tr>
+            <tr><th scope="col">Shortcut</th><th scope="col">Action</th></tr>
           </thead>
           <tbody>
+            <tr><td><kbd>Ctrl+N</kbd></td><td>new tab</td></tr>
+            <tr><td><kbd>Ctrl+O</kbd></td><td>open files (also the folder button at the left of the toolbar)</td></tr>
+            <tr><td><kbd>Ctrl+S</kbd></td><td>save</td></tr>
+            <tr><td><kbd>Ctrl+Shift+S</kbd></td><td>save as</td></tr>
+            <tr><td><kbd>Ctrl+Alt+S</kbd></td><td>save all</td></tr>
+            <tr><td><kbd>Ctrl+W</kbd></td><td>close tab</td></tr>
+            <tr><td><kbd>Ctrl+Shift+T</kbd></td><td>reopen the last closed tab</td></tr>
             <tr><td><kbd>Ctrl+Tab</kbd> / <kbd>Ctrl+Shift+Tab</kbd></td><td>next / previous tab</td></tr>
-            <tr><td><kbd>Insert</kbd></td><td>Overtype on / off</td></tr>
+            <tr><td><kbd>Ctrl+P</kbd></td><td>print</td></tr>
+            <tr><td><kbd>Ctrl+,</kbd></td><td>Settings</td></tr>
+            <tr><td><kbd>Alt+F4</kbd></td><td>exit</td></tr>
+          </tbody>
+        </table>
+
+        <h3 id="keys-editing" tabindex="-1">Editing</h3>
+        <table>
+          <thead>
+            <tr><th scope="col">Shortcut</th><th scope="col">Action</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Y</kbd></td><td>undo / redo (<kbd>Ctrl+Shift+Z</kbd> also redoes in the editor)</td></tr>
+            <tr><td><kbd>Ctrl+U</kbd> / <kbd>Alt+U</kbd></td><td>undo / redo the last selection change (editor)</td></tr>
+            <tr><td><kbd>Ctrl+X</kbd> / <kbd>Ctrl+C</kbd> / <kbd>Ctrl+V</kbd></td><td>cut / copy / paste</td></tr>
+            <tr><td><kbd>Ctrl+A</kbd></td><td>select all</td></tr>
+            <tr><td><kbd>Ctrl+B</kbd> / <kbd>Ctrl+I</kbd></td><td>bold / italic (editor and preview)</td></tr>
             <tr><td><kbd>Tab</kbd> / <kbd>Shift+Tab</kbd></td><td>indent / outdent selected lines; nest a preview list item; move between preview table cells</td></tr>
-            <tr><td><kbd>Ctrl</kbd>+wheel</td><td>font size of this tab</td></tr>
+            <tr><td><kbd>Insert</kbd></td><td>overtype on / off</td></tr>
+            <tr><td><kbd>Ctrl+G</kbd></td><td>go to line</td></tr>
+            <tr><td><kbd>Ctrl+Enter</kbd></td><td>leave a preview code block</td></tr>
             <tr><td><kbd>Ctrl</kbd>+click, double-click on a link</td><td>open it in your browser</td></tr>
-            <tr><td><kbd>Alt</kbd></td><td>show a hidden menu bar</td></tr>
-            <tr><td><kbd>Esc</kbd></td><td>close a menu or dialog</td></tr>
-            <tr><td><kbd>Ctrl+Shift+B</kbd></td><td>bookmark the selected rows (Advanced pane)</td></tr>
-            <tr><td><kbd>F2</kbd></td><td>rename (Vault panel)</td></tr>
             <tr><td><kbd>Enter</kbd> / <kbd>Space</kbd></td><td>follow a focused wiki link (preview)</td></tr>
           </tbody>
         </table>
+
+        <h3 id="keys-view" tabindex="-1">View and panels</h3>
+        <table>
+          <thead>
+            <tr><th scope="col">Shortcut</th><th scope="col">Action</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><kbd>Ctrl+T</kbd></td><td>toolbar</td></tr>
+            <tr><td><kbd>Ctrl+Shift+E</kbd></td><td>sidebar</td></tr>
+            <tr><td><kbd>Ctrl+Shift+J</kbd></td><td>Vault</td></tr>
+            <tr><td><kbd>Ctrl+Shift+O</kbd></td><td>Outline</td></tr>
+            <tr><td><kbd>Ctrl+Shift+I</kbd></td><td>AI Assistant panel (only while AI Assistant is turned on in Settings; opening it sends nothing)</td></tr>
+            <tr><td><kbd>Alt</kbd></td><td>show a hidden menu bar</td></tr>
+            <tr><td><kbd>Alt+Z</kbd></td><td>word wrap</td></tr>
+            <tr><td><kbd>Ctrl+Shift+L</kbd></td><td>line numbers</td></tr>
+            <tr><td><kbd>Ctrl+Shift+H</kbd></td><td>hidden characters</td></tr>
+            <tr><td><kbd>Ctrl+Alt+1</kbd> to <kbd>Ctrl+Alt+4</kbd></td><td>Edit Only, Preview Only, Edit Left / Preview Right, Preview Left / Edit Right</td></tr>
+            <tr><td><kbd>Ctrl+Alt+M</kbd> / <kbd>Ctrl+Alt+B</kbd></td><td>preview this tab as Markdown / BBCode</td></tr>
+            <tr><td><kbd>Ctrl++</kbd> / <kbd>Ctrl+-</kbd> / <kbd>Ctrl+0</kbd></td><td>font size of this tab: larger / smaller / reset</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+wheel</td><td>font size of this tab</td></tr>
+            <tr><td><kbd>Ctrl+Shift+D</kbd></td><td>dark theme</td></tr>
+            <tr><td><kbd>F7</kbd></td><td>spell check on / off</td></tr>
+          </tbody>
+        </table>
+
+        <h3 id="keys-find" tabindex="-1">Find and navigate</h3>
+        <table>
+          <thead>
+            <tr><th scope="col">Shortcut</th><th scope="col">Action</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><kbd>Ctrl+F</kbd></td><td>Find &amp; Replace</td></tr>
+            <tr><td><kbd>Ctrl+Shift+F</kbd></td><td>Advanced Find</td></tr>
+            <tr><td><kbd>F3</kbd> / <kbd>Shift+F3</kbd></td><td>next / previous match (also <kbd>Enter</kbd> / <kbd>Shift+Enter</kbd> in the find box)</td></tr>
+            <tr><td><kbd>F8</kbd> / <kbd>Shift+F8</kbd></td><td>next / previous problem</td></tr>
+            <tr><td><kbd>Ctrl+F2</kbd></td><td>toggle bookmark</td></tr>
+            <tr><td><kbd>F2</kbd> / <kbd>Shift+F2</kbd></td><td>next / previous bookmark (editor)</td></tr>
+            <tr><td><kbd>Esc</kbd></td><td>close the find bar</td></tr>
+          </tbody>
+        </table>
+
+        <h3 id="keys-advanced" tabindex="-1">Advanced Find pane</h3>
+        <p>With the focus in the results list.</p>
+        <table>
+          <thead>
+            <tr><th scope="col">Shortcut</th><th scope="col">Action</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><kbd>Up</kbd> / <kbd>Down</kbd> / <kbd>Page Up</kbd> / <kbd>Page Down</kbd></td><td>move through the results</td></tr>
+            <tr><td><kbd>Ctrl+Home</kbd> / <kbd>Ctrl+End</kbd></td><td>first / last result</td></tr>
+            <tr><td><kbd>Enter</kbd></td><td>show the line in the editor</td></tr>
+            <tr><td><kbd>Delete</kbd></td><td>remove the selected rows from the list</td></tr>
+            <tr><td><kbd>Ctrl+A</kbd></td><td>select all rows</td></tr>
+            <tr><td><kbd>Ctrl+C</kbd> / <kbd>Ctrl+Shift+C</kbd></td><td>copy the rows / with line numbers</td></tr>
+            <tr><td><kbd>Ctrl+Shift+B</kbd></td><td>bookmark the selected rows</td></tr>
+          </tbody>
+        </table>
+
+        <h3 id="keys-vault" tabindex="-1">Vault panel</h3>
+        <p>With the focus in the Vault tree.</p>
+        <table>
+          <thead>
+            <tr><th scope="col">Shortcut</th><th scope="col">Action</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><kbd>Up</kbd> / <kbd>Down</kbd> / <kbd>Home</kbd> / <kbd>End</kbd></td><td>move through the tree</td></tr>
+            <tr><td><kbd>Right</kbd> / <kbd>Left</kbd></td><td>open / close a folder</td></tr>
+            <tr><td><kbd>Enter</kbd></td><td>open the file, or open / close the folder</td></tr>
+            <tr><td><kbd>F2</kbd></td><td>rename</td></tr>
+            <tr><td><kbd>Delete</kbd></td><td>delete (to the Recycle Bin, after a question)</td></tr>
+            <tr><td><kbd>Shift+F10</kbd>, the Menu key</td><td>the item's menu</td></tr>
+          </tbody>
+        </table>
+
+        <h3 id="keys-ai" tabindex="-1">AI Assistant panel</h3>
+        <p>With the focus in the AI Assistant panel.</p>
+        <table>
+          <thead>
+            <tr><th scope="col">Shortcut</th><th scope="col">Action</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><kbd>Enter</kbd></td><td>send</td></tr>
+            <tr><td><kbd>Shift+Enter</kbd></td><td>new line</td></tr>
+            <tr><td><kbd>Up</kbd> / <kbd>Down</kbd> / <kbd>Home</kbd> / <kbd>End</kbd></td><td>attachment menu items; resize the panel or composer when its divider has the focus</td></tr>
+            <tr><td><kbd>Esc</kbd></td><td>close the attachment menu or conversation history</td></tr>
+          </tbody>
+        </table>
+
+        <h3 id="keys-dialogs" tabindex="-1">Menus and dialogs</h3>
+        <table>
+          <thead>
+            <tr><th scope="col">Shortcut</th><th scope="col">Action</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><kbd>Esc</kbd></td><td>close a menu or dialog</td></tr>
+            <tr><td><kbd>Enter</kbd></td><td>confirm a rename or inline edit</td></tr>
+          </tbody>
+        </table>
+
       </section>
 
       <section id="help-window">

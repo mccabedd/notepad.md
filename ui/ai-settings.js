@@ -91,6 +91,7 @@ function aiSyncForm() {
   aiEl('ai-retention').value = String(c.historyRetentionDays);
   aiEl('ai-retention').disabled = !c.historyEnabled;
   aiEl('ai-instructions').value = c.customInstructions;
+  aiSyncMemory();
   aiSyncRates();
   if (p) {
     const pr = c.profiles[p];
@@ -218,6 +219,8 @@ function aiReadForm() {
     historyEnabled: aiEl('ai-history').checked,
     historyRetentionDays: Number(aiEl('ai-retention').value),
     customInstructions: aiEl('ai-instructions').value,
+    // Only on or off: the file is set with Choose file… / Create file… (cmd_ai_memory_pick).
+    memory: { ...(c.memory || {}), enabled: aiEl('ai-memory-on').checked },
   };
   if (p === 'compatible') next.profiles.compatible.baseUrl = aiEl('ai-baseurl').value.trim();
   return next;
@@ -535,6 +538,164 @@ async function aiUsageLoad() {
   aiEl('ai-usage-pricing').textContent = price.join(' ');
   aiEl('ai-usage-billing').hidden = !u.dashboard;
   aiEl('ai-usage-prices').hidden = !u.pricingPage;
+  aiSharedShow(u);
+}
+
+/* ---------------- v2.4.0 shared balance (opt-in) ---------------- */
+
+function aiWhen(ms) {
+  if (!ms) return 'Never.';
+  const secs = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  return new Date(ms).toLocaleString() + ' (' + aiAge(secs) + ')';
+}
+
+function aiSharedEstimate(sh) {
+  const f = sh.figures;
+  if (!f) return 'Not merged yet.';
+  if (!f.opened) return 'No opening balance found yet.';
+  const doubt = sh.messages.length || f.unknown || f.partial || sh.stale;
+  const amt = f.balance < 0 ? '-' + aiUsd(-f.balance) : aiUsd(f.balance);
+  return (doubt ? '~' : '') + amt + ' (estimate from ' + f.records + ' record' + (f.records === 1 ? '' : 's') + (doubt ? '; may be incomplete' : '') + ').';
+}
+
+/** Shows the shared account part of cmd_ai_usage. */
+function aiSharedShow(u) {
+  const sh = u && u.shared;
+  if (!sh) return;
+  ai.shared = sh;
+  const mode = sh.mode;
+  aiEl('ai-shared-mode').textContent = mode === 'shared' ? 'Shared through a folder.' : mode === 'paused' ? 'Paused: the key changed since this PC joined.' : 'This PC only (local).';
+  aiEl('ai-shared-account').textContent = sh.account || 'None.';
+  aiEl('ai-shared-folder').textContent = sh.folder || 'None.';
+  aiEl('ai-shared-estimate').textContent = mode === 'local' ? 'None.' : aiSharedEstimate(sh);
+  aiEl('ai-shared-merge').textContent = mode === 'local' ? 'Never.' : aiWhen(sh.lastMerge) + (sh.syncing ? ' Merging now…' : '') + (sh.stale ? ' Older than a day.' : '');
+  let pend = sh.outbox ? sh.outbox + ' record' + (sh.outbox === 1 ? '' : 's') + ' queued on this PC.' : 'None.';
+  if (sh.outboxFull) pend += ' The queue is full: new records are counted as lost until the folder is available again.';
+  else if (sh.outboxWarn) pend += ' The queue is getting long.';
+  aiEl('ai-shared-pending').textContent = pend;
+  const warn = sh.messages.slice();
+  if (sh.error) warn.unshift(sh.error);
+  aiEl('ai-shared-warn').textContent = warn.join(' ');
+  aiEl('ai-shared-warn').hidden = !warn.length;
+  aiEl('ai-shared-notice').textContent = sh.notice || '';
+  aiEl('ai-shared-notice').hidden = !sh.notice;
+  // The rotation suggestion is a notice the owner can dismiss (per account, on this PC).
+  aiEl('ai-shared-rotate-notice').hidden = !(mode === 'shared' && sh.nearLimit && localStorage.getItem('notepadmd.aiSharedRotateDismissed') !== sh.account);
+  const avail = !!(u.balance && u.balance.available);
+  // In shared mode the balance comes from the shared account (top-up or Set balance change it).
+  if (mode === 'shared') {
+    aiEl('ai-balance').disabled = true;
+    aiEl('ai-balance-for').textContent = 'This profile uses the shared balance below; Use local balance to enter one for this PC only.';
+  }
+  aiEl('ai-shared-local').hidden = mode !== 'local' || !avail;
+  aiEl('ai-shared-linked').hidden = mode !== 'shared';
+  aiEl('ai-shared-paused').hidden = mode !== 'paused';
+  for (const id of ['ai-shared-topup', 'ai-shared-correct', 'ai-shared-refresh', 'ai-shared-export', 'ai-shared-rotate', 'ai-shared-leave', 'ai-shared-confirm', 'ai-shared-leave2']) aiEl(id).disabled = !!ai.sharedBusy;
+  aiSharedPickSync();
+  // While a merge runs, the figures follow it (only while Settings is open).
+  clearTimeout(ai.sharedPoll);
+  if (sh.syncing && !settingsEl.classList.contains('hidden')) ai.sharedPoll = setTimeout(aiUsageLoad, 1500);
+  // Opening Settings merges once (no work while idle otherwise).
+  if (mode === 'shared' && !ai.sharedRefreshed && !ai.sharedBusy) {
+    ai.sharedRefreshed = true;
+    aiShared('refresh', {}, true);
+  }
+}
+
+function aiSharedPickSync() {
+  const f = ai.sharedPick || '';
+  aiEl('ai-shared-pick-desc').textContent = f || 'Not chosen.';
+  const sel = aiEl('ai-shared-join-id');
+  const ids = ai.sharedIds || [];
+  sel.textContent = '';
+  if (!ids.length) sel.append(new Option(f ? 'No accounts found' : 'Choose a folder first', ''));
+  for (const id of ids) sel.append(new Option(id, id));
+  sel.disabled = !ids.length || !!ai.sharedBusy;
+  aiEl('ai-shared-join').disabled = !ids.length || !!ai.sharedBusy;
+  aiEl('ai-shared-create').disabled = !f || !!ai.sharedBusy;
+  aiEl('ai-shared-pick').disabled = !!ai.sharedBusy;
+}
+
+async function aiSharedPick() {
+  let picked;
+  try {
+    picked = await dialogApi.open({ directory: true, multiple: false, title: 'Choose the shared balance folder' });
+  } catch (_) {
+    return;
+  }
+  if (!picked || Array.isArray(picked)) return;
+  ai.sharedPick = String(picked);
+  ai.sharedIds = [];
+  aiSharedErr('');
+  try {
+    ai.sharedIds = await invoke('cmd_ai_shared_accounts', { folder: ai.sharedPick });
+  } catch (e) {
+    ai.sharedPick = '';
+    aiSharedErr(String(e));
+  }
+  aiSharedPickSync();
+}
+
+function aiSharedErr(text) {
+  aiEl('ai-shared-err').textContent = text || '';
+  aiEl('ai-shared-err').hidden = !text;
+}
+
+/** One shared account action at a time; the result is the whole usage view. */
+async function aiShared(action, args, quiet) {
+  if (ai.sharedBusy) return;
+  const u = ai.usage;
+  const p = aiProfile();
+  if (!u || u.provider !== p) return;
+  ai.sharedBusy = true;
+  if (!quiet) aiSharedErr('');
+  aiSharedShow(u);
+  try {
+    const v = await invoke('cmd_ai_shared', Object.assign({ profile: p, action, expected: u.balanceRev || '' }, args || {}));
+    if (!quiet) {
+      aiEl('ai-shared-amount').value = '';
+      aiEl('ai-shared-open').value = '';
+    }
+    if (action === 'create' || action === 'join') {
+      ai.sharedPick = '';
+      ai.sharedIds = [];
+    }
+    ai.sharedBusy = false;
+    ai.usageSeq = (ai.usageSeq || 0) + 1;
+    if (ai.view && v.provider === (ai.view.config.provider || '')) {
+      ai.usage = v;
+      aiSyncRemaining(v);
+    }
+    aiUsageLoad();
+  } catch (e) {
+    ai.sharedBusy = false;
+    if (!quiet) aiSharedErr(String(e));
+    aiUsageLoad();
+  }
+}
+
+async function aiSharedCorrect() {
+  const sh = ai.shared;
+  const amount = aiEl('ai-shared-amount').value.trim();
+  if (!amount) return aiSharedErr('Enter the balance shown by the provider.');
+  const ok = await dialogApi.ask('Set the shared balance to $' + amount + '?\n\nThis replaces every record merged so far, including spending from the other PCs that reached this folder. Spending that hasn’t reached it yet still counts afterwards.', { title: 'Set shared balance', kind: 'warning' });
+  if (ok) aiShared('correct', { amount, head: (sh && sh.figures && sh.figures.head) || '' });
+}
+
+async function aiSharedRotate() {
+  const sh = ai.shared;
+  const ok = await dialogApi.ask('Start a new shared account carrying the current balance?\n\nThe old records stay in the folder. Other PCs have to join the new account.', { title: 'Start new account', kind: 'warning' });
+  if (ok) aiShared('rotate', { head: (sh && sh.figures && sh.figures.head) || '' });
+}
+
+async function aiSharedExport() {
+  let picked;
+  try {
+    picked = await dialogApi.open({ directory: true, multiple: false, title: 'Export queued records to a folder' });
+  } catch (_) {
+    return;
+  }
+  if (picked && !Array.isArray(picked)) aiShared('export', { folder: String(picked) });
 }
 
 const AI_PROVIDERS_TEXT = { openai: 'OpenAI', anthropic: 'Anthropic', gemini: 'Google Gemini', compatible: 'the OpenAI-compatible endpoint' };
@@ -752,6 +913,101 @@ function aiOpenRates(target) {
   f.focus();
 }
 
+/* ---------- v2.4.0 Stage 3: memory ----------
+ * One Markdown file the user chose (anywhere). Settings keeps only where it is and its identity;
+ * its text is read (saved contents only) when a message is prepared, and shown in the preview. */
+
+function aiMemoryCfg() {
+  return (ai.view && ai.view.config && ai.view.config.memory) || { enabled: false, path: '' };
+}
+
+function aiSyncMemory() {
+  const m = aiMemoryCfg();
+  const has = !!m.path;
+  aiEl('ai-memory-on').checked = !!m.enabled && has;
+  aiEl('ai-memory-on').disabled = !has;
+  aiEl('ai-memory-path').textContent = has ? m.path : 'None chosen';
+  aiEl('ai-memory-path').title = has ? m.path : '';
+  for (const id of ['ai-memory-open', 'ai-memory-reload', 'ai-memory-clear']) aiEl(id).disabled = !has;
+  aiMemoryShow(ai.memoryStatus && ai.memoryStatus.path === m.path ? ai.memoryStatus : null);
+}
+
+function aiMemoryShow(st) {
+  const el = aiEl('ai-memory-status');
+  const m = aiMemoryCfg();
+  el.classList.remove('error');
+  if (!m.path) {
+    el.textContent = 'No memory file. Choose an existing Markdown file, or create one.';
+    return;
+  }
+  if (!st) {
+    el.textContent = 'Checking the file…';
+    return;
+  }
+  if (st.state !== 'ready') {
+    el.textContent = st.message;
+    el.classList.add('error');
+    return;
+  }
+  const kb = st.bytes < 1024 ? st.bytes + ' bytes' : (st.bytes / 1024).toFixed(1) + ' KB';
+  const shape = st.structured ? (st.core ? 'Core and ' : 'no Core section, ') + st.sections + ' other section' + (st.sections === 1 ? '' : 's') : 'no Core or Extended headings: the parts that match a message are sent';
+  el.textContent = (m.enabled ? 'In use. ' : 'Off. ') + 'Saved file: ' + kb + ', about ' + st.tokens + ' tokens; ' + shape + '.';
+}
+
+async function aiMemoryStatus() {
+  if (!aiMemoryCfg().path) {
+    ai.memoryStatus = null;
+    return aiSyncMemory();
+  }
+  try {
+    ai.memoryStatus = await invoke('cmd_ai_memory_status');
+  } catch (e) {
+    ai.memoryStatus = null;
+    aiStatus(typeof e === 'string' ? e : 'The memory file could not be checked.', true);
+  }
+  aiSyncMemory();
+}
+
+/** After a change to the file or its setting: the preview is prepared again (a preparation made
+ *  from the earlier file is refused at Send anyway). */
+function aiMemoryChanged() {
+  if (typeof acCtxSchedule === 'function') acCtxSchedule();
+}
+
+async function aiMemoryPick(create) {
+  if (!ai.view) return;
+  let r;
+  try {
+    r = await invoke('cmd_ai_memory_pick', { create, revision: ai.view.revision });
+  } catch (e) {
+    if (typeof e === 'string' && e.includes('changed since')) await refreshAiPage();
+    return aiStatus(typeof e === 'string' ? e : 'The memory file could not be set.', true);
+  }
+  if (!r) return; // cancelled
+  ai.view = r.view;
+  ai.memoryStatus = r.status;
+  aiChatSync(ai.view.config, ai.view.search);
+  aiStatus('');
+  aiSyncForm();
+  aiMemoryChanged();
+}
+
+async function aiMemoryClear() {
+  if (!ai.view) return;
+  try {
+    const r = await invoke('cmd_ai_memory_clear', { revision: ai.view.revision });
+    ai.view = r.view;
+    ai.memoryStatus = null;
+  } catch (e) {
+    if (typeof e === 'string' && e.includes('changed since')) await refreshAiPage();
+    return aiStatus(typeof e === 'string' ? e : 'The memory file could not be forgotten.', true);
+  }
+  aiChatSync(ai.view.config, ai.view.search);
+  aiStatus('');
+  aiSyncForm();
+  aiMemoryChanged();
+}
+
 async function refreshAiPage() {
   // Opening Settings anew shows the chosen model's prices, unless "Enter prices" is opening it.
   if (settingsEl.classList.contains('hidden') && !ai.rateOpening) ai.rateTarget = null;
@@ -765,8 +1021,11 @@ async function refreshAiPage() {
   ai.keyFor = ''; // reopening Settings starts with an empty key field
   aiShowErrors(null);
   aiStatus('');
+  ai.sharedRefreshed = false;
+  aiSharedErr('');
   aiSyncForm();
   aiUsageLoad();
+  aiMemoryStatus();
   await aiLoadModels();
 }
 
@@ -797,6 +1056,24 @@ function wireAi() {
     aiSave(next);
   });
   for (const id of ['ai-context', 'ai-write', 'ai-approval', 'ai-web', 'ai-history', 'ai-retention']) aiEl(id).addEventListener('change', () => aiSave());
+  aiEl('ai-memory-on').addEventListener('change', async () => {
+    await aiSave();
+    aiMemoryStatus();
+    aiMemoryChanged();
+  });
+  aiEl('ai-memory-pick').addEventListener('click', () => aiMemoryPick(false));
+  aiEl('ai-memory-create').addEventListener('click', () => aiMemoryPick(true));
+  aiEl('ai-memory-reload').addEventListener('click', () => {
+    aiMemoryStatus();
+    aiMemoryChanged();
+  });
+  aiEl('ai-memory-clear').addEventListener('click', aiMemoryClear);
+  aiEl('ai-memory-open').addEventListener('click', () => {
+    const m = aiMemoryCfg();
+    if (!m.path) return;
+    if (typeof closeSettings === 'function') closeSettings();
+    openPath(m.path);
+  });
   // Text fields save when you leave them (or press Enter), not on every keystroke.
   for (const id of ['ai-baseurl', 'ai-max-tokens', 'ai-instructions']) aiEl(id).addEventListener('change', () => aiSave());
   for (const id of ['ai-baseurl', 'ai-max-tokens']) {
@@ -860,6 +1137,32 @@ function wireAi() {
     aiEl('ai-rate-in').focus();
   });
   aiEl('ai-usage-reset').addEventListener('click', aiUsageReset);
+  aiEl('ai-shared-pick').addEventListener('click', aiSharedPick);
+  aiEl('ai-shared-join').addEventListener('click', () => {
+    const account = aiEl('ai-shared-join-id').value;
+    if (account && ai.sharedPick) aiShared('join', { folder: ai.sharedPick, account });
+  });
+  aiEl('ai-shared-create').addEventListener('click', () => {
+    const amount = aiEl('ai-shared-open').value.trim();
+    if (!amount) return aiSharedErr("Enter the account's opening balance.");
+    if (ai.sharedPick) aiShared('create', { folder: ai.sharedPick, amount });
+  });
+  aiEl('ai-shared-topup').addEventListener('click', () => {
+    const amount = aiEl('ai-shared-amount').value.trim();
+    if (!amount) return aiSharedErr('Enter the top-up amount.');
+    aiShared('topup', { amount });
+  });
+  aiEl('ai-shared-correct').addEventListener('click', aiSharedCorrect);
+  aiEl('ai-shared-refresh').addEventListener('click', () => aiShared('refresh'));
+  aiEl('ai-shared-export').addEventListener('click', aiSharedExport);
+  aiEl('ai-shared-rotate-dismiss').addEventListener('click', () => {
+    if (ai.shared && ai.shared.account) localStorage.setItem('notepadmd.aiSharedRotateDismissed', ai.shared.account);
+    aiEl('ai-shared-rotate-notice').hidden = true;
+  });
+  aiEl('ai-shared-rotate').addEventListener('click', aiSharedRotate);
+  aiEl('ai-shared-leave').addEventListener('click', () => aiShared('leave'));
+  aiEl('ai-shared-leave2').addEventListener('click', () => aiShared('leave'));
+  aiEl('ai-shared-confirm').addEventListener('click', () => aiShared('confirm'));
   // Official pages only (from the Rust side), opened in the system browser.
   aiEl('ai-usage-billing').addEventListener('click', () => ai.usage && ai.usage.dashboard && invoke('cmd_open_url', { url: ai.usage.dashboard }).catch(() => {}));
   aiEl('ai-usage-prices').addEventListener('click', () => ai.usage && ai.usage.pricingPage && invoke('cmd_open_url', { url: ai.usage.pricingPage }).catch(() => {}));

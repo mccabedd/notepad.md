@@ -37,7 +37,7 @@ try {
     Start-App $Release "$dir\doc.md"
     Start-Sleep -Seconds 3
     $r = J "const i = await invoke('cmd_app_info'); return JSON.stringify([i.version, i.testFeatures || i.test_features, i.updateFixture ?? i.update_fixture])"
-    T 'Release: version 2.3.0 and no test features compiled in' $r ($r -eq '["2.3.0",[],false]')
+    T "Release: version $AppVersion (tauri.conf.json) and no test features compiled in" $r ($r -eq "[`"$AppVersion`",[],false]")
     $r = J $try
     T 'Release with NOTEPADMD_TEST_HOOKS=1: save, search, remove and destructive faults are all refused' $r ($r -eq '["Test hooks are off.","Test hooks are off.","Test hooks are off.","Test hooks are off."]')
     Stop-App
@@ -48,7 +48,7 @@ try {
     Start-App $Hooks "$dir\doc.md"
     Start-Sleep -Seconds 3
     $r = J "const i = await invoke('cmd_app_info'); return JSON.stringify([i.version, i.testFeatures || i.test_features])"
-    T 'Hooks build: reports ai-fixture and test-hooks' $r ($r -eq '["2.3.0",["ai-fixture","test-hooks"]]')
+    T "Hooks build: version $AppVersion, reports ai-fixture and test-hooks" $r ($r -eq "[`"$AppVersion`",[`"ai-fixture`",`"test-hooks`"]]")
     $r = J $try
     T 'Hooks build with NOTEPADMD_TEST_HOOKS=1: the same faults are accepted (positive control)' $r ($r -eq '["accepted","accepted","accepted","accepted"]')
     Stop-App

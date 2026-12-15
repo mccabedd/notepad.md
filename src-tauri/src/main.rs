@@ -163,7 +163,9 @@ async fn cmd_write_file(path: String, content: String, encoding: Option<String>,
         }
     }
     let (bytes, used) = fileio::encode(&content, encoding.as_deref().unwrap_or("utf8"))?;
+    let memory = ai::memory::before_save(&path);
     fileio::save_file(std::path::Path::new(&path), &bytes)?;
+    ai::memory::after_save(&path, memory);
     let st = stat_of(&path);
     Ok(SavedFile { mtime: st.map(|s| s.mtime), size: st.map(|s| s.size), encoding: used })
 }
@@ -607,6 +609,8 @@ fn main() {
             ai::cmd_ai_usage,
             ai::cmd_ai_usage_reset,
             ai::cmd_ai_balance_set,
+            ai::cmd_ai_shared,
+            ai::cmd_ai_shared_accounts,
             ai::cmd_ai_context_prepare,
             ai::cmd_ai_context_files,
             ai::cmd_ai_context_search,
@@ -627,6 +631,10 @@ fn main() {
             ai::cmd_ai_history_delete,
             ai::cmd_ai_history_clear,
             ai::cmd_ai_history_export,
+            ai::memory::cmd_ai_memory_pick,
+            ai::memory::cmd_ai_memory_status,
+            ai::memory::cmd_ai_memory_source,
+            ai::memory::cmd_ai_memory_clear,
         ]))
         .setup(|app| {
             build_main_window(app)?;

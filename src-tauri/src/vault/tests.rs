@@ -1252,3 +1252,81 @@ mod wiki {
         assert_eq!(r.status, "resolved");
     }
 }
+
+/// v2.4.0 Stage 2 measurement (not a test): where an AI Vault search spends its time on a large
+/// Vault. Run with NOTEPADMD_BENCH_VAULT=<folder> NOTEPADMD_BENCH_QUERY=<text>, release, --ignored --nocapture.
+#[test]
+#[ignore]
+fn bench_ai_search_workload() {
+    let Some(root) = std::env::var_os("NOTEPADMD_BENCH_VAULT").map(PathBuf::from) else { return };
+    let query = std::env::var("NOTEPADMD_BENCH_QUERY").unwrap_or_else(|_| "halvorsen".into());
+    let v = Vault::open(&root).unwrap();
+    let hf = || HiddenFolders { paths: Default::default(), dots: true, files: Default::default() };
+    let free = AtomicBool::new(false);
+    // 1. Traversal: a name search that matches nothing lists every folder and reads no file.
+    let t = Instant::now();
+    let d = search(&v, v.root(), "zzqq-no-such-name", false, &free, Limits::default(), &hf(), |_| {});
+    eprintln!("walk: {:?} visited={} folders={} hidden={}", t.elapsed(), d.visited, d.folders, d.hidden);
+    // 2. The whole content search, no deadline.
+    let t = Instant::now();
+    let mut hits = 0;
+    let d = search(&v, v.root(), &query, true, &free, Limits::default(), &hf(), |b| hits += b.len());
+    eprintln!("content search: {:?} searched={} hits={} truncated={}", t.elapsed(), d.searched, hits, d.truncated);
+    // 3. The same files split into reading and matching.
+    let q = lower_chars(&query);
+    let (mut files, mut bytes, mut matched) = (0usize, 0usize, 0usize);
+    let (mut t_read, mut t_match) = (Duration::ZERO, Duration::ZERO);
+    let mut stack = vec![root.clone()];
+    while let Some(dir) = stack.pop() {
+        for e in fs::read_dir(&dir).unwrap().flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            if e.file_type().unwrap().is_dir() {
+                stack.push(p);
+            } else if is_text_file(&name) {
+                let key = v.expected(&p).unwrap();
+                let t = Instant::now();
+                let Ok(text) = read_text(&p, &key, MAX_SEARCH_FILE_BYTES, &free) else { continue };
+                t_read += t.elapsed();
+                let t = Instant::now();
+                let (_, n) = search_text(&text, &q, &free).ok().unwrap();
+                t_match += t.elapsed();
+                files += 1;
+                bytes += text.len();
+                matched += (n > 0) as usize;
+            }
+        }
+    }
+    eprintln!("read: {t_read:?} match: {t_match:?} files={files} bytes={bytes} matchedFiles={matched}");
+    // 4. The AI search as the app runs it (8 s deadline, excerpts of the best 8).
+    let t = Instant::now();
+    let r = crate::ai::context::search(&root, &query, &[], &[], 1);
+    eprintln!("ai search: {:?} matched={} found={} timedOut={} incomplete={} cancelled={} err={:?}", t.elapsed(), r.matched, r.found.len(), r.timed_out, r.incomplete, r.cancelled, r.error);
+}
+
+/// v2.4.0: the ASCII line pre-check finds exactly the lines find_in_raw_line finds, with the same
+/// hits, for ASCII and non-ASCII lines and queries (a Kelvin sign is a "k" in lower case).
+#[test]
+fn ascii_precheck_matches_the_full_line_search() {
+    let free = AtomicBool::new(false);
+    let text = "Budget plan\nno match here\nBUDGET\r\nthe \u{212A}ettle budget\ncaf\u{e9} BuDgEt caf\u{e9}\nbudge\nxbudgetx\n\u{130}stanbul budget\n";
+    for query in ["budget", "Kettle", "caf\u{e9}", "b", "istanbul", "t b"] {
+        let q = lower_chars(query);
+        let (hits, count) = search_text(text, &q, &free).ok().unwrap();
+        let mut want = Vec::new();
+        for (i, raw) in text.split('\n').enumerate() {
+            let raw = raw.strip_suffix('\r').unwrap_or(raw);
+            if let Some(mut h) = find_in_raw_line(raw, &q, &free).ok().unwrap() {
+                h.line = i + 1;
+                want.push(h);
+            }
+        }
+        assert_eq!(count, want.len(), "{query}");
+        let key = |h: &LineHit| (h.line, h.col, h.before.clone(), h.hit.clone(), h.after.clone());
+        assert_eq!(hits.iter().map(key).collect::<Vec<_>>(), want.iter().take(MAX_LINES_PER_FILE).map(key).collect::<Vec<_>>(), "{query}");
+    }
+    assert_eq!(search_text("the \u{212A}ettle\n", &lower_chars("kettle"), &free).ok().unwrap().1, 1);
+}

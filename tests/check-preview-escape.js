@@ -22,8 +22,8 @@ marked.setOptions({ gfm: true, breaks: true });
 // [typed text, exact source wanted]
 const cases = [
   ['Computer\\HKEY_CURRENT_USER\\Software', 'Computer\\HKEY_CURRENT_USER\\Software'],
-  ['C:\\Program Files\\Nox Medical', 'C:\\Program Files\\Nox Medical'],
-  ['%LOCALAPPDATA%\\Nox Medical', '%LOCALAPPDATA%\\Nox Medical'],
+  ['C:\\Program Files\\Example Vendor', 'C:\\Program Files\\Example Vendor'],
+  ['%LOCALAPPDATA%\\Example Vendor', '%LOCALAPPDATA%\\Example Vendor'],
   ['\\\\care.local\\shared\\scans', '\\\\\\care.local\\shared\\scans'],
   ['\\\\care.local\\shared\\%USERNAME%', '\\\\\\care.local\\shared\\\\%USERNAME%'],
   ['C:\\Users\\me\\', 'C:\\Users\\me\\\\'],

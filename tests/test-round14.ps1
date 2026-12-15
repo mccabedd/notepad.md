@@ -54,7 +54,7 @@ $r = J "return getActive().layoutMode"
 T 'Choosing a code language from Preview Only shows the editor' $r ($r -eq 'edit-only')
 
 # log.txt (any case) is coloured; other .txt files are not
-$logText = "2024-10-14 14:30:05,431 INFO  [main] Service started successfully`n2024-10-14 14:30:06,002 WARN  Disk space low: free=512MB`n2024-10-14 14:30:07,100 ERROR Move Operation failed for C:\Data\file.edf id=3f2504e0-4f89-11d3-9a0c-0305e82c3301`n   at Nox.Mover.Run()`n2024-10-14 14:30:08,000 DEBUG heartbeat`n"
+$logText = "2024-10-14 14:30:05,431 INFO  [main] Service started successfully`n2024-10-14 14:30:06,002 WARN  Disk space low: free=512MB`n2024-10-14 14:30:07,100 ERROR Move Operation failed for C:\Data\file.edf id=3f2504e0-4f89-11d3-9a0c-0305e82c3301`n   at App.Mover.Run()`n2024-10-14 14:30:08,000 DEBUG heartbeat`n"
 foreach ($n in 'log.txt', 'LOG.TXT', 'Log.Txt') {
     $i14++; $sub = "$work\dir$i14"; New-Item -ItemType Directory $sub | Out-Null
     Write-NoBom "$sub\$n" $logText

@@ -801,11 +801,12 @@ for (const el of tb.children) {
 }
 return tok.join(' ');
 '@
-$want = 'undo,redo | toggle-line-numbers | h1,h2,h3,h4 | bold,italic,underline,strike | copy,paste,cut | hyperlink,code-block,table,image,insert-properties | checklist,translate-en | bullet-list,ordered-list,outdent,indent | find-replace,find-advanced | SPACER font-dec,font-inc | delete-file'
+# v2.4.0 Stage 5 (UI-01): Open File is the first group, then its separator.
+$want = 'open-file | undo,redo | toggle-line-numbers | h1,h2,h3,h4 | bold,italic,underline,strike | copy,paste,cut | hyperlink,code-block,table,image,insert-properties | checklist,translate-en | bullet-list,ordered-list,outdent,indent | find-replace,find-advanced | SPACER font-dec,font-inc | delete-file'
 $pre = ($r -split ' SPACER ')[0]
 $nBtn = @(($pre -replace '\|', '' -split '[ ,]+') | Where-Object { $_ }).Count
 $nSep = @([regex]::Matches($pre, '\|')).Count
-T '12 Toolbar DOM order: 27 ordered commands, 9 separators (the 9th after Advanced Find), then free space, Font size group, separator, Delete (28 commands with Delete)' "$r  [buttons=$nBtn seps=$nSep]" ($r -eq $want -and $nBtn -eq 27 -and $nSep -eq 9)
+T '12 Toolbar DOM order: Open File first, 28 ordered commands, 10 separators (the 10th after Advanced Find), then free space, Font size group, separator, Delete (29 commands with Delete)' "$r  [buttons=$nBtn seps=$nSep]" ($r -eq $want -and $nBtn -eq 28 -and $nSep -eq 10)
 $r = J @'
 const tb = document.getElementById('toolbar'); const seps = [...tb.querySelectorAll(':scope > .tb-sep')]; const end = tb.querySelector('.tb-sep-end');
 const st = (e) => { const c = getComputedStyle(e), r = e.getBoundingClientRect(); return [c.backgroundColor, c.width, c.height, c.marginLeft, c.marginRight, c.display, c.visibility, r.width > 0 && r.height > 0].join(';'); };
@@ -819,7 +820,7 @@ return JSON.stringify([same, er.left >= fa.right, end.getBoundingClientRect().wi
 T '12 The separator after Advanced Find is visible and styled like the others; Delete is the rightmost button; font buttons are a labelled group' $r ($r -eq '[true,true,1,true,"group","Font size","Decrease font size|Increase font size"]')
 # Keyboard: real Tab key presses from the first button walk the enabled buttons in DOM order.
 $domOrder = J "return [...document.querySelectorAll('#toolbar button')].filter(b => !b.disabled && b.offsetParent).map(b => b.dataset.cmd || ('h' + b.dataset.heading)).join(',')"
-[void](J "document.querySelector('#toolbar [data-cmd=undo]').disabled ? document.querySelector('#toolbar button:not(:disabled)').focus() : document.querySelector('#toolbar [data-cmd=undo]').focus(); return 1")
+[void](J "[...document.querySelectorAll('#toolbar button')].find(b => !b.disabled && b.offsetParent).focus(); return 1")
 $walk = @(J "const a = document.activeElement; return a.dataset.cmd || ('h' + a.dataset.heading)")
 $n = @($domOrder -split ',').Count
 for ($i = 1; $i -lt $n; $i++) { Key 'Tab' 'Tab' 9; $walk += J "const a = document.activeElement; return a.closest('#toolbar') ? (a.dataset.cmd || ('h' + a.dataset.heading)) : ('OUT:' + a.tagName + '#' + a.id)" }

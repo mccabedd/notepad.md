@@ -238,24 +238,24 @@ const side = () => {
   const ha = mk(host, 'button', 'ai-hist-act', 'Rename'); tmp.push(ha);
   const hc = E('ai-hist-clear'), hcH = hc.hidden; hc.hidden = false;
   const st = E('ai-status'), stH = st.hidden, stT = st.textContent; st.hidden = false; if (!stT) st.textContent = 'Probe';
-  const add = E('ai-ctx-add'), addH = add.hidden; add.hidden = false;
+  /* v2.4.0 Stage 5 (retired UI): no Add file, Vault query or Find controls; the chip is the paperclip button #ai-ctx-pick. */
   const tg = E('ai-ctx-toggle'), tgH = tg.hidden; tg.hidden = false;
   const ei = E('ai-edit-intent'), eiH = ei.hidden; ei.hidden = false;
-  const chipSel = E('ai-ctx-chip').querySelector('select');
+  const chipSel = E('ai-ctx-pick');
   const o = { primary: {
-      ctxQuery: cs(E('ai-ctx-query')), ctxLabel: cs(lab), ctxName: cs(nm), ctxRemove: cs(rm), ctxDetails: cs(sum), ctxText: cs(ctext),
+      ctxLabel: cs(lab), ctxName: cs(nm), ctxRemove: cs(rm), ctxDetails: cs(sum), ctxText: cs(ctext),
       groupHead: cs(gh), editHead: cs(eh), reviewSummary: cs(rs), reviewText: cs(hp), refused: cs(ref),
-      btnFind: cs(E('ai-ctx-find')), btnShow: cs(E('ai-ctx-toggle')), btnAction: cs(gbtn), btnHistAct: cs(ha), btnHistClear: cs(hc), btnNoteAct: cs(nact), histSearch: cs(E('ai-hist-search')) },
+      btnShow: cs(E('ai-ctx-toggle')), btnAction: cs(gbtn), btnHistAct: cs(ha), btnHistClear: cs(hc), btnNoteAct: cs(nact), histSearch: cs(E('ai-hist-search')) },
     secondary: { ctxSummary: cs(E('ai-ctx-summary')), ctxChip: cs(chipSel), ctxMeta: cs(meta), sources: cs(src), cite: cs(cite), webSources: cs(ws), webCite: cs(wc), hunkLine: cs(hl), histStatus: cs(E('ai-hist-status')), status: cs(st) },
     colours: { status: getComputedStyle(st).color, failedBorder: getComputedStyle(failed).borderTopColor, skipped: getComputedStyle(sk).color, muted: getComputedStyle(meta).color, fg: getComputedStyle(nm).color } };
   /* Layout B: the strip and the box fit; every control is big enough to use and shows its whole label. */
   const strip = E('ai-strip'), box = E('ai-box'), pn = E('ai-panel'), send = E('ai-send');
   const rb = (el) => el.getBoundingClientRect();
   const clipped = [...pn.querySelectorAll('button, select')].filter(b => b.offsetParent && !b.closest('.ai-hist.hidden') && b.textContent.trim() && b.scrollWidth > b.clientWidth + 1).map(b => b.id || b.className || b.textContent.trim().slice(0, 12));
-  const small = [E('ai-ctx-chip'), E('ai-web-toggle'), E('ai-send'), E('ai-ctx-find'), gbtn, ha].filter(b => b && b.offsetParent && rb(b).height < 22).map(b => b.id || b.textContent.trim());
-  o.fit = { panelW: Math.round(rb(pn).width), stripOverflow: strip.scrollWidth > strip.clientWidth + 1, stripH: Math.round(rb(strip).height), chipW: Math.round(rb(E('ai-ctx-chip')).width), chipInside: rb(E('ai-ctx-chip')).right <= rb(strip).right + 0.5, boxOverflow: box.scrollWidth > box.clientWidth + 1, sendInside: rb(send).right <= rb(box).right + 0.5 && rb(send).bottom <= rb(box).bottom + 0.5, btnH: Math.round(rb(gbtn).height), addH: Math.round(rb(add).height), clipped, small, ctxClipped: ctx.scrollHeight > ctx.clientHeight + 1 && ctx.clientHeight < innerHeight * 0.45 - 2, toggleInside: rb(tg).right <= rb(ctx).right + 0.5 && rb(tg).bottom <= rb(ctx).bottom + 0.5, panelOverflow: pn.scrollWidth > pn.clientWidth + 1 };
+  const small = [E('ai-ctx-chip'), E('ai-web-toggle'), E('ai-send'), gbtn, ha].filter(b => b && b.offsetParent && rb(b).height < 22).map(b => b.id || b.textContent.trim());
+  o.fit = { panelW: Math.round(rb(pn).width), stripOverflow: strip.scrollWidth > strip.clientWidth + 1, stripH: Math.round(rb(strip).height), chipW: Math.round(rb(E('ai-ctx-chip')).width), chipInside: rb(E('ai-ctx-chip')).right <= rb(strip).right + 0.5, boxOverflow: box.scrollWidth > box.clientWidth + 1, sendInside: rb(send).right <= rb(box).right + 0.5 && rb(send).bottom <= rb(box).bottom + 0.5, btnH: Math.round(rb(gbtn).height), addH: 0, clipped, small, ctxClipped: ctx.scrollHeight > ctx.clientHeight + 1 && ctx.clientHeight < innerHeight * 0.45 - 2, toggleInside: rb(tg).right <= rb(ctx).right + 0.5 && rb(tg).bottom <= rb(ctx).bottom + 0.5, panelOverflow: pn.scrollWidth > pn.clientWidth + 1 };
   for (const el of tmp) el.remove(); for (const el of [ref, failed]) el.remove();
-  list.hidden = lh0; ctx.className = ce0; add.hidden = addH; tg.hidden = tgH; ei.hidden = eiH; hc.hidden = hcH; st.hidden = stH; st.textContent = stT;
+  list.hidden = lh0; ctx.className = ce0; tg.hidden = tgH; ei.hidden = eiH; hc.hidden = hcH; st.hidden = stH; st.textContent = stT;
   return o;
 };
 '@ -replace "`r?`n", ' '

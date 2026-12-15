@@ -735,6 +735,12 @@ fn sort_entries(v: &mut [Entry]) {
 /// Reads a folder that the caller holds open (pinned). Entries are not followed: a link is
 /// reported as one. Read errors are counted, not hidden.
 fn read_listing(dir: &Path, max: usize) -> Result<Listing, String> {
+    // Test-only: a folder whose path contains the value can't be read (deterministic read errors).
+    if let Some(m) = fault("list-error").filter(|m| !m.is_empty()) {
+        if dir.to_string_lossy().contains(m.as_str()) {
+            return Err("Access is denied (test fault).".into());
+        }
+    }
     let mut l = Listing::default();
     for item in fs::read_dir(dir).map_err(|e| friendly_error(&e))? {
         let item = match item {
@@ -1670,7 +1676,7 @@ pub struct SearchDone {
     /// Stopped at the most results one search shows.
     result_limited: bool,
     /// Files and folders looked at.
-    visited: usize,
+    pub(crate) visited: usize,
     /// Folders read.
     folders: usize,
     /// Files searched inside (content search).
@@ -1684,7 +1690,7 @@ pub struct SearchDone {
     /// Names that aren't valid Unicode (left out).
     bad_names: usize,
     /// Files or folders that could not be read (left out).
-    errors: usize,
+    pub(crate) errors: usize,
     first_error: Option<String>,
     /// The limits that applied (so the page can name them).
     limit_list: usize,
@@ -1702,7 +1708,7 @@ pub struct SearchDone {
     limit_prop_ms: u64,
 }
 
-fn is_text_file(name: &str) -> bool {
+pub(crate) fn is_text_file(name: &str) -> bool {
     match name.rfind('.') {
         Some(i) => TEXT_EXTS.contains(&name[i + 1..].to_ascii_lowercase().as_str()),
         None => false,
@@ -1790,10 +1796,24 @@ fn find_in_raw_line(raw: &str, q: &[char], token: &AtomicBool) -> Result<Option<
     }
 }
 
+/// True when `q` (ASCII, lower case, not empty) is in the ASCII line `h`, case ignored. Same answer
+/// as find_in_raw_line for an ASCII line and query (an ASCII char's lower case is its ASCII lower
+/// case), without its per-line copies: v2.4.0 measured matching as most of an AI search's time.
+fn ascii_contains(h: &[u8], q: &[u8]) -> bool {
+    if q.len() > h.len() {
+        return false;
+    }
+    let (f, fu) = (q[0], q[0].to_ascii_uppercase());
+    (0..=h.len() - q.len()).any(|i| (h[i] == f || h[i] == fu) && h[i + 1..i + q.len()].iter().zip(&q[1..]).all(|(a, b)| a.to_ascii_lowercase() == *b))
+}
+
 /// Matching lines of a decoded text: (first few hits, number of matching lines).
 fn search_text(text: &str, q: &[char], token: &AtomicBool) -> Result<(Vec<LineHit>, usize), Cancelled> {
     let mut hits = Vec::new();
     let mut count = 0;
+    // An ASCII line that can't hold an ASCII query is passed over without copying it; a line that
+    // can, and every other line, goes through find_in_raw_line as before.
+    let qa: Option<Vec<u8>> = (!q.is_empty() && q.iter().all(|c| c.is_ascii())).then(|| q.iter().map(|c| *c as u8).collect());
     for (i, raw) in text.split('\n').enumerate() {
         if i % 256 == 0 && token.load(Ordering::Relaxed) {
             return Err(Cancelled);
@@ -1801,6 +1821,11 @@ fn search_text(text: &str, q: &[char], token: &AtomicBool) -> Result<(Vec<LineHi
         let raw = raw.strip_suffix('\r').unwrap_or(raw);
         if raw.len() < q.len() {
             continue; // a char is at least one byte
+        }
+        if let Some(qa) = &qa {
+            if raw.is_ascii() && !ascii_contains(raw.as_bytes(), qa) {
+                continue;
+            }
         }
         if let Some(mut h) = find_in_raw_line(raw, q, token)? {
             count += 1;
@@ -1828,6 +1853,12 @@ enum FileResult {
 fn read_text(path: &Path, expected: &str, budget: u64, token: &AtomicBool) -> Result<String, FileResult> {
     if let Some(ms) = fault("search-delay").and_then(|v| v.parse::<u64>().ok()) {
         std::thread::sleep(Duration::from_millis(ms)); // simulated slow disk: one uninterruptible read
+    }
+    // Test-only: a file whose path contains the value can't be read (deterministic read errors).
+    if let Some(m) = fault("read-error").filter(|m| !m.is_empty()) {
+        if path.to_string_lossy().contains(m.as_str()) {
+            return Err(FileResult::Error("Access is denied (test fault).".into()));
+        }
     }
     let mut f = match open_raw(path, win::GENERIC_READ, win::SHARE_READ | win::SHARE_WRITE | win::SHARE_DELETE, 0) {
         Ok(f) => f,

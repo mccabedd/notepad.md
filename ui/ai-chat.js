@@ -526,7 +526,7 @@ function acRenderAll() {
   const stick = acNearBottom(log);
   const keepTop = log.scrollTop;
   const msgs = aiChat.conv.messages;
-  const lastAssistant = msgs.map((m) => m.role).lastIndexOf('assistant');
+  const lastAssistant = msgs.map((m) => (m.local ? '' : m.role)).lastIndexOf('assistant');
   log.replaceChildren(...msgs.map((m, i) => acMessageEl(m, i, i === lastAssistant)));
   // v2.3.0 refinement A (REF-08): an empty conversation shows no introduction; the Context chip's
   // tooltip and Help say what is sent.
@@ -591,7 +591,7 @@ function acForStore(conv) {
     provider: conv.provider || '',
     model: conv.model || '',
     messages: conv.messages
-      .filter((m) => !(m.streaming && !m.text))
+      .filter((m) => !m.local && !m.pending && !(m.streaming && !m.text))
       .map((m) => {
         const out = { id: m.id, role: m.role, text: m.text, at: m.at, state: m.streaming ? 'incomplete' : m.state };
         if (m.streaming) out.error = 'interrupted';
@@ -620,7 +620,7 @@ function acForStore(conv) {
 /** Saves the conversation (in order, one write at a time). Nothing is written with history off. */
 function acSave() {
   const conv = aiChat.conv;
-  if (!conv || !conv.messages.some((m) => m.role === 'user')) return aiChat.saveChain;
+  if (!conv || !conv.messages.some((m) => m.role === 'user' && !m.local && !m.pending)) return aiChat.saveChain;
   if (!acHistoryOn()) {
     acSyncHeader();
     return aiChat.saveChain;
@@ -645,10 +645,12 @@ function acSave() {
 
 /* ---------- sending, streaming, stopping ---------- */
 
-function acTurnsUpTo(end) {
+/** The turns a request replays: never a message that was not sent (local), nor one still waiting
+ *  for admission other than `own`, the message this request carries (Codex re-review 4). */
+function acTurnsUpTo(end, own) {
   return aiChat.conv.messages
     .slice(0, end)
-    .filter((m) => m.text && m.text.trim() && !m.streaming)
+    .filter((m) => m.text && m.text.trim() && !m.streaming && !m.local && (!m.pending || m === own))
     .map((m) => ({ role: m.role, text: m.text, web: m.role === 'assistant' && !!m.webSearch, prov: m.prov && typeof m.prov === 'object' ? m.prov : undefined }));
 }
 
@@ -667,7 +669,8 @@ async function aiSend() {
   } finally {
     acSending = false;
   }
-  if (ctx === null || aiChat.req || !aiChat.on) return;
+  if (aiChat.req || !aiChat.on) return;
+  // Held either way; a change of Web availability is the explanation shown first (v2.3.0).
   if (awEffective() !== web) {
     awSyncToggle();
     const s = acEl('ai-status');
@@ -676,35 +679,100 @@ async function aiSend() {
     acAnnounce(s.textContent);
     return;
   }
+  if (ctx === null) return;
   const text = input.value;
   if (!text.trim()) return;
+  // v2.4.0: the context was resolved for this exact text (with Automatic, from it).
+  if (ctx.text !== undefined && ctx.text !== text) {
+    const s = acEl('ai-status');
+    s.textContent = 'The message changed while its context was checked. Press Send again.';
+    s.hidden = false;
+    acAnnounce(s.textContent);
+    return;
+  }
   input.value = '';
   const conv = aiChat.conv;
   const webOn = awTake() && web;
   const intent = aeTakeIntent() && !webOn; // never both: Web is paused while Edit is on
-  const um = { id: acId(), role: 'user', text, at: Date.now(), state: 'complete', editIntent: intent || undefined, webSearch: webOn || undefined };
+  // Codex re-review 4: a refused message shown as not sent goes now (its text was given back to
+  // the composer); the new one waits outside history (pending) until the backend admits it.
+  acDropLocal(conv);
+  const um = { id: acId(), role: 'user', text, at: Date.now(), state: 'complete', editIntent: intent || undefined, webSearch: webOn || undefined, pending: true };
   conv.messages.push(um);
-  acCtx.last = { convId: conv.id, msgId: um.id, items: ctx.items, scope: ctx.scope, prep: ctx.prep || '', comp: ctx.comp || null };
-  acStart(ctx.items, intent, webOn, ctx.scope, ctx.prep);
+  acCtx.last = { convId: conv.id, msgId: um.id, items: ctx.items, scope: ctx.scope, prep: ctx.prep || '', comp: ctx.comp || null, removed: ctx.removed || [] };
+  // Codex re-review 4: the draft (its choice, attachments and removals) lasts until the backend
+  // admits the message. Admitted: its grants end, unless a newer draft has begun. Refused: the
+  // refusal is shown as before, the draft is kept, and the text comes back to the composer when
+  // nothing newer was typed there meanwhile (and the same conversation is on screen).
+  acStart(ctx.items, intent, webOn, ctx.scope, ctx.prep, ctx.draft, {
+    onAdmit: () => {
+      if (typeof acCtxAdmitted === 'function' && acCtx.draft && acCtx.draft.id === ctx.draft) acCtxAdmitted();
+    },
+    onRefuse: () => {
+      if (aiChat.conv !== conv) return;
+      if (!input.value) input.value = text;
+      if (intent && typeof aeState !== 'undefined' && aeWriteOn()) {
+        aeState.intent = true;
+        aeSyncToggle();
+      }
+      if (typeof acCtxRender === 'function') acCtxRender();
+    },
+  });
 }
 
-/** Starts a reply to everything before it, with the context attached to the last message. */
-function acStart(context, intent, web, scope, prep) {
+/** Removes the messages shown as not sent (never saved, never replayed). */
+function acDropLocal(conv) {
+  for (let k = conv.messages.length - 1; k >= 0; k--) if (conv.messages[k].local) conv.messages.splice(k, 1);
+}
+
+/** A request that was never admitted: its message and reply stay on screen as not sent, outside
+ *  saved and replayed history (Codex re-review 4). */
+function acNotAdmitted(r) {
+  if (r.admitted) return;
+  for (const m of [r.msg, r.userMsg]) {
+    if (m && (m === r.msg || m.pending)) {
+      delete m.pending;
+      m.local = true;
+    }
+  }
+}
+
+/** Starts a reply to everything before it, with the context attached to the last message.
+ *  opts (Codex re-review 4): onAdmit / onRefuse run once, when the backend admits the request
+ *  (its start event or its id, whichever comes first) or refuses it; regenAt: Regenerate of the
+ *  reply at that index, which stays in the conversation until the replacement is admitted (a
+ *  refusal then leaves the conversation exactly as it was, with the reason in the status line). */
+function acStart(context, intent, web, scope, prep, draft, opts) {
+  const o = opts || {};
   const conv = aiChat.conv;
-  const msg = { id: acId(), role: 'assistant', text: '', at: Date.now(), state: 'incomplete', streaming: true, model: acModel(), webSearch: web || undefined };
-  const turns = acTurnsUpTo(conv.messages.length);
-  conv.messages.push(msg);
-  conv.updated = Date.now();
-  conv.provider = (aiChat.config && aiChat.config.provider) || '';
-  conv.model = msg.model;
+  const regen = Number.isInteger(o.regenAt) ? o.regenAt : -1;
+  const msg = { id: acId(), role: 'assistant', text: '', at: Date.now(), state: 'incomplete', streaming: true, model: acModel(), webSearch: web || undefined, pending: regen < 0 || undefined };
+  const upTo = regen >= 0 ? regen : conv.messages.length;
+  const userMsg = conv.messages[upTo - 1];
+  const turns = acTurnsUpTo(upTo, userMsg);
+  if (regen < 0) conv.messages.push(msg);
   aiChat.notice = '';
   acEl('ai-status').hidden = true;
   const token = ++aiChat.seq;
-  const userMsg = conv.messages[conv.messages.length - 2];
-  const r = { token, requestId: null, convId: conv.id, msg, userMsg, lastSave: Date.now() };
+  const r = { token, requestId: null, convId: conv.id, msg, userMsg, lastSave: Date.now(), admitted: false, regen: regen >= 0, onRefuse: o.onRefuse };
+  r.admit = () => {
+    if (r.admitted) return;
+    r.admitted = true;
+    delete msg.pending;
+    if (userMsg) delete userMsg.pending;
+    if (regen >= 0 && aiChat.conv === conv && !conv.messages.includes(msg)) {
+      conv.messages.splice(regen);
+      conv.messages.push(msg);
+    }
+    conv.updated = Date.now();
+    conv.provider = (aiChat.config && aiChat.config.provider) || '';
+    conv.model = msg.model;
+    acRenderAll();
+    if (aiChat.conv === conv) acSave();
+    if (o.onAdmit) o.onAdmit();
+  };
   aiChat.req = r;
   acRenderAll();
-  acSave();
   acAnnounce('The assistant is replying.');
   const channel = new window.__TAURI__.core.Channel();
   channel.onmessage = (ev) => acOnEvent(token, ev);
@@ -712,17 +780,33 @@ function acStart(context, intent, web, scope, prep) {
   // Stage 4: with write access on, each attached tab carries its whole text (never with web search).
   const items = web ? context : aeAttachFull(context);
   const sc = scope && typeof scope === 'object' ? scope : { mode: 'none', doc: '' };
-  invoke('cmd_ai_chat_start', { conversationId: conv.id, turns, context: items && items.length ? items : null, editIntent: !!intent && !web, webSearch: !!web, scope: sc, prepared: prep || null, onEvent: channel }).then(
+  invoke('cmd_ai_chat_start', { conversationId: conv.id, turns, context: items && items.length ? items : null, editIntent: !!intent && !web, webSearch: !!web, scope: sc, prepared: prep || null, draft: draft || null, onEvent: channel }).then(
     (id) => {
-      if (aiChat.req && aiChat.req.token === token) aiChat.req.requestId = id;
-      else invoke('cmd_ai_chat_cancel', { requestId: id }).catch(() => {}); // stopped before it began
+      if (aiChat.req && aiChat.req.token === token) {
+        aiChat.req.requestId = id;
+        r.admit();
+      } else invoke('cmd_ai_chat_cancel', { requestId: id }).catch(() => {}); // stopped before it began
     },
     (e) => {
+      // Refused: the message and its reply were never admitted, so they never enter history
+      // (shown as not sent, then gone with the next Send); a Regenerate replaced nothing.
+      if (regen < 0) acNotAdmitted(r);
       if (!aiChat.req || aiChat.req.token !== token) return;
       // v2.3.0: a refusal for an unknown price names the exact provider and model refused.
       const obj = e && typeof e === 'object' ? e : null;
       const message = typeof e === 'string' ? e : obj && typeof obj.message === 'string' ? obj.message : 'The request could not be started.';
-      acFinish({ status: 'error', error: { code: obj && obj.refused ? 'price' : 'start', message, refused: obj ? obj.refused : undefined } });
+      if (regen >= 0) {
+        // Regenerate refused: nothing was replaced. The earlier reply stays; the reason is shown.
+        aiChat.req = null;
+        acRenderAll();
+        if (aiChat.conv === conv) {
+          const s = acEl('ai-status');
+          s.textContent = message;
+          s.hidden = false;
+        }
+        acAnnounce(message);
+      } else acFinish({ status: 'error', error: { code: obj && obj.refused ? 'price' : 'start', message, refused: obj ? obj.refused : undefined } });
+      if (o.onRefuse) o.onRefuse(message);
     }
   );
 }
@@ -748,6 +832,7 @@ function acOnEvent(token, ev) {
   if (r.requestId !== null && ev.requestId !== r.requestId) return;
   if (ev.type === 'start') {
     if (r.requestId === null) r.requestId = ev.requestId;
+    if (r.admit) r.admit(); // the backend sends this only once the request is admitted
     if (typeof aiUsageLoad === 'function') aiUsageLoad(); // v2.3.0 Stage B: the reply in flight shows in the usage figures
     if (ev.model) r.msg.model = ev.model;
     // REF-20: what this message could be derived from, as the backend assembled it. The reply's
@@ -818,7 +903,12 @@ function aiStop() {
   if (!r) return;
   if (r.requestId !== null) invoke('cmd_ai_chat_cancel', { requestId: r.requestId }).catch(() => {});
   aiChat.stopped = { token: r.token, msg: r.msg };
+  // Stopped before the backend admitted it (Codex re-review 4): treated as not sent, like a refusal
+  // (a start that is admitted after this is cancelled at once and its events dropped).
+  const early = !r.admitted && !r.regen;
+  if (early) acNotAdmitted(r);
   acFinish({ status: 'cancelled' });
+  if (early && r.onRefuse) r.onRefuse('Stopped before it was sent.');
 }
 
 /** Fix of the Web Regenerate freshness gap: Regenerate of a web search message with an attachment
@@ -826,20 +916,24 @@ function aiStop() {
  *  the document or selection it was asked about, exactly as it is now. */
 const AC_REGEN_STALE = 'The context changed since this message was sent (or can\u2019t be checked any more). Nothing was sent. Review the context, then send the message again.';
 
-function acRegenHold(conv) {
+const AC_REGEN_WEBMEM = 'A memory excerpt went with this message\u2019s web search, allowed for that message only. Nothing was sent. To use it again, send the message again and allow it.';
+
+function acRegenHold(conv, msg) {
   if (aiChat.conv !== conv) return;
   const s = acEl('ai-status');
-  s.textContent = AC_REGEN_STALE;
+  s.textContent = msg || AC_REGEN_STALE;
   s.hidden = false;
-  acAnnounce(AC_REGEN_STALE);
+  acAnnounce(msg || AC_REGEN_STALE);
 }
 
-/** Whether the context the composer would attach now is exactly `last` (same scope: mode, tab;
- *  same bounded items: document text or selected text, and where the selection is). Read with the
- *  same capture as Send, so a selection kept while the focus moved to the panel still counts. */
+/** Whether the original message's scope would attach exactly `last` now (same scope: mode, tab;
+ *  same bounded items: document text or selected text, and where the selection is), read with the
+ *  same capture as Send. v2.4.0: the scope is the one it was sent under, whatever the picker shows
+ *  now (its grant ended with that message), except that No context chosen since holds it. */
 function acRegenFresh(last) {
-  if (typeof acCtxItems !== 'function') return false;
-  const cur = acCtxItems();
+  if (typeof acCtxItemsForScope !== 'function') return false;
+  if (acCtx.manual && acCtx.mode === 'none') return false;
+  const cur = acCtxItemsForScope(last);
   if (cur.blocked || !cur.items.length) return false;
   return acCtxKey(cur.scope) === acCtxKey(last.scope) && acCtxKey(cur.items) === acCtxKey(last.items);
 }
@@ -847,10 +941,14 @@ function acRegenFresh(last) {
 function acRegenerate() {
   if (aiChat.req || aiChat.regenBusy) return;
   const msgs = aiChat.conv.messages;
-  const i = msgs.map((m) => m.role).lastIndexOf('assistant');
+  const i = msgs.map((m) => (m.local ? '' : m.role)).lastIndexOf('assistant');
   if (i < 0) return;
-  const u0 = msgs.slice(0, i).reverse().find((m) => m.role === 'user');
-  if (u0 && u0.webSearch) {
+  const u0 = msgs.slice(0, i).reverse().find((m) => m.role === 'user' && !m.local);
+  if (!u0) {
+    msgs.splice(i);
+    return acRenderAll();
+  }
+  if (u0.webSearch) {
     // A web search message is asked again only while web search is still available. When it is
     // not, the reply and the conversation stay exactly as they are and nothing is sent (never as
     // ordinary chat, never without its attachment).
@@ -861,43 +959,38 @@ function acRegenerate() {
       acAnnounce(s.textContent);
       return;
     }
-    return acRegenerateWeb(i, u0);
   }
-  msgs.splice(i);
-  if (!msgs.some((m) => m.role === 'user')) return acRenderAll();
-  // The same context as when it was asked (this session only; from history, none is attached).
-  const last = acCtx.last && acCtx.last.convId === aiChat.conv.id ? acCtx.last : null;
-  const items = last ? last.items : [];
-  const scope = last ? last.scope : { mode: 'none', doc: '' };
-  const u = msgs[msgs.length - 1];
-  acStart(items, !!(u && u.role === 'user' && u.editIntent && aeWriteOn()), false, scope);
+  return acRegenerateWith(i, u0, !!u0.webSearch);
 }
 
 /**
- * Regenerate of a web search message (web search available). The reply at `i` stays until every
- * check has passed:
+ * Regenerate (v2.4.0: with web search or without). The reply at `i` stays until every check has
+ * passed:
  * - asked with no attachment (none recorded in this session, no sources saved with it): asked again
  *   with none;
  * - asked with one: only in this session (from history the attachment can't be checked), only
- *   while the composer's current context is exactly that attachment, prepared again by the backend
- *   to the same composition, and still the same after that preparation. Otherwise held, with
- *   nothing sent: never the new selection, never the whole document, never without it.
+ *   while the original scope attaches exactly that now, prepared again by the backend (a fresh
+ *   authorization: reading a source again is never implied) to the same composition, and still
+ *   the same after that preparation. Otherwise held, with nothing sent: never the new selection,
+ *   never the whole document, never without it.
  */
-async function acRegenerateWeb(i, u) {
+async function acRegenerateWith(i, u, web) {
   const conv = aiChat.conv;
   const msgs = conv.messages;
   const mine = acCtx.last && acCtx.last.convId === conv.id && acCtx.last.msgId === u.id ? acCtx.last : null;
   const attached = mine ? mine.items.length > 0 : Array.isArray(u.sources) && u.sources.length > 0;
-  if (!attached) {
-    msgs.splice(i);
-    return acStart([], false, true, { mode: 'none', doc: '' }, '');
-  }
+  const intent = !web && !!(u.editIntent && aeWriteOn());
+  if (!attached) return acStart([], intent, web, { mode: 'none', doc: '' }, '', '', { regenAt: i });
+  // v2.4.0 Stage 4B (WEB-02): a memory excerpt went with this message's web search on the consent
+  // given for it; Regenerate can't reuse that consent, so it waits and the reply stays.
+  if (mine && mine.scope && mine.scope.webMemory) return acRegenHold(conv, AC_REGEN_WEBMEM);
   if (!mine || !acRegenFresh(mine)) return acRegenHold(conv);
   const { items, scope } = mine;
+  const draft = 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
   let comp = null;
   aiChat.regenBusy = true;
   try {
-    comp = await invoke('cmd_ai_context_prepare', { items, scope, conversationId: conv.id });
+    comp = await invoke('cmd_ai_context_prepare', { items: acCtxPrepItems(items, scope), scope, conversationId: conv.id, draft });
   } catch (_) {
     comp = null;
   } finally {
@@ -906,10 +999,9 @@ async function acRegenerateWeb(i, u) {
   if (aiChat.req || aiChat.conv !== conv || msgs[i] === undefined || msgs[i].role !== 'assistant') return;
   // Rechecked after the preparation: the document, the selection, the tab and the mode may have
   // changed while it ran; the backend's handle must reproduce what was sent.
-  if (!comp || !comp.prep || acCtxCompKey(comp) !== acCtxCompKey(mine.comp) || !acRegenFresh(mine) || !awAllowed() || !awSupported()) return acRegenHold(conv);
+  if (!comp || !comp.prep || acCtxCompKey(comp) !== acCtxCompKey(mine.comp) || !acRegenFresh(mine) || (web && (!awAllowed() || !awSupported()))) return acRegenHold(conv);
   mine.prep = comp.prep;
-  msgs.splice(i);
-  acStart(items, false, true, scope, comp.prep);
+  acStart(items, intent, web, scope, comp.prep, draft, { regenAt: i });
 }
 
 async function acCopy(id) {
@@ -928,6 +1020,7 @@ function aiNewConversation() {
   aiStop();
   aeForget(aiChat.conv);
   aiChat.conv = acNewConversation();
+  if (typeof acCtxConvChanged === 'function') acCtxConvChanged();
   aiChat.notice = '';
   acEl('ai-status').hidden = true;
   acShowHistory(false);
@@ -1022,6 +1115,7 @@ async function acOpenConversation(id) {
   aiStop();
   aeForget(aiChat.conv);
   aiChat.conv = c;
+  if (typeof acCtxConvChanged === 'function') acCtxConvChanged();
   aiChat.notice = '';
   acShowHistory(false);
   acRenderAll();

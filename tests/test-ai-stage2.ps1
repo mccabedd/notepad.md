@@ -196,7 +196,7 @@ try {
     $r = Setup-Ai 'compatible' $base $false
     T 'C02 Turned on with the compatible endpoint and a model' $r ($r -eq 'true|compatible|mock-model|true')
     $r = J "$P const b = E('tb-ai'); return JSON.stringify([b.hidden, b.getAttribute('aria-pressed'), E('ai-panel').classList.contains('hidden'), b.parentElement.id, b.previousElementSibling && b.previousElementSibling.id, !!E('tb-ai-group'), !!document.querySelector('.toolbar #tb-ai'), b.title])"
-    T 'C02 The AI button appears in the right-hand bar below MD (none on the toolbar); panel still closed' $r ($r -eq '[false,"false",true,"sidebar","preview-mode-btn",false,false,"AI Assistant"]')
+    T 'C02 The AI button appears in the right-hand bar below MD (none on the toolbar); panel still closed; tooltip names Ctrl+Shift+I (v2.4.0)' $r ($r -eq '[false,"false",true,"sidebar","preview-mode-btn",false,false,"AI Assistant (Ctrl+Shift+I)"]')
 
     # C03 Open from the right-hand bar: focus goes to the composer; Close returns it to the toggle.
     $r = J "$P const prev = document.activeElement; E('tb-ai').click(); await pause(200); const a = [document.activeElement.id, E('tb-ai').getAttribute('aria-pressed'), settings.aiOpen, E('ai-panel').getAttribute('role'), !!E('ai-panel').getAttribute('aria-label') || !!E('ai-panel').getAttribute('aria-labelledby')]; E('ai-close').click(); await pause(200); a.push(document.activeElement === prev && prev !== document.body, E('ai-panel').classList.contains('hidden')); return JSON.stringify(a)"
@@ -289,13 +289,15 @@ try {
     T 'C13 No server at the address: a connection failure, typed' $r ($r -match '^\["error","(connect|network|refused|unreachable)[a-z_]*"\]$')
 
     # C14 History: saved as you go, titled from the first message, searchable, survives a restart.
-    $r = J "$P E('ai-new').click(); await send('Remember the **giraffe** question'); await idle(); await aiChat.saveChain; const id = aiChat.conv.id; const t = aiChat.conv.title; return JSON.stringify([t, E('ai-title').textContent, E('ai-unsaved').hidden, id])"
+    # v2.4.0 Stage 5: "Remember ..." is now a memory-file request (Stage 3/4 memory intent, handled locally with no provider
+    # exchange), so the history case uses an ordinary question; the titling rule tested is unchanged.
+    $r = J "$P E('ai-new').click(); await send('Recall the **giraffe** question'); await idle(); await aiChat.saveChain; const id = aiChat.conv.id; const t = aiChat.conv.title; return JSON.stringify([t, E('ai-title').textContent, E('ai-unsaved').hidden, id])"
     $o = $r | ConvertFrom-Json
     $giraffe = $o[3]
-    T 'C14 The conversation is saved and titled from the first message (Markdown marks removed)' $r ($o[0] -eq 'Remember the giraffe question' -and $o[1] -eq $o[0] -and $o[2] -eq $true)
+    T 'C14 The conversation is saved and titled from the first message (Markdown marks removed)' $r ($o[0] -eq 'Recall the giraffe question' -and $o[1] -eq $o[0] -and $o[2] -eq $true)
     T 'C14 The history file is in the app data folder and holds no document text and no key' (Test-Path $hist) ((Test-Path $hist) -and -not (Hist-Text).Contains('DOCSENTINEL') -and -not (Hist-Text).Contains($SENT))
     $r = J "$P E('ai-history-btn').click(); await pause(400); const all = E('ai-hist-list').children.length; const s = E('ai-hist-search'); s.value = 'GIRAFFE'; s.dispatchEvent(new Event('input')); await pause(600); const found = [...E('ai-hist-list').querySelectorAll('.ai-hist-title')].map(x => x.textContent); s.value = 'zebra-nowhere'; s.dispatchEvent(new Event('input')); await pause(600); const none = [E('ai-hist-list').children.length, E('ai-hist-status').textContent]; s.value = ''; s.dispatchEvent(new Event('input')); await pause(600); return JSON.stringify([all > 1, found, none, document.activeElement.id, E('ai-history-btn').getAttribute('aria-pressed')])"
-    T 'C14 History view: search is case-insensitive and reports no matches' $r ($r -eq '[true,["Remember the giraffe question"],[0,"No conversations match."],"ai-hist-search","true"]')
+    T 'C14 History view: search is case-insensitive and reports no matches' $r ($r -eq '[true,["Recall the giraffe question"],[0,"No conversations match."],"ai-hist-search","true"]')
     $r = J "$P const li = E('ai-hist-list').querySelector('li[data-id=\""$giraffe\""]'); li.querySelector('[data-act=rename]').click(); await pause(100); const inp = li.querySelector('input'); inp.value = 'Giraffe   facts'; inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); await pause(600); const t = E('ai-hist-list').querySelector('li[data-id=\""$giraffe\""] .ai-hist-title').textContent; return JSON.stringify([t, aiChat.conv.title, E('ai-title').textContent, document.activeElement.dataset.act])"
     T 'C14 Rename (inline, Enter): the new name is cleaned and shown; focus returns to Rename' $r ($r -eq '["Giraffe facts","Giraffe facts","Giraffe facts","rename"]')
     $r = J "$P E('ai-panel').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); await pause(200); return JSON.stringify([aiChat.histOpen, E('ai-log').classList.contains('hidden'), document.activeElement.id])"

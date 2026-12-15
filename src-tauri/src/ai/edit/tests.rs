@@ -21,6 +21,7 @@ fn target(label: &str, doc: &str, full: &str) -> Target {
         base: None,
         file: None,
         unusable: None,
+        mem: None,
     }
 }
 
@@ -557,7 +558,7 @@ fn vault_case(text: &str) -> (TempDir, std::path::PathBuf, String, Vec<Target>) 
     let items = vec![context::ItemIn { kind: "vault".into(), reference: found.found[0].reference.clone(), ..Default::default() }];
     let comp = context::compose(&items, 1 << 20);
     assert_eq!(comp.sources[0].part, "file");
-    let ts = targets(&comp);
+    let ts = targets(&comp, None);
     (d, f, root, ts)
 }
 
@@ -636,7 +637,7 @@ fn a_changed_or_replaced_vault_file_is_refused() {
     let found = context::files(&d.0, &[f.to_string_lossy().to_string()], &[], &[]);
     std::fs::write(&f, format!("{DOC}later\n")).unwrap();
     let items = vec![context::ItemIn { kind: "vault".into(), reference: found.found[0].reference.clone(), ..Default::default() }];
-    let ts = targets(&context::compose(&items, 1 << 20));
+    let ts = targets(&context::compose(&items, 1 << 20), None);
     let (ps, refused) = parse(&edit("S1", &[("beta line", "BETA")]), &ts, "c", false);
     assert!(ps.is_empty() && refused[0].reason.contains("changed on disk after it was chosen"), "{refused:?}");
 }
@@ -678,8 +679,8 @@ fn a_vault_search_result_grants_no_write_authority() {
     let items = vec![context::ItemIn { kind: "vault".into(), reference: found.found[0].reference.clone(), ..Default::default() }];
     let comp = context::compose(&items, 1 << 20);
     assert_eq!(comp.sources[0].part, "excerpt");
-    assert!(targets(&comp).is_empty());
-    let (ps, refused) = parse(&edit("S1", &[("beta line", "BETA")]), &targets(&comp), "c", false);
+    assert!(targets(&comp, None).is_empty());
+    let (ps, refused) = parse(&edit("S1", &[("beta line", "BETA")]), &targets(&comp, None), "c", false);
     assert!(ps.is_empty());
     assert!(refused[0].reason.contains("Vault excerpts can't be changed"), "{refused:?}");
 }
@@ -694,7 +695,7 @@ fn read_only_sends_a_chosen_vault_file_as_an_excerpt_with_no_target() {
     assert_eq!(comp.sources[0].part, "excerpt");
     assert!(comp.sources[0].file.is_none());
     assert!(context::render(&comp, "N").contains("| Vault excerpt, folder: Notes"));
-    assert!(targets(&comp).is_empty());
+    assert!(targets(&comp, None).is_empty());
 }
 
 /* ---------------- backlog 011 (v2.3.0 stage 2) ---------------- */

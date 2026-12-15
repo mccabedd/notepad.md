@@ -138,9 +138,9 @@ try {
         $r = J "$P await theme('$th'); const muted = cs(document.body).getPropertyValue('--fg-muted').trim(); ta().focus(); await pause(150); const box = ta().closest('.ai-box'); const s = cs(box); const t = cs(ta()); const probe = document.createElement('div'); probe.style.color = 'var(--fg-muted)'; document.body.appendChild(probe); const mc = cs(probe).color; probe.remove(); const acc = document.createElement('div'); acc.style.color = 'var(--accent)'; document.body.appendChild(acc); const ac = cs(acc).color; acc.remove(); return JSON.stringify({ focused: document.activeElement === ta(), within: box.matches(':focus-within'), border: s.borderTopColor, muted: mc, accent: ac, shadow: s.boxShadow, taOutline: t.outlineStyle, taShadow: t.boxShadow })"
         $o = $r | ConvertFrom-Json
         T "F01 $th message box focused: neutral border (--fg-muted), no blue ring, no textarea outline" $r ($o.within -and $o.border -eq $o.muted -and $o.border -ne $o.accent -and $o.shadow -eq 'none' -and $o.taOutline -eq 'none' -and $o.taShadow -eq 'none')
-        $r = J "$P await theme('$th'); const sel = E('ai-ctx-mode'); sel.focus({ focusVisible: true }); await pause(150); const chip = E('ai-ctx-chip'); const c = cs(chip), s = cs(sel); const acc = document.createElement('div'); acc.style.color = 'var(--accent)'; document.body.appendChild(acc); const ac = cs(acc).color; acc.remove(); return JSON.stringify({ focused: document.activeElement === sel, fv: sel.matches(':focus-visible'), chipOutline: c.outlineStyle, chipShadow: c.boxShadow, chipBorder: c.borderTopColor, accent: ac, selOutline: s.outlineStyle })"
+        $r = J "$P await theme('$th'); const sel = E('ai-ctx-pick'); sel.focus({ focusVisible: true }); await pause(150); const chip = E('ai-ctx-chip'); const c = cs(chip), s = cs(sel); const acc = document.createElement('div'); acc.style.color = 'var(--accent)'; document.body.appendChild(acc); const ac = cs(acc).color; acc.remove(); return JSON.stringify({ focused: document.activeElement === sel, fv: sel.matches(':focus-visible'), chipOutline: c.outlineStyle, chipShadow: c.boxShadow, chipBorder: c.borderTopColor, accent: ac, selOutline: s.outlineStyle })"
         $o = $r | ConvertFrom-Json
-        T "F02 $th context chip focused: no blue outline or ring; select has no outline" $r ($o.focused -and $o.chipOutline -eq 'none' -and $o.chipShadow -eq 'none' -and $o.chipBorder -ne $o.accent -and $o.selOutline -eq 'none')
+        T "F02 $th context chip focused (v2.4.0: the paperclip button replaces the select): no blue outline or ring; the button has no outline" $r ($o.focused -and $o.chipOutline -eq 'none' -and $o.chipShadow -eq 'none' -and $o.chipBorder -ne $o.accent -and $o.selOutline -eq 'none')
         $r = J "$P await theme('$th'); const s = cs(E('ai-send')); return JSON.stringify([s.backgroundColor, s.color])"
         T "F03 $th Send keeps its accent colour" $r ($r -notmatch 'rgba\(0, 0, 0, 0\)')
         Shot "focus-$th"
@@ -166,12 +166,14 @@ try {
     J "$P await theme('light'); return 1" | Out-Null
 
     # ================= T: context typography =================
-    $r = J "$P const sel = E('ai-ctx-mode'); const o = sel.options[0]; return JSON.stringify({ sel: cs(sel).fontSize, selLh: cs(sel).lineHeight, opt: cs(o).fontSize, sum: cs(E('ai-ctx-summary')).fontSize, sumLh: cs(E('ai-ctx-summary')).lineHeight })"
+    # v2.4.0 Stage 5 (retired UI): the select is the paperclip button; its value is the label span (no option elements).
+    $r = J "$P const sel = E('ai-ctx-pick'); const o = E('ai-ctx-pick-label'); return JSON.stringify({ sel: cs(sel).fontSize, selLh: cs(sel).lineHeight, opt: cs(o).fontSize, sum: cs(E('ai-ctx-summary')).fontSize, sumLh: cs(E('ai-ctx-summary')).lineHeight })"
     $o = $r | ConvertFrom-Json
-    T 'T01 Context value, its options and the explanation are 11px (computed; the WebView2 popup itself needs a manual check)' $r ($o.sel -eq '11px' -and $o.opt -eq '11px' -and $o.sum -eq '11px')
-    $r = J "$P acCtxSetMode('vaultSearch'); await pause(400); const q = E('ai-ctx-query'); const o = { shown: !E('ai-ctx-search').hidden, q: cs(q).fontSize, ph: cs(q, '::placeholder').fontSize, find: cs(E('ai-ctx-find')).fontSize, sum: cs(E('ai-ctx-summary')).fontSize, sumText: E('ai-ctx-summary').textContent.slice(0, 60) }; acCtxSetMode('none'); await pause(300); return JSON.stringify(o)"
+    T 'T01 Context button, its value label and the explanation are 11px (computed)' $r ($o.sel -eq '11px' -and $o.opt -eq '11px' -and $o.sum -eq '11px')
+    # v2.4.0 Stage 5 (retired UI): Vault search is Automatic (the message is the query, Stage 3); no query field or Find button.
+    $r = J "$P acCtxSetMode('vaultSearch', true); await pause(400); const o = { mode: acCtx.mode, gone: ['ai-ctx-query', 'ai-ctx-find', 'ai-ctx-search'].every(id => !E(id)), sum: cs(E('ai-ctx-summary')).fontSize, sumText: E('ai-ctx-summary').textContent.slice(0, 60) }; acCtxSetMode('none', true); await pause(300); return JSON.stringify(o)"
     $o = $r | ConvertFrom-Json
-    T 'T02 Vault search: query, placeholder and Find stay 13px; the explanation is 11px' $r ($o.q -eq '13px' -and $o.ph -eq '13px' -and $o.find -eq '13px' -and $o.sum -eq '11px')
+    T 'T02 Vault search is Automatic (no query field or Find button); the explanation is 11px' $r ($o.mode -eq 'auto' -and $o.gone -and $o.sum -eq '11px')
     $r = J "$P const s = cs(ta()); const p = cs(ta(), '::placeholder'); return JSON.stringify([s.fontSize, s.lineHeight, p.fontSize])"
     T 'T03 Composer text stays 13px / 1.5' $r ($r -eq '["13px","19.5px","13px"]')
 

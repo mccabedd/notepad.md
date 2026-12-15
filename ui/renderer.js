@@ -4304,6 +4304,10 @@ async function insertImage() {
 /* ---------- toolbar dispatch ---------- */
 
 function runToolbarCommand(cmd) {
+  if (cmd === 'open-file') {
+    openFile(); // the same native picker as File > Open and Ctrl+O
+    return;
+  }
   if (cmd === 'translate-en') {
     if (typeof translateNonEnglish === 'function') translateNonEnglish();
     return;
@@ -4820,6 +4824,10 @@ function wireDomEvents() {
     } else if (e.code === 'KeyJ' && e.shiftKey) {
       e.preventDefault();
       toggleVaultPanel();
+    } else if (e.code === 'KeyI' && e.shiftKey) {
+      // AI Assistant panel (only while AI is turned on in Settings). Opening it sends nothing.
+      e.preventDefault();
+      if (typeof aiTogglePanel === 'function' && typeof aiChat === 'object' && aiChat.on) aiTogglePanel();
     } else if (e.code === 'KeyT' && e.shiftKey) {
       e.preventDefault();
       reopenClosedTab();

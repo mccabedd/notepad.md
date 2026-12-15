@@ -40,7 +40,10 @@ pub const WEB_TURNS: usize = 16;
 pub const WEB_TEXT_BYTES: usize = 8 * 1024;
 const MAX_TABS: usize = 16;
 
-pub const MODES: [&str; 6] = ["none", "document", "selection", "tabs", "vaultFiles", "vaultSearch"];
+/// v2.4.0 Stage 1: `mixed` is an explicitly authorized combination (CTX-07): editor documents
+/// (distinct tabs), at most one selection-bearing current-document source, and Vault sources,
+/// together at most context::MAX_SOURCES. Never with a web search; its class is always `x`.
+pub const MODES: [&str; 7] = ["none", "document", "selection", "tabs", "vaultFiles", "vaultSearch", "mixed"];
 
 /// The context the composer showed when the message was sent.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -49,6 +52,22 @@ pub struct Scope {
     pub mode: String,
     /// The editor tab ("doc12") for document and selection.
     pub doc: String,
+    /// v2.4.0 Stage 3: the user allowed, for this message, an attachment that is the memory file:
+    /// the consent token the preview offered (see consent_key), "" without consent. Codex Stage 3
+    /// finding 2: it names the draft, the memory file's association and the attached file's
+    /// identity, so it is void once any of them changes.
+    pub memory_confirmed: String,
+    /// v2.4.0 Stage 3: chosen by Automatic (from the message), not picked. None picked in the
+    /// composer is the no-context override: nothing at all, memory included.
+    pub auto: bool,
+    /// v2.4.0 Stage 4A (MEM-09/10): the message asks to change the memory file (Automatic found a
+    /// clear remember / update / forget request). Only with mode "document" on the memory file's
+    /// tab, and only with an edit consent (consent_key with the edit marker) for this draft.
+    pub memory_edit: bool,
+    /// v2.4.0 Stage 4B (WEB-01): with a web search, the user asked, for this draft only, for one
+    /// relevant memory excerpt to go with it. The excerpt goes only with the consent the preview
+    /// offered for it (memory_confirmed: web_memory_key). Never without a web search.
+    pub web_memory: bool,
 }
 
 pub fn web_allowed(mode: &str) -> bool {
@@ -82,33 +101,78 @@ pub fn check(scope: &Scope, items: &[ItemIn], web: bool) -> Result<(), String> {
             let mut seen = std::collections::HashSet::new();
             items.len() <= MAX_TABS && items.iter().all(|i| editor(i, "document") && i.sel.is_none() && context::is_tab_id(&i.reference) && seen.insert(i.reference.clone()))
         }
+        "mixed" => mixed_ok(scope, items),
         _ => items.len() <= context::MAX_SOURCES && items.iter().all(|i| i.kind == "vault"),
     };
     if ok { Ok(()) } else { Err(STALE.into()) }
 }
 
+/// An explicit combination: 1..=MAX_SOURCES items; editor documents of distinct tabs; at most one
+/// source carrying a selection (a selection item, or the current document with its selection
+/// marked), which must be the scope's document; Vault items as read by the checked reader.
+fn mixed_ok(scope: &Scope, items: &[ItemIn]) -> bool {
+    if items.is_empty() || items.len() > context::MAX_SOURCES {
+        return false;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut selections = 0;
+    for i in items {
+        match i.kind.as_str() {
+            "editor" => {
+                if !(i.part == "document" || i.part == "selection") || !context::is_tab_id(&i.reference) || !seen.insert(i.reference.clone()) {
+                    return false;
+                }
+                if i.part == "selection" || i.sel.is_some() {
+                    selections += 1;
+                    if !context::is_tab_id(&scope.doc) || i.reference != scope.doc || (i.part == "selection" && i.sel.is_some()) {
+                        return false;
+                    }
+                }
+            }
+            "vault" => {}
+            _ => return false,
+        }
+    }
+    selections <= 1
+}
+
 /* ---------------- prepared previews (corrective A2) ---------------- */
 
-/// How long a prepared preview may be sent with a web search.
+/// How long a prepared preview may be sent (v2.4.0 Stage 1: any request with an attachment).
 pub const PREP_TTL_MS: u64 = 10 * 60 * 1000;
 pub const PREP_STALE: &str = "The attached context is not the one prepared for this message. Review the context preview, then send again.";
 
-/// What a preparation is bound to: the window, the conversation, the context chosen (its mode and
-/// document), the provider and model (which set the limit), and the exact composition shown.
+/// What a preparation is bound to: the window, the conversation, the composer draft it was made
+/// for, the settings revision it was made under (policy inputs: write access, web search, the
+/// profile), the context chosen (its mode and document), the provider and model (which set the
+/// limit), and the exact composition shown (read-only form: what the model reads).
 pub struct PrepFor<'a> {
     pub window: &'a str,
     pub conv: &'a str,
+    pub draft: &'a str,
+    pub policy: u64,
     pub scope: &'a Scope,
     pub provider: &'a str,
     pub model: &'a str,
     pub comp: &'a context::Composition,
+    /// v2.4.0 Stage 3: the memory file as read for it (association, identity, content hash), or "".
+    pub memory: &'a str,
 }
 
 fn prep_mac(f: &PrepFor, at: u64) -> Option<String> {
     let k = key()?;
-    let comp = serde_json::to_string(&context::Composition { prep: String::new(), ..f.comp.clone() }).ok()?;
+    let comp = serde_json::to_string(&context::Composition { prep: String::new(), over: false, memory_confirm: String::new(), ..f.comp.clone() }).ok()?;
     let at = at.to_string();
-    Some(mac128(k, &["prep1", f.window, f.conv, &f.scope.mode, &f.scope.doc, f.provider, f.model, &comp, &at]))
+    let policy = f.policy.to_string();
+    let auto = if f.scope.auto { "1" } else { "0" };
+    let medit = if f.scope.memory_edit { "1" } else { "0" };
+    let wmem = if f.scope.web_memory { "1" } else { "0" };
+    Some(mac128(k, &["prep5", f.window, f.conv, f.draft, &policy, &f.scope.mode, &f.scope.doc, auto, medit, wmem, &f.scope.memory_confirmed, f.memory, f.provider, f.model, &comp, &at]))
+}
+
+/// A composer draft id as the page makes them: short, ASCII letters, digits, '-' and '_'.
+pub fn draft_id_ok(d: &str) -> bool {
+    d.len() <= 40 && d.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// A sealed handle for this preview: "p1.<issued ms>.<mac>". Nothing is kept here.
@@ -131,6 +195,70 @@ pub fn prep_check(handle: Option<&str>, f: &PrepFor, now: u64) -> Result<(), Str
     }
 }
 
+/// v2.4.0 Stage 1, Codex re-review 3: a prepared attachment is good for one admitted request.
+pub const PREP_USED: &str = "This attached context was already sent. Review the context preview, then send again.";
+
+/// One grant per draft (Codex re-review 4): the key of a draft in this window and conversation.
+pub fn draft_key(window: &str, conv: &str, draft: &str) -> String {
+    format!("{window}\u{1f}{conv}\u{1f}{draft}")
+}
+
+/// The drafts that have had their one admitted request, by window, conversation and draft id, with
+/// the time they were consumed. Every seal is still checked on its own (signature, composition,
+/// policy, expiry): this ledger only stops a second seal for the same draft (or the same seal
+/// twice) being admitted. Preparation checks the ledger and issues its seal under the ledger's
+/// lock (`seal_unless_consumed`), so every seal for a draft was issued no later than the draft was
+/// consumed; a record is forgotten only once all of them have expired, so forgetting can't reopen it.
+#[derive(Default)]
+pub struct PrepLedger {
+    used: std::collections::HashMap<String, u64>,
+}
+
+impl PrepLedger {
+    fn prune(&mut self, now: u64) {
+        let keep = PREP_TTL_MS + 120_000;
+        self.used.retain(|_, at| now.saturating_sub(*at) <= keep);
+    }
+
+    /// The draft already had its request.
+    pub fn consumed(&mut self, key: &str, now: u64) -> bool {
+        self.prune(now);
+        self.used.contains_key(key)
+    }
+
+    /// Preparation: a seal for the draft, unless it was already consumed (then PREP_USED). Called
+    /// with the ledger locked, `now` read under that lock.
+    pub fn seal_unless_consumed(&mut self, key: &str, now: u64, seal: impl FnOnce(u64) -> String) -> Result<String, String> {
+        if self.consumed(key, now) {
+            return Err(PREP_USED.to_string());
+        }
+        Ok(seal(now))
+    }
+
+    /// Admits a request in one step: refused when its draft was already consumed; otherwise
+    /// `admit` runs and the draft is consumed only when it succeeds, so a refused start leaves the
+    /// draft (and its seal, within its expiry) usable. `draft`: its key, or None for a request
+    /// that attaches nothing. The caller holds the ledger's lock across both.
+    pub fn admit<T, E: From<String>>(&mut self, draft: Option<&str>, now: u64, admit: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        self.prune(now);
+        if let Some(k) = draft {
+            if self.used.contains_key(k) {
+                return Err(E::from(PREP_USED.to_string()));
+            }
+        }
+        let out = admit()?;
+        if let Some(k) = draft {
+            self.used.insert(k.to_string(), now);
+        }
+        Ok(out)
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.used.len()
+    }
+}
+
 /* ---------------- provenance ---------------- */
 
 /// A message's provenance class, bound to it (see the module notes).
@@ -145,6 +273,10 @@ pub struct Prov {
     /// The selection (s): a keyed hash of its text, 16 hex.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub s: String,
+    /// v2.4.0 Stage 3: derived from the memory file (directly, or from earlier messages that
+    /// were): a keyed tag of the file's association, 16 hex. Part of the binding when present.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub k: String,
     /// The binding: 32 hex.
     pub m: String,
 }
@@ -159,7 +291,7 @@ impl Prov {
             "s" => hex(&self.d, 16) && hex(&self.s, 16),
             _ => false,
         };
-        parts && hex(&self.m, 32)
+        parts && hex(&self.m, 32) && (self.k.is_empty() || hex(&self.k, 16))
     }
 }
 
@@ -285,12 +417,16 @@ pub fn sel_key(doc: &str, text: &str) -> String {
 }
 
 /// The class of what a request newly attaches (from its composition, so it names what was really sent).
+/// v2.4.0 Stage 4B: with a web search that carries a memory excerpt (Scope.web_memory), the
+/// excerpt is not part of it: the exchange is marked memory-derived by the memory tag
+/// (bind_user_mem), which keeps it out of later web searches on its own. Otherwise unchanged.
 pub fn own_class(scope: &Scope, comp: &context::Composition) -> Class {
     if key().is_none() {
         return Class::Wide;
     }
-    let editor = comp.sources.iter().all(|s| s.kind == "editor");
-    match (scope.mode.as_str(), comp.sources.as_slice()) {
+    let sources: Vec<&context::Prepared> = comp.sources.iter().filter(|s| !(scope.web_memory && s.kind == "memory")).collect();
+    let editor = sources.iter().all(|s| s.kind == "editor" && !s.memory);
+    match (scope.mode.as_str(), sources.as_slice()) {
         (_, []) => Class::None,
         ("document", [s]) if editor => Class::Doc(doc_key(&s.fid, &s.reference)),
         ("selection", [s]) if editor => {
@@ -303,23 +439,83 @@ pub fn own_class(scope: &Scope, comp: &context::Composition) -> Class {
 }
 
 /// Binds a class to a user message (by its text).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn bind_user(c: &Class, text: &str) -> Prov {
-    bind(c, "u", &[text])
+    bind_user_mem(c, "", text)
+}
+
+/// As bind_user, for a request derived from the memory file whose tag is `k` (see mem_tag).
+pub fn bind_user_mem(c: &Class, k: &str, text: &str) -> Prov {
+    bind(c, "u", k, &[text])
+}
+
+/// Codex Stage 3 finding 2: the consent token for attaching the memory file to one draft
+/// (`draft`: draft_key), for one association (`tag`, mem_tag) and the exact files attached
+/// (`ids`, their identities). "" without the binding key.
+pub fn consent_key(draft: &str, tag: &str, ids: &[String]) -> String {
+    let mut ids = ids.to_vec();
+    ids.sort();
+    let ids = ids.join("\u{1f}");
+    key().map(|k| mac128(k, &["consent1", draft, tag, &ids])).unwrap_or_default()
+}
+
+/// v2.4.0 Stage 4B (WEB-01/02): the consent token for sending one memory excerpt with a web
+/// search: for one draft (`draft`: draft_key) and its exact text, one association (`tag`), the
+/// memory file as read (`stamp`: association, identity, content hash), the exact excerpt, and the
+/// provider, model and endpoint it goes to (`peer`), and the memory authorization epoch (`epoch`:
+/// mod.rs mem_epoch, changed when memory is turned off or on or its file changes; Codex 4B
+/// finding 1). Any change makes it void. "" without the binding key, a stamp or a peer.
+pub fn web_memory_key(draft: &str, text: &str, tag: &str, stamp: &str, excerpt: &str, peer: &str, epoch: u64) -> String {
+    if tag.is_empty() || stamp.is_empty() || peer.is_empty() {
+        return String::new();
+    }
+    key().map(|k| mac128(k, &["webmem2", draft, text, tag, stamp, excerpt, peer, &format!("{epoch:x}")])).unwrap_or_default()
+}
+
+/// The tag of a memory file association ("" without the binding key: then memory isn't used).
+pub fn mem_tag(assoc: &str) -> String {
+    match key() {
+        Some(k) if !assoc.is_empty() => format!("{:016x}", mac64(k, 5, &["mem", assoc])),
+        _ => String::new(),
+    }
 }
 
 /// Binds a class to a reply: its exact final text, the assistant role, and the binding of the user
 /// message it answers (corrective stage A1). Issued only when the backend has the whole reply as it
 /// was streamed to the page, so a reply whose saved text changes later no longer checks out.
 pub fn bind_reply(c: &Class, user: &Prov, text: &str) -> Prov {
-    bind(c, "a2", &[&user.m, text])
+    // A reply is memory-derived exactly when the message it answers was.
+    bind(c, "a2", &user.k, &[&user.m, text])
 }
 
-fn bind(c: &Class, role: &str, rest: &[&str]) -> Prov {
+fn bind(c: &Class, role: &str, k: &str, rest: &[&str]) -> Prov {
     let (cl, d, s) = c.parts();
     let mut parts = vec![role, cl, d, s];
+    // Bindings made before Stage 3 (no tag) are unchanged.
+    if !k.is_empty() {
+        parts.extend_from_slice(&["k", k]);
+    }
     parts.extend_from_slice(rest);
-    let m = key().map(|k| mac128(k, &parts)).unwrap_or_default();
-    Prov { c: cl.into(), d: d.into(), s: s.into(), m }
+    let m = key().map(|key| mac128(key, &parts)).unwrap_or_default();
+    Prov { c: cl.into(), d: d.into(), s: s.into(), k: k.into(), m }
+}
+
+/// The class a turn's provenance claims, if its binding checks out (a reply against the user
+/// message before it).
+fn verified(t: &Turn, last_user: Option<&Prov>) -> Option<Class> {
+    let p = t.prov.as_ref().filter(|p| p.well_formed())?;
+    key()?;
+    let class = match p.c.as_str() {
+        "n" => Class::None,
+        "d" => Class::Doc(p.d.clone()),
+        "s" => Class::Sel(p.d.clone(), p.s.clone()),
+        _ => Class::Wide,
+    };
+    let expect = match t.role {
+        Role::User => Some(bind_user_mem(&class, &p.k, &t.text)),
+        Role::Assistant => last_user.map(|u| bind_reply(&class, u, &t.text)),
+    };
+    (expect.as_ref() == Some(p)).then_some(class)
 }
 
 /// The class of each turn, checked: a user message by its text, a reply by the message before it.
@@ -328,21 +524,11 @@ pub fn classes(turns: &[Turn]) -> Vec<Class> {
     let mut out = Vec::with_capacity(turns.len());
     let mut last_user: Option<Prov> = None;
     for t in turns {
-        let c = match (&t.prov, key()) {
-            (Some(p), Some(_)) if p.well_formed() => {
-                let class = match p.c.as_str() {
-                    "n" => Class::None,
-                    "d" => Class::Doc(p.d.clone()),
-                    "s" => Class::Sel(p.d.clone(), p.s.clone()),
-                    _ => Class::Wide,
-                };
-                let expect = match t.role {
-                    Role::User => Some(bind_user(&class, &t.text)),
-                    Role::Assistant => last_user.as_ref().map(|u| bind_reply(&class, u, &t.text)),
-                };
-                if expect.as_ref() == Some(p) { class } else { Class::Wide }
-            }
-            _ => Class::Wide,
+        let c = match verified(t, last_user.as_ref()) {
+            // v2.4.0 Stage 3: memory-derived material never goes with a web search.
+            Some(_) if t.prov.as_ref().is_some_and(|p| !p.k.is_empty()) => Class::Wide,
+            Some(c) => c,
+            None => Class::Wide,
         };
         if t.role == Role::User {
             last_user = t.prov.clone().filter(|_| c != Class::Wide);
@@ -379,6 +565,92 @@ pub fn web_turns(turns: &[Turn], now: &Class) -> (Vec<Turn>, usize) {
     (keep, n)
 }
 
+/// Codex Stage 3 finding 1: the key a memory-derived turn is recorded under in the memory ledger
+/// (memory::ledger), independent of the provenance the turn carries. A user message is keyed by
+/// its conversation and text. Codex Stage 3 re-review 3: a reply by its conversation, the message
+/// it answers (`answered`, "" before any) and its own text, so the same reply text elsewhere is
+/// never taken for it. "" without the binding key.
+pub fn turn_key(conv: &str, t: &Turn, answered: &str) -> String {
+    let Some(k) = key() else { return String::new() };
+    match t.role {
+        Role::User => mac128(k, &["mt1", "u", conv, &t.text]),
+        Role::Assistant => mac128(k, &["mt2", "a", conv, answered, &t.text]),
+    }
+}
+
+/// The ledger key of a conversation that has had a memory-derived exchange. "" without the key.
+pub fn conv_key(conv: &str) -> String {
+    key().map(|k| mac128(k, &["mt1", "c", conv])).unwrap_or_default()
+}
+
+/// What the memory ledger knows about a conversation: whether it has had a memory-derived
+/// exchange, and the association tag each recorded turn came from.
+pub trait MemoryKnown {
+    fn marked(&self) -> bool;
+    /// `answered`: the text of the user message a reply answers ("" before any; unused for a
+    /// user message).
+    fn tag_of(&self, t: &Turn, answered: &str) -> Option<String>;
+}
+
+/// v2.4.0 Stage 3 (ordinary Send, Regenerate, and Web with `active` ""): the earlier turns that
+/// may be sent with the memory file whose tag is `active` ("" = memory off, no file, or a web
+/// search). Codex Stage 3 finding 1: the boundary doesn't depend on the provenance a turn carries.
+/// A turn is restricted when
+/// - the ledger recorded it as memory-derived (whatever its provenance says now), unless its tag
+///   is the active one;
+/// - its provenance claims memory and doesn't check out, or names another tag;
+/// - its conversation has had a memory-derived exchange and its provenance is missing or doesn't
+///   check out (stripped or altered: fail closed).
+/// A restricted turn takes its whole exchange (the user message and every reply to it) out.
+/// History written before Stage 3 in a conversation never used with memory is sent as before.
+/// Returns the turns kept, how many were left out, and whether a kept one is memory-derived.
+pub fn memory_turns(earlier: &[Turn], active: &str, known: &dyn MemoryKnown) -> (Vec<Turn>, usize, bool) {
+    let marked = known.marked();
+    // Pass 1: each turn's verdict (restricted or not, memory-derived or not).
+    let mut verdict = Vec::with_capacity(earlier.len());
+    let mut last_user: Option<Prov> = None;
+    let mut answered = "";
+    for t in earlier {
+        let ok = verified(t, last_user.as_ref()).is_some();
+        let claimed = t.prov.as_ref().filter(|p| !p.k.is_empty()).map(|p| p.k.clone());
+        let recorded = known.tag_of(t, answered);
+        let derived = recorded.is_some() || claimed.is_some();
+        let mut restricted = false;
+        if let Some(tag) = &recorded {
+            restricted |= active.is_empty() || tag != active;
+        }
+        if let Some(k) = &claimed {
+            restricted |= active.is_empty() || k != active || !ok;
+        }
+        if marked && !ok {
+            restricted = true;
+        }
+        if t.role == Role::User {
+            last_user = t.prov.clone();
+            answered = &t.text;
+        }
+        verdict.push((restricted, derived));
+    }
+    // Pass 2: whole exchanges. Replies before the first user message form their own exchange.
+    let mut out = Vec::with_capacity(earlier.len());
+    let (mut omitted, mut derived) = (0, false);
+    let mut i = 0;
+    while i < earlier.len() {
+        let mut j = i + 1;
+        while j < earlier.len() && earlier[j].role != Role::User {
+            j += 1;
+        }
+        if verdict[i..j].iter().any(|v| v.0) {
+            omitted += j - i;
+        } else {
+            derived |= verdict[i..j].iter().any(|v| v.1);
+            out.extend_from_slice(&earlier[i..j]);
+        }
+        i = j;
+    }
+    (out, omitted, derived)
+}
+
 /// The class of a request's message and reply: what it attaches, joined with every earlier turn sent.
 pub fn request_class(own: Class, sent_earlier: &[Turn]) -> Class {
     classes(sent_earlier).iter().fold(own, |acc, c| acc.join(c))
@@ -399,8 +671,19 @@ mod tests {
         ItemIn { kind: kind.into(), part: part.into(), reference: r.into(), text: "t".into(), ..Default::default() }
     }
     fn sc(mode: &str, doc: &str) -> Scope {
-        Scope { mode: mode.into(), doc: doc.into() }
+        Scope { mode: mode.into(), doc: doc.into(), ..Scope::default() }
     }
+    struct Known(bool, Vec<(String, String)>);
+    impl MemoryKnown for Known {
+        fn marked(&self) -> bool {
+            self.0
+        }
+        fn tag_of(&self, t: &Turn, answered: &str) -> Option<String> {
+            let key = turn_key("c1", t, answered);
+            self.1.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())
+        }
+    }
+
     fn turn(role: Role, text: &str, prov: Option<Prov>) -> Turn {
         Turn { role, text: text.into(), web: false, prov }
     }
@@ -527,7 +810,7 @@ mod tests {
                 assert_eq!(t.len(), 1);
                 assert_eq!(t[0].text, next.text);
                 // An it10 binding (role "a", anchored to the question only) no longer checks out.
-                let legacy = turn(Role::Assistant, &r.text, Some(bind(&n, "a", &[&q.prov.as_ref().unwrap().m])));
+                let legacy = turn(Role::Assistant, &r.text, Some(bind(&n, "a", "", &[&q.prov.as_ref().unwrap().m])));
                 assert_eq!(web_turns(&[q.clone(), legacy, next.clone()], &n).1, 0);
                 // Missing binding (a stopped or failed reply gets none).
                 assert_eq!(web_turns(&[q.clone(), turn(Role::Assistant, &r.text, None), next.clone()], &n).1, 0);
@@ -566,7 +849,7 @@ mod tests {
                 let comp = |items: &[ItemIn]| context::compose(items, 65536).read_only();
                 let s = sc("document", "doc1");
                 let shown = comp(&[it("PREVIEWED text")]);
-                let f = |c: &'static str, m: &'static str, sc: &'static Scope, co: &'static context::Composition| PrepFor { window: "main", conv: c, scope: sc, provider: "openai", model: m, comp: co };
+                let f = |c: &'static str, m: &'static str, sc: &'static Scope, co: &'static context::Composition| PrepFor { window: "main", conv: c, draft: "d1", policy: 7, scope: sc, provider: "openai", model: m, comp: co, memory: "" };
                 let s: &'static Scope = Box::leak(Box::new(s));
                 let shown: &'static context::Composition = Box::leak(Box::new(shown));
                 let now = 1_800_000_000_000u64;
@@ -591,7 +874,189 @@ mod tests {
                 assert!(late.contains("expired"));
                 let moved = h.replacen(&now.to_string(), &(now + 5).to_string(), 1);
                 assert!(prep_check(Some(&moved), &f("c1", "m1", s, shown), now + 10).is_err(), "the time is sealed too");
+                // v2.4.0 Stage 1: another draft or another settings revision is not the one prepared.
+                let g = |draft: &'static str, policy: u64| PrepFor { window: "main", conv: "c1", draft, policy, scope: s, provider: "openai", model: "m1", comp: shown, memory: "" };
+                assert!(prep_check(Some(&h), &g("d1", 7), now).is_ok());
+                assert!(prep_check(Some(&h), &g("d2", 7), now).is_err());
+                assert!(prep_check(Some(&h), &g("d1", 8), now).is_err());
+                let w = PrepFor { window: "vault-1", ..g("d1", 7) };
+                assert!(prep_check(Some(&h), &w, now).is_err());
             })
+        });
+    }
+
+    #[test]
+    fn a_draft_admits_one_request_whatever_seals_it_was_given() {
+        let mut l = PrepLedger::default();
+        let now = 10_000_000u64;
+        let a = draft_key("main", "c1", "dA1");
+        // Two seals issued for the same draft (sequential submission): the first is admitted, the
+        // second refused, and the consumed draft gets no new seal either.
+        let s1 = l.seal_unless_consumed(&a, now, |t| format!("p1.{t}.x"));
+        let s2 = l.seal_unless_consumed(&a, now + 5, |t| format!("p1.{t}.y"));
+        assert!(s1.is_ok() && s2.is_ok() && s1 != s2);
+        let first: Result<u32, String> = l.admit(Some(&a), now + 10, || Ok(1));
+        assert_eq!(first, Ok(1));
+        let second: Result<u32, String> = l.admit(Some(&a), now + 20, || Ok(2));
+        assert_eq!(second, Err(PREP_USED.to_string()));
+        assert_eq!(l.seal_unless_consumed(&a, now + 30, |t| format!("p1.{t}.z")), Err(PREP_USED.to_string()));
+        // The same draft id in another conversation or window is another draft.
+        assert!(!l.consumed(&draft_key("main", "c2", "dA1"), now + 30));
+        assert!(!l.consumed(&draft_key("other", "c1", "dA1"), now + 30));
+        // A refused start consumes nothing: the draft can be sent again.
+        let b = draft_key("main", "c1", "dB1");
+        let refused: Result<u32, String> = l.admit(Some(&b), now + 40, || Err("Too many replies".to_string()));
+        assert!(refused.is_err());
+        let retried: Result<u32, String> = l.admit(Some(&b), now + 50, || Ok(3));
+        assert_eq!(retried, Ok(3));
+        // None attaches nothing and consumes nothing.
+        let none: Result<u32, String> = l.admit(None, now + 60, || Ok(4));
+        assert_eq!(none, Ok(4));
+        assert_eq!(l.len(), 2);
+        // Kept while any seal issued for the draft (all at or before now + 10) could still pass
+        // prep_check's expiry ...
+        let edge = now + 10 + PREP_TTL_MS + 120_000;
+        let reopened: Result<u32, String> = l.admit(Some(&a), edge, || Ok(5));
+        assert_eq!(reopened, Err(PREP_USED.to_string()));
+        // ... and forgotten only after that, when every one of them has expired.
+        let gone = edge + 1;
+        assert!(gone - (now + 5) > PREP_TTL_MS);
+        assert!(!l.consumed(&a, gone));
+        assert_eq!(l.len(), 1);
+    }
+
+    #[test]
+    fn concurrent_submissions_of_two_seals_for_one_draft_admit_exactly_one() {
+        use std::sync::{Arc, Barrier, Mutex};
+        let ledger = Arc::new(Mutex::new(PrepLedger::default()));
+        let admitted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let gate = Arc::new(Barrier::new(16));
+        let key = draft_key("main", "c1", "dC1");
+        let hs: Vec<_> = (0..16)
+            .map(|_| {
+                let (ledger, admitted, gate, key) = (ledger.clone(), admitted.clone(), gate.clone(), key.clone());
+                std::thread::spawn(move || {
+                    gate.wait();
+                    let r: Result<(), String> = ledger.lock().unwrap().admit(Some(&key), 5_000, || {
+                        admitted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Ok(())
+                    });
+                    r.is_ok()
+                })
+            })
+            .collect();
+        let oks = hs.into_iter().map(|h| h.join().unwrap()).filter(|ok| *ok).count();
+        assert_eq!(oks, 1);
+        assert_eq!(admitted.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn an_explicit_combination_is_checked_exactly() {
+        let ed = |r: &str, part: &str| ItemIn { kind: "editor".into(), part: part.into(), reference: r.into(), text: "t".into(), ..Default::default() };
+        let va = |r: &str| ItemIn { kind: "vault".into(), reference: r.into(), ..Default::default() };
+        let m = sc("mixed", "doc1");
+        // Selection plus an open tab plus a Vault file: allowed.
+        assert!(check(&m, &[ed("doc1", "selection"), ed("doc2", "document"), va("v1")], false).is_ok());
+        // Current document with its selection marked, plus another tab.
+        let marked = ItemIn { sel: Some([0, 1]), ..ed("doc1", "document") };
+        assert!(check(&m, &[marked.clone(), ed("doc3", "document")], false).is_ok());
+        // Never with a web search; never empty; never the same tab twice; one selection at most,
+        // and only of the scope's document; nothing but editor and Vault items; at most 8.
+        assert_eq!(check(&m, &[ed("doc1", "selection")], true).unwrap_err(), WEB_CONTEXT);
+        assert!(check(&m, &[], false).is_err());
+        assert!(check(&m, &[ed("doc2", "document"), ed("doc2", "document")], false).is_err());
+        assert!(check(&m, &[ed("doc1", "selection"), ItemIn { sel: Some([0, 1]), ..ed("doc2", "document") }], false).is_err());
+        assert!(check(&m, &[ed("doc2", "selection")], false).is_err());
+        assert!(check(&m, &[ItemIn { kind: "web".into(), ..va("v") }], false).is_err());
+        let many: Vec<ItemIn> = (0..9).map(|i| va(&format!("v{i}"))).collect();
+        assert!(check(&m, &many, false).is_err());
+        assert!(check(&m, &many[..8], false).is_ok());
+        assert!(!web_allowed("mixed"));
+    }
+
+    #[test]
+    fn memory_derived_turns_replay_only_with_their_file_and_never_with_web() {
+        super::super::secrets::tests::with_data_dir(|_| {
+            let k = mem_tag("0123456789abcdef0123456789abcdef");
+            let other = mem_tag("fedcba9876543210fedcba9876543210");
+            assert_eq!(k.len(), 16);
+            assert_ne!(k, other);
+            assert!(mem_tag("").is_empty());
+            // An exchange derived from memory, one ordinary exchange, one legacy (no provenance).
+            let mu = bind_user_mem(&Class::Wide, &k, "what do I like?");
+            let mr = bind_reply(&Class::Wide, &mu, "MEMREPLY-SENTINEL");
+            assert_eq!(mr.k, k, "a reply inherits the tag of the message it answers");
+            let ou = bind_user(&Class::None, "hello");
+            let or = bind_reply(&Class::None, &ou, "hi");
+            assert!(ou.k.is_empty() && or.k.is_empty());
+            let turns = vec![
+                turn(Role::User, "legacy", None),
+                turn(Role::Assistant, "legacy reply", None),
+                turn(Role::User, "what do I like?", Some(mu.clone())),
+                turn(Role::Assistant, "MEMREPLY-SENTINEL", Some(mr.clone())),
+                turn(Role::User, "hello", Some(ou.clone())),
+                turn(Role::Assistant, "hi", Some(or.clone())),
+            ];
+            // Same file, memory on: everything kept, and the request is memory-derived.
+            let none = Known(false, Vec::new());
+            let (kept, n, d) = memory_turns(&turns, &k, &none);
+            assert_eq!((kept.len(), n, d), (6, 0, true));
+            // Memory off, or another file: the derived exchange is left out, the rest kept.
+            for active in ["", other.as_str()] {
+                let (kept, n, d) = memory_turns(&turns, active, &none);
+                assert_eq!((kept.len(), n, d), (4, 2, false));
+                assert!(kept.iter().all(|t| !t.text.contains("MEMREPLY-SENTINEL") && t.text != "what do I like?"));
+            }
+            // A forged tag (binding doesn't check out) is never replayed.
+            let forged = Prov { k: k.clone(), ..ou.clone() };
+            let (kept, n, _) = memory_turns(&[turn(Role::User, "hello", Some(forged.clone())), turn(Role::Assistant, "hi", Some(or.clone()))], &k, &none);
+            assert_eq!((kept.len(), n), (0, 2));
+            // Codex Stage 3 finding 1: the ledger, not the turn's provenance, decides. Recorded:
+            // the derived message and its reply (and an inherited later exchange).
+            let iu = bind_user_mem(&Class::None, &k, "and then?");
+            let ir = bind_reply(&Class::None, &iu, "INHERITED-SENTINEL");
+            let mut all = turns.clone();
+            all.push(turn(Role::User, "and then?", Some(iu)));
+            all.push(turn(Role::Assistant, "INHERITED-SENTINEL", Some(ir)));
+            let ledger = Known(true, vec![(turn_key("c1", &all[2], ""), k.clone()), (turn_key("c1", &all[3], &all[2].text), k.clone()), (turn_key("c1", &all[6], ""), k.clone()), (turn_key("c1", &all[7], &all[6].text), k.clone())]);
+            let strip = |t: &Turn| Turn { prov: None, ..t.clone() };
+            let alter = |t: &Turn| Turn { prov: t.prov.clone().map(|p| Prov { k: String::new(), c: "n".into(), ..p }), ..t.clone() };
+            for change in [&strip as &dyn Fn(&Turn) -> Turn, &alter] {
+                let tampered: Vec<Turn> = all.iter().enumerate().map(|(i, t)| if [2, 3, 6, 7].contains(&i) { change(t) } else { t.clone() }).collect();
+                for active in ["", other.as_str()] {
+                    let (kept, n, d) = memory_turns(&tampered, active, &ledger);
+                    assert!(!d && kept.iter().all(|t| !t.text.contains("SENTINEL") && t.text != "what do I like?" && t.text != "and then?"), "{kept:?}");
+                    // The legacy exchange in a memory conversation has no provenance: it is left
+                    // out too (fail closed); the verified ordinary exchange stays.
+                    assert_eq!((kept.len(), n), (2, 6));
+                    assert_eq!(kept[0].text, "hello");
+                }
+                // Even with the recorded file active, tampered provenance is never trusted.
+                let (kept, _, _) = memory_turns(&tampered, &k, &ledger);
+                assert_eq!(kept.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["hello", "hi"]);
+            }
+            // Intact, with the recorded file active: the derived exchanges go again.
+            let (kept, n, d) = memory_turns(&all, &k, &ledger);
+            assert!(d && n == 2 && kept.iter().any(|t| t.text.contains("INHERITED-SENTINEL")));
+            // A conversation never used with memory keeps its legacy history as before.
+            let (kept, n, _) = memory_turns(&turns[..2], "", &none);
+            assert_eq!((kept.len(), n), (2, 0));
+            // Stripping the tag breaks the binding: the turn reads as unverifiable (Wide).
+            let stripped = Prov { k: String::new(), ..mu.clone() };
+            assert_eq!(classes(&[turn(Role::User, "what do I like?", Some(stripped))])[0], Class::Wide);
+            // Never with a web search: a derived turn is Wide, so web_turns stops before it.
+            let cls = classes(&turns);
+            assert_eq!(cls[2], Class::Wide);
+            assert_eq!(cls[3], Class::Wide);
+            assert_eq!(cls[4], Class::None);
+            let mut with_new = turns.clone();
+            with_new.push(turn(Role::User, "now", None));
+            let (sent, _) = web_turns(&with_new, &Class::None);
+            assert!(sent.iter().all(|t| !t.text.contains("MEMREPLY-SENTINEL") && t.text != "what do I like?"));
+            // A malformed tag fails well-formedness.
+            assert!(!Prov { k: "zz".into(), ..mu.clone() }.well_formed());
+            // Bindings without a tag are unchanged from before Stage 3.
+            assert_eq!(bind_user(&Class::None, "x"), bind_user_mem(&Class::None, "", "x"));
         });
     }
 

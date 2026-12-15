@@ -237,8 +237,10 @@ try {
     T 'X00 Assistant on with the compatible endpoint (loopback mock)' $r ($r -eq 'true|compatible|mock-model|true')
 
     # X01 None is the default: nothing from the document is sent, no preamble, no markers.
-    $r = J "$Q return JSON.stringify([acCtx.mode, E('ai-ctx-mode').value, ai.view.config.defaultContext, E('ai-ctx-summary').textContent, E('ai-ctx-toggle').hidden, [...E('ai-ctx-mode').options].map(o => o.value)])"
-    T 'X01 Context starts at None (Settings default None); the picker offers the five modes (v2.3.0 Stage C, REF-17: Selection is now Include selected text only under Current document)' $r ($r -eq '["none","none","none","Nothing from your documents is sent.",true,["none","document","tabs","vaultFiles","vaultSearch"]]')
+    # v2.4.0 Stage 5 (retired UI): the Context drop-down is now the paperclip menu (#ai-ctx-pick) and the
+    # default is Automatic (MIG-01); None is chosen from the menu for this draft, as acCtxSetMode(m, true).
+    $r = J "$Q const def = [acCtx.mode, ai.view.config.defaultContext]; acCtxSetMode('none', true); await pause(300); return JSON.stringify([...def, acCtx.mode, E('ai-ctx-pick-label').textContent, E('ai-ctx-summary').textContent, E('ai-ctx-toggle').hidden, [...E('ai-ctx-menu').querySelectorAll('[data-mode]')].map(o => o.dataset.mode)])"
+    T 'X01 Context starts at Automatic (v2.4.0 MIG-01 default); No context chosen from the paperclip menu: nothing from the documents is sent; the menu offers its six choices (v2.4.0 Stage 2)' $r ($r -eq '["auto","auto","none","No context","Nothing from your documents is sent.",true,["auto","selection","document","tabs","vaultFiles","none"]]')
     Mock-Reset
     $r = J "$Q await send('Hello with none'); await idle(); return JSON.stringify([last().state, (aiChat.conv.messages[aiChat.conv.messages.length - 2].sources || []).length])"
     $b = Body
@@ -303,19 +305,23 @@ try {
     $r = J "$Q await send('Files check'); await idle(); return last().state"
     $b = Body
     T 'X06 The request holds the two chosen files only, as marked Vault excerpts with their folders' "$r / zq=[$($b.Zq)] heads=$(($b.Blocks | ForEach-Object { $_.Head }) -join ' ; ')" ($r -eq 'complete' -and $b.Zq -eq 'ZQALPHA,ZQHIDDEN' -and ($b.Blocks | ForEach-Object { $_.Head }) -join ';' -eq 'plan.md | Vault excerpt, folder: Projects;secret.md | Vault excerpt, folder: Private')
-    $r = J "$Q E('ai-ctx-list').querySelectorAll('.ai-ctx-remove')[1].click(); await pause(500); return JSON.stringify([acCtx.files.length, shown().map(s => s.name)])"
+    # v2.4.0 Stage 5 (retired UI): after Send the picker returns to Automatic, so the two files are chosen again first.
+    $r = J "$Q await acCtxAddPaths([V + '\\Projects\\plan.md', V + '\\Private\\secret.md']); await ready(); acCtx.open = true; acCtxRender(); E('ai-ctx-list').querySelectorAll('.ai-ctx-remove')[1].click(); await pause(500); return JSON.stringify([acCtx.files.length, shown().map(s => s.name)])"
     T 'X06 Remove takes a chosen file out of the preview' $r ($r -eq '[1,["plan.md"]]')
 
+    # v2.4.0 Stage 5 (retired UI): no Vault query field or Find button; Vault search is Automatic, so the query comes from the
+    # message (a quoted term, Stage 2 VLT-01) or is passed to acCtxSearch(q).
+    $X07MSG = 'Search my Vault for "needle" @cite'
     # X07 Vault search: hidden and dot folders left out; best matches first; injection content stays data.
-    $r = J "$Q window.__pwned = 0; acCtxSetMode('vaultSearch'); E('ai-ctx-query').value = 'needle'; const t0 = performance.now(); await acCtxSearch(); await until(() => !acCtx.search.running); const ms = Math.round(performance.now() - t0); await ready(); const s = shown(); acCtx.open = true; acCtxRender(); const list = E('ai-ctx-list'); return JSON.stringify([acCtx.search.found.map(f => f.rel).slice(0, 3), acCtx.search.found.length, acCtx.search.found.some(f => /Private|obsidian|Linked/.test(f.rel)), acCtx.search.note, s.length, list.querySelectorAll('img,script,a,iframe').length, window.__pwned, [...list.querySelectorAll('pre')].some(p => p.textContent.includes('<script>')), ms])"
+    $r = J "$Q window.__pwned = 0; acCtxSetMode('vaultSearch', true); const i = E('ai-input'); i.focus(); i.value = '$X07MSG'; i.dispatchEvent(new Event('input', { bubbles: true })); const t0 = performance.now(); await until(() => acCtx.search.done && !acCtx.search.running && acCtx.search.query === 'needle', 15000); const ms = Math.round(performance.now() - t0); await ready(); const s = shown(); acCtx.open = true; acCtxRender(); const list = E('ai-ctx-list'); return JSON.stringify([acCtx.search.found.map(f => f.rel).slice(0, 3), acCtx.search.found.length, acCtx.search.found.some(f => /Private|obsidian|Linked/.test(f.rel)), acCtx.search.note, s.length, list.querySelectorAll('img,script,a,iframe').length, window.__pwned, [...list.querySelectorAll('pre')].some(p => p.textContent.includes('<script>')), ms])"
     $o = $r | ConvertFrom-Json
     T 'X07 Search: plan.md (5 matches) then inj.md (3), then fillers; 8 attached; nothing from Private, .obsidian or the junction' $r (($o[0] -join ',') -eq 'Projects\plan.md,Notes\inj.md,Filler\f0001.md' -and $o[1] -eq 8 -and $o[2] -eq $false -and $o[4] -eq 8)
-    T 'X07 The search note says how many matched and that hidden items were left out (v2.3.0 018)' "$($o[3])" ("$($o[3])" -match '^253 files matched, top 8 attached \(hidden items left out\)$')
+    T 'X07 The search note says how many matched and that hidden items were left out (v2.4.0 wording)' "$($o[3])" ("$($o[3])" -match '^253 notes match .needle., the best 8 attached as excerpts\. Hidden items were left out\.$')
     T 'X07 Injected markup in a source is shown as text in the preview: no elements, nothing runs' $r ($o[5] -eq 0 -and $o[6] -eq 0 -and $o[7] -eq $true)
     M 'AI Vault search, 250+ files (Enter to results)' "$($o[8]) ms"
     Mock-Reset
     $pv = J "$Q return JSON.stringify(shown().map(s => s.text))"
-    $r = J "$Q await send('Search check @cite'); await idle(); const body = lastBody(); window.__searchReply = last().id; window.__searchConv = aiChat.conv.id; return JSON.stringify([last().state, cites(body), body.querySelectorAll('img,script').length, window.__pwned])"
+    $r = J "$Q await send('$X07MSG'); await idle(); const body = lastBody(); window.__searchReply = last().id; window.__searchConv = aiChat.conv.id; return JSON.stringify([last().state, cites(body), body.querySelectorAll('img,script').length, window.__pwned])"
     $b = Body
     $inj = @($b.Blocks | Where-Object { $_.Text.Contains('ZQINJ') })
     T 'X07 The request holds only the 8 excerpts shown (no hidden, dot, outside or link text)' "zq=[$($b.Zq)] $(Texts-Equal $b.Blocks $pv)" ($b.Zq -eq 'ZQALPHA,ZQINJ' -and (Texts-Equal $b.Blocks $pv) -eq 'same')
@@ -342,8 +348,8 @@ try {
     $r = J "$Q const q = 'needle'; const [ui, a, b] = await Promise.all([vinvoke('cmd_vault_search', { scope: vNorm(V), query: q, mode: 'contents', gen: 990001, hidden: [], hideDots: false }), invoke('cmd_ai_context_search', { root: vNorm(V), query: q, hidden: [], gen: 9001 }), (async () => { await pause(2); return invoke('cmd_ai_context_search', { root: vNorm(V), query: 'filler', hidden: [], gen: 9002 }); })()]); return JSON.stringify([ui.cancelled, !!ui.error, ui.searched, a.cancelled || a.found.length === 8, b.cancelled, b.found.length, b.matched])"
     $o = $r | ConvertFrom-Json
     T 'X10 The Vault panel search completes beside two AI searches; the newer AI search completes' $r ($o[0] -eq $false -and $o[1] -eq $false -and $o[2] -ge 250 -and $o[3] -eq $true -and $o[4] -eq $false -and $o[5] -eq 8 -and $o[6] -eq 250)
-    $r = J "$Q E('ai-ctx-query').value = 'needle'; const p = acCtxSearch(); await pause(1); E('ai-ctx-cancel').click(); await p; await pause(300); return JSON.stringify([acCtx.search.running, acCtx.search.note, acCtx.search.found.length, E('ai-ctx-find').hidden])"
-    T 'X10 Stop ends an AI search: no results, the note says so' $r ($r -eq '[false,"Search stopped.",0,false]')
+    $r = J "$Q const p = acCtxSearch('needle'); await pause(1); E('ai-ctx-cancel').click(); await p; await pause(300); return JSON.stringify([acCtx.search.running, acCtx.search.note, acCtx.search.found.length, !!E('ai-ctx-find')])"
+    T 'X10 Stop ends an AI search: no results, the note says so' $r ($r -eq '[false,"Vault search stopped. Nothing is sent: Retry to search again.",0,false]')
 
     # X11 History keeps the visible transcript and safe source metadata only; AI files stay out of the Vault.
     $r = J "$Q await aiChat.saveChain; return 'ok'"
@@ -359,8 +365,8 @@ try {
     Start-App $Exe "$work\doc.md"
     Start-Sleep -Seconds 3
     $sc = J "$Q return window.__searchConv || ''"
-    $r = J "$Q await until(() => aiChat.on, 8000); vaultSetRoot(V); await until(() => vault.state === 'ok' && vault.rows.length > 0); const mode = acCtx.mode; const hl = (await invoke('cmd_ai_history_list', { query: 'Search check' })).conversations; E('ai-history-btn').click(); await pause(500); E('ai-hist-list').querySelector('li[data-id=' + JSON.stringify(hl[0].id) + '] [data-act=open]').click(); await pause(600); const m = aiChat.conv.messages.find(x => x.role === 'assistant' && (x.sources || []).length === 8); const body = E('ai-log').querySelector('.ai-msg[data-id=' + JSON.stringify(m.id) + '] .ai-body'); const n0 = docs.length; body.querySelector('button.ai-cite[data-label=S1]').click(); await until(() => getActive() && getActive().path && getActive().path.endsWith('plan.md'), 5000); window.__histReply = m.id; return JSON.stringify([mode, cites(body), m.sources.some(s => 'text' in s), docs.length - n0, getActive().path.endsWith('plan.md')])"
-    T 'X12 After a restart the picker is back at None; a citation reopened from history still opens its file' $r ($r -eq '["none",["S1","S2"],false,1,true]')
+    $r = J "$Q await until(() => aiChat.on, 8000); vaultSetRoot(V); await until(() => vault.state === 'ok' && vault.rows.length > 0); const mode = acCtx.mode; const hl = (await invoke('cmd_ai_history_list', { query: 'Search my Vault' })).conversations; E('ai-history-btn').click(); await pause(500); E('ai-hist-list').querySelector('li[data-id=' + JSON.stringify(hl[0].id) + '] [data-act=open]').click(); await pause(600); const m = aiChat.conv.messages.find(x => x.role === 'assistant' && (x.sources || []).length === 8); const body = E('ai-log').querySelector('.ai-msg[data-id=' + JSON.stringify(m.id) + '] .ai-body'); const n0 = docs.length; body.querySelector('button.ai-cite[data-label=S1]').click(); await until(() => getActive() && getActive().path && getActive().path.endsWith('plan.md'), 5000); window.__histReply = m.id; return JSON.stringify([mode, cites(body), m.sources.some(s => 'text' in s), docs.length - n0, getActive().path.endsWith('plan.md')])"
+    T 'X12 After a restart the picker is back at Automatic (v2.4.0 default); a citation reopened from history still opens its file' $r ($r -eq '["auto",["S1","S2"],false,1,true]')
 
     # X13 Stale citations: renamed, replaced, and a different Vault folder.
     Rename-Item "$V\Projects\plan.md" 'plan-renamed.md'
@@ -371,9 +377,11 @@ try {
     $r = J "$Q window.__toasts = []; const body = E('ai-log').querySelector('.ai-msg[data-id=' + JSON.stringify(window.__histReply) + '] .ai-body'); const n0 = docs.length; const a0 = activeId; body.querySelector('button.ai-cite[data-label=S1]').click(); await pause(800); const t1 = toast(); body.querySelector('button.ai-cite[data-label=S2]').click(); await pause(800); const t2 = toast(); return JSON.stringify([t1, t2, docs.length - n0, activeId === a0, E('ai-live').textContent])"
     $o = $r | ConvertFrom-Json
     T 'X13 A renamed file and a replaced file fail with a clear message; nothing opens; the message is announced' $r ($o[0] -eq '"plan.md" is no longer there: it was moved, renamed or deleted.' -and $o[1] -eq '"inj.md" was replaced by a different file since it was used.' -and $o[2] -eq 0 -and $o[3] -eq $true -and $o[4] -eq $o[1])
-    $r = J "$Q window.__toasts = []; acCtxSetMode('vaultSearch'); E('ai-ctx-query').value = 'needle'; await acCtxSearch(); await until(() => !acCtx.search.running); const before = acCtx.search.found.length; vaultSetRoot(V2); await until(() => vault.state === 'ok' && vault.rows.length > 0); await ready(); const note = E('ai-ctx-summary').textContent; const a = [before, acCtx.search.found.length, shown().length, note]; const body = E('ai-log').querySelector('.ai-msg[data-id=' + JSON.stringify(window.__histReply) + '] .ai-body'); body.querySelector('button.ai-cite[data-label=S1]').click(); await pause(800); a.push(toast()); return JSON.stringify(a)"
+    $r = J "$Q window.__toasts = []; acCtxSetMode('vaultSearch', true); await acCtxSearch('needle'); await until(() => !acCtx.search.running); const before = acCtx.search.found.length; vaultSetRoot(V2); await until(() => vault.state === 'ok' && vault.rows.length > 0); await ready(); const note = E('ai-ctx-summary').textContent; const a = [before, acCtx.search.found.length, shown().length, note]; const body = E('ai-log').querySelector('.ai-msg[data-id=' + JSON.stringify(window.__histReply) + '] .ai-body'); body.querySelector('button.ai-cite[data-label=S1]').click(); await pause(800); a.push(toast()); return JSON.stringify(a)"
     $o = $r | ConvertFrom-Json
-    T 'X13 Changing the Vault folder clears results from the old one and says so; an old citation is refused in the new one' $r ($o[0] -eq 8 -and $o[1] -eq 0 -and $o[2] -eq 0 -and $o[3] -eq 'The Vault folder changed: choose files or search again.' -and "$($o[4])" -match 'different Vault folder')
+    # v2.4.0 Stage 5 (retired UI): in Automatic with no Vault question the summary is the Automatic line; the folder-changed note
+    # is shown where files are chosen or the message asks about the Vault (acCtxItemsFor). Nothing from the old folder is offered.
+    T 'X13 Changing the Vault folder clears results from the old one (Automatic: nothing is offered from either folder); an old citation is refused in the new one' $r ($o[0] -eq 8 -and $o[1] -eq 0 -and $o[2] -eq 0 -and ($o[3] -eq 'The Vault folder changed: choose files or search again.' -or $o[3] -eq 'Automatic: nothing from your documents is sent.') -and "$($o[4])" -match 'different Vault folder')
     Mock-Reset
     $r = J "$Q await send('After the change'); await idle(); return last().state"
     T 'X13 ...and the next message carries nothing from either Vault' "$r / zq=[$((Body).Zq)]" ($r -eq 'complete' -and (Body).Zq -eq '')
@@ -435,7 +443,7 @@ try {
 
     # X15 Assistant off: the context is reset and Vault references forgotten.
     $r = J "$Q acCtxSetMode('vaultFiles'); vaultSetRoot(V); await until(() => vault.state === 'ok' && vault.rows.length > 0); await acCtxAddPaths([V + '\\Notes\\inj.md']); await ready(); const ref = acCtx.files[0].ref; openSettings(); showSettingsTab('ai'); await pause(300); await setChk('ai-enabled', false); await setChk('ai-enabled', true); closeSettings(); await pause(300); const c = await invoke('cmd_ai_context_prepare', { items: [{ kind: 'vault', ref, label: '', text: '', unsaved: false, part: '' }] }); return JSON.stringify([acCtx.mode, acCtx.files.length, c.sources.length, c.skipped.map(k => k.reason)])"
-    T 'X15 Turning the assistant off resets the picker to None and forgets every Vault reference' $r ($r -eq '["none",0,0,["No longer available: search or choose it again."]]')
+    T 'X15 Turning the assistant off resets the picker to Automatic (v2.4.0 default) and forgets every Vault reference' $r ($r -eq '["auto",0,0,["No longer available: search or choose it again."]]')
 
     # X16 Nothing left running; nothing leaked.
     $mem1 = Main-MB

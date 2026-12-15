@@ -19,6 +19,10 @@
 
   <div id="toolbar" class="toolbar hidden">
     <div class="tb-group">
+      <button data-cmd="open-file" title="Open File (Ctrl+O)" aria-label="Open File (Ctrl+O)"><svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path d="M2.5 15.5V5a1 1 0 0 1 1-1h4l1.6 1.8h6.4a1 1 0 0 1 1 1V9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.5 15.5l2.3-5.7a1 1 0 0 1 .9-.6h11.6a.6.6 0 0 1 .6.8l-2.2 5a1 1 0 0 1-.9.5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    </div>
+    <div class="tb-sep"></div>
+    <div class="tb-group">
       <button data-cmd="undo" title="Undo">&#8634;</button>
       <button data-cmd="redo" title="Redo">&#8635;</button>
     </div>
@@ -178,29 +182,32 @@
       <div class="ai-live" id="ai-live" aria-live="polite" aria-atomic="true"></div>
       <div class="ai-status" id="ai-status" role="alert" hidden></div>
       <div class="ai-ctx" id="ai-ctx" role="group" aria-label="Context sent with your message">
-        <div class="ai-ctx-row" id="ai-ctx-search" hidden>
-          <input type="search" id="ai-ctx-query" placeholder="Search the Vault for context" aria-label="Search the Vault for context" maxlength="500" />
-          <button type="button" class="ai-head-btn" id="ai-ctx-find">Find</button>
-          <button type="button" class="ai-head-btn" id="ai-ctx-cancel" hidden>Stop</button>
-        </div>
         <div class="ai-ctx-row" id="ai-ctx-sumrow">
           <span class="ai-ctx-summary" id="ai-ctx-summary" role="status">Nothing from your documents is sent.</span>
+          <button type="button" class="ai-head-btn" id="ai-ctx-cancel" title="Stop searching the Vault" hidden>Stop</button>
+          <button type="button" class="ai-head-btn" id="ai-ctx-retry" title="Search the Vault again for this message" hidden>Retry</button>
+          <button type="button" class="ai-head-btn" id="ai-ctx-nocontext" title="Send this message without any context" hidden>No context</button>
           <button type="button" class="ai-head-btn" id="ai-ctx-toggle" aria-controls="ai-ctx-list" aria-expanded="false" hidden>Show</button>
         </div>
+        <div class="ai-ctx-row" id="ai-ctx-memconfirm" role="alert" hidden><span class="ai-ctx-summary" id="ai-ctx-memconfirm-text">This attachment is your AI memory file. It is sent only if you allow it for this message.</span><button type="button" class="ai-head-btn" id="ai-ctx-memallow">Allow for this message</button><pre class="ai-ctx-text" id="ai-ctx-memexcerpt" aria-label="The memory excerpt that would be sent" hidden></pre></div>
+        <div class="ai-ctx-row" id="ai-ctx-memopen-row" hidden><span class="ai-ctx-summary">Your memory file isn’t the document in front of you.</span><button type="button" class="ai-head-btn" id="ai-ctx-memopen">Open memory file</button></div>
         <ul class="ai-ctx-list" id="ai-ctx-list" aria-label="Sources that will be sent" hidden></ul>
       </div>
       <p class="ai-balance-note" id="ai-balance-note" role="status" hidden>Your estimated API balance has been exhausted. Check your provider's billing page and update your balance in Settings.</p>
       <div class="ai-composer" id="ai-composer">
         <div class="ai-strip" id="ai-strip" role="group" aria-label="Message options">
-          <span class="ai-ctx-chip" id="ai-ctx-chip" title="Context: what is sent with your message. None sends nothing from your documents."><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4L5 9a1.5 1.5 0 0 0 2 2l5-5a2.5 2.5 0 0 0-4-4L3 7.5a3.5 3.5 0 0 0 5 5L12 9"/></svg><select id="ai-ctx-mode" aria-label="Context" aria-describedby="ai-ctx-summary">
-            <option value="none">None</option>
-            <option value="document">Current document</option>
-            <option value="tabs">Open tabs</option>
-            <option value="vaultFiles">Chosen Vault files</option>
-            <option value="vaultSearch">Vault search</option>
-          </select></span>
+          <span class="ai-ctx-chip" id="ai-ctx-chip"><button type="button" class="ai-ctx-pick" id="ai-ctx-pick" aria-haspopup="menu" aria-expanded="false" aria-controls="ai-ctx-menu" aria-label="Context" aria-describedby="ai-ctx-summary" title="Context: what is sent with your message"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4L5 9a1.5 1.5 0 0 0 2 2l5-5a2.5 2.5 0 0 0-4-4L3 7.5a3.5 3.5 0 0 0 5 5L12 9"/></svg><span id="ai-ctx-pick-label">Automatic</span></button><button type="button" class="ai-ctx-unpick" id="ai-ctx-unpick" aria-label="Back to the default context" title="Back to the default context: the message decides what is attached" hidden>✕</button>
+            <div class="ai-ctx-menu" id="ai-ctx-menu" role="menu" aria-label="Attach to this message" hidden>
+              <button type="button" role="menuitemradio" aria-checked="false" data-mode="auto" tabindex="-1">Automatic<small>The message decides</small></button>
+              <button type="button" role="menuitemradio" aria-checked="false" data-mode="selection" tabindex="-1">Selected text</button>
+              <button type="button" role="menuitemradio" aria-checked="false" data-mode="document" tabindex="-1">Current document</button>
+              <button type="button" role="menuitemradio" aria-checked="false" data-mode="tabs" tabindex="-1">Open tabs</button>
+              <button type="button" role="menuitem" data-mode="vaultFiles" tabindex="-1">Vault files…</button>
+              <div class="ai-ctx-menu-sep" role="separator"></div>
+              <button type="button" role="menuitemradio" aria-checked="false" data-mode="none" tabindex="-1">No context</button>
+            </div></span>
+          <label class="ai-ctx-selonly" id="ai-ctx-webmem-row" title="Off unless you tick it, for this message only. The excerpt is shown before anything is sent; the search provider receives it and may use it to formulate searches." hidden><input type="checkbox" id="ai-ctx-webmem" />Use a memory excerpt with this search</label>
           <label class="ai-ctx-selonly" id="ai-ctx-selonly-row" title="Send only the text selected in the current document, not the rest of it." hidden><input type="checkbox" id="ai-ctx-selonly" />Include selected text only</label>
-          <button type="button" class="ai-head-btn" id="ai-ctx-add" hidden>Add file…</button>
           <span class="ai-strip-grow"></span>
           <button type="button" id="ai-web-toggle" class="ai-toggle ai-web-toggle" aria-label="Web search" aria-pressed="false" aria-describedby="ai-web-desc" hidden><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c2 2 2 10 0 12M8 2c-2 2-2 10 0 12"/></svg></button>
           <button type="button" id="ai-edit-intent" class="ai-toggle ai-edit-intent" aria-label="Edit" aria-pressed="false" hidden><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M3 13l1-3 7-7 2 2-7 7z"/><path d="M9.5 4.5l2 2"/></svg></button>
@@ -236,7 +243,7 @@
       <button id="preview-mode-btn" class="mode-btn" title="Preview mode for this tab">MD</button>
       <!-- AI Assistant: only shown while it is turned on in Settings > AI Assistant (ai-chat.js). It shows and hides the chat
            panel on its own, apart from the layout buttons above. -->
-      <button id="tb-ai" class="ai-side-btn" title="AI Assistant" aria-label="AI Assistant" aria-pressed="false" aria-controls="ai-panel" hidden><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M3.5 4.5h13a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H9l-3.5 3v-3h-2a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M10 6.5l.8 1.9 1.9.8-1.9.8-.8 1.9-.8-1.9-1.9-.8 1.9-.8z" fill="currentColor"/></svg></button>
+      <button id="tb-ai" class="ai-side-btn" title="AI Assistant (Ctrl+Shift+I)" aria-label="AI Assistant (Ctrl+Shift+I)" aria-pressed="false" aria-controls="ai-panel" hidden><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M3.5 4.5h13a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H9l-3.5 3v-3h-2a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M10 6.5l.8 1.9 1.9.8-1.9.8-.8 1.9-.8-1.9-1.9-.8 1.9-.8z" fill="currentColor"/></svg></button>
     </div>
   </div>
 
@@ -511,10 +518,17 @@
             </div>
             <div class="row ghs-row"><label for="ai-chat-font">Chat font size</label><select id="ai-chat-font" data-s="aiChatFontSize" aria-describedby="ai-chat-font-desc"><option value="10">10 px</option><option value="11">11 px</option><option value="12">12 px</option><option value="13">13 px (default)</option><option value="14">14 px</option><option value="15">15 px</option><option value="16">16 px</option><option value="18">18 px</option><option value="20">20 px</option></select></div>
             <p class="note" id="ai-chat-font-desc">The text of messages in the conversation. The message box, buttons and notes keep their size.</p>
-            <div class="row ghs-row"><label for="ai-context">Default context</label><select id="ai-context"><option value="none">None</option><option value="document">Current document</option><option value="selection">Current document (selected text only)</option><option value="tabs">Open tabs</option><option value="vaultFiles">Chosen Vault files</option><option value="vaultSearch">Vault search</option></select></div>
+            <div class="row ghs-row"><label for="ai-context">Default context</label><select id="ai-context" aria-describedby="ai-context-desc"><option value="auto">Automatic (from what you ask)</option><option value="none">None</option><option value="selection">Selected text only</option></select></div>
+            <p class="note" id="ai-context-desc">Automatic attaches only what a message names: the selected text, the current document, open tabs, or Vault search results you check. Wider context is chosen per message in the chat.</p>
             <div class="row ghs-row"><span><b>Allow edits</b><span class="ghs-desc">Let the assistant propose changes to the open tabs you attach, and new notes. It never saves, deletes or renames files. Off: it only answers.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-write" /></div>
             <div class="row ghs-row"><span><b>Ask before applying changes</b><span class="ghs-desc">Show each proposed change for approval first. Off: a change you ask for with Edit is applied without asking (still unsaved, and undoable).</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-approval" /></div>
             <div class="row ghs-row"><span><b>Web search</b><span class="ghs-desc">Let the provider search the web (may cost extra). OpenAI and Anthropic only: Google Gemini and OpenAI-compatible endpoints are chat only.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-web" /></div>
+            <h4 class="ai-usage-title" id="ai-memory-title">Memory</h4>
+            <div class="row ghs-row"><span><b>Use memory</b><span class="ghs-desc">Send what a Markdown file you choose says about you with your messages: its Core section, and up to three of its other sections that match the message (each at most 2 KB). Never with a web search, or with No context.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-memory-on" aria-describedby="ai-memory-status" /></div>
+            <div class="row ghs-row"><label>Memory file</label><span class="ghs-folder"><span id="ai-memory-path" class="ai-memory-path">None chosen</span></span></div>
+            <div class="row ghs-row"><span></span><span class="btns"><button id="ai-memory-pick">Choose file…</button><button id="ai-memory-create">Create file…</button><button id="ai-memory-open" disabled>Open</button><button id="ai-memory-reload" disabled>Reload</button><button id="ai-memory-clear" disabled>Forget file</button></span></div>
+            <p class="note" id="ai-memory-status" role="status" aria-live="polite"></p>
+            <p class="note" id="ai-memory-warning">What memory sends goes to your AI provider. Keep passwords, keys and other secrets out of the file. Only the saved file is read: save your changes first. The file stays where it is; notepad.md never changes it on its own. To change it, ask from its own tab (“remember that …”, “remove … from my memory file”) with Allow edits on: the change is proposed for your review, Apply puts it in the tab, and only saving the tab writes it.</p>
             <div class="row ghs-row"><label for="ai-max-tokens">Response limit (tokens)</label><input type="number" id="ai-max-tokens" min="256" max="65536" step="1" /></div>
             <p class="note error" id="ai-max-tokens-err" role="alert" hidden></p>
             <div class="row ghs-row"><span><b>Keep conversation history</b><span class="ghs-desc">Saved on this PC only.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-history" /></div>
@@ -536,6 +550,34 @@
             <div class="row ghs-row"><span><label for="ai-balance"><b>Available API balance (USD)</b></label><span class="ghs-desc" id="ai-balance-desc">Enter your available API balance. notepad.md estimates the remaining balance based on usage within this application. Update this amount whenever you purchase additional credits or check your provider's balance.</span></span><input type="text" id="ai-balance" inputmode="decimal" maxlength="16" spellcheck="false" autocomplete="off" placeholder="Not configured" aria-describedby="ai-balance-desc ai-balance-for" title="This is an estimate, not your provider's actual account balance. Usage outside notepad.md is not included." /></div>
             <p class="note" id="ai-balance-for">Each provider has its own balance.</p>
             <p class="note error" id="ai-balance-err" role="alert" hidden></p>
+            <h4 class="ai-usage-title">Shared balance</h4>
+            <p class="note" id="ai-shared-intro">Optional. Several notepad.md installations that use the same provider account can share one estimate through a folder you choose (for example one your sync tool keeps on each PC). Only amounts, times and random record IDs are written there: no key, prompt, model or document.</p>
+            <dl class="ai-usage" id="ai-shared-status" aria-live="polite">
+              <dt>Mode</dt><dd id="ai-shared-mode">This PC only (local).</dd>
+              <dt>Account</dt><dd id="ai-shared-account">None.</dd>
+              <dt>Folder</dt><dd id="ai-shared-folder">None.</dd>
+              <dt>Shared estimate</dt><dd id="ai-shared-estimate">None.</dd>
+              <dt>Last merge</dt><dd id="ai-shared-merge">Never.</dd>
+              <dt>Waiting to publish</dt><dd id="ai-shared-pending">None.</dd>
+            </dl>
+            <p class="note error" id="ai-shared-warn" role="alert" hidden></p>
+            <p class="note" id="ai-shared-notice" aria-live="polite" hidden></p>
+            <p class="note" id="ai-shared-rotate-notice" hidden><span>This account is getting close to the number of records notepad.md reads (4,000 files or 80% of its size limit). Consider <strong>Start new account</strong> to carry the balance to a new one.</span> <button id="ai-shared-rotate-dismiss">Dismiss</button></p>
+            <div class="ai-shared-local" id="ai-shared-local">
+              <div class="row ghs-row"><span><b>Shared folder</b><span class="ghs-desc" id="ai-shared-pick-desc">Not chosen.</span></span><span class="btns"><button id="ai-shared-pick">Choose folder&hellip;</button></span></div>
+              <div class="row ghs-row"><label for="ai-shared-join-id">Join an account in this folder</label><span class="btns"><select id="ai-shared-join-id" disabled><option value="">No accounts found</option></select><button id="ai-shared-join" disabled>Join</button></span></div>
+              <div class="row ghs-row"><label for="ai-shared-open">Or create one with an opening balance (USD)</label><span class="btns"><input type="text" id="ai-shared-open" inputmode="decimal" maxlength="16" spellcheck="false" autocomplete="off" /><button id="ai-shared-create" disabled>Create</button></span></div>
+            </div>
+            <div class="ai-shared-linked" id="ai-shared-linked" hidden>
+              <div class="row ghs-row"><label for="ai-shared-amount">Amount (USD)</label><span class="btns"><input type="text" id="ai-shared-amount" inputmode="decimal" maxlength="16" spellcheck="false" autocomplete="off" /><button id="ai-shared-topup" title="Adds this amount to the shared balance (credits you bought).">Add top-up</button><button id="ai-shared-correct" title="Sets the shared balance to this amount, replacing every record merged so far. Use the provider's billing page for the amount.">Set balance</button></span></div>
+              <div class="row ghs-row"><span></span><span class="btns"><button id="ai-shared-refresh">Refresh now</button><button id="ai-shared-export">Export queued records&hellip;</button><button id="ai-shared-rotate" title="Starts a new account carrying the current balance. The old records are kept.">Start new account</button><button id="ai-shared-leave">Use local balance</button></span></div>
+            </div>
+            <div class="ai-shared-paused" id="ai-shared-paused" hidden>
+              <p class="note">The key for this provider changed after this PC joined the shared account, so requests are counted on this PC only. Confirm if the new key belongs to the same provider account.</p>
+              <div class="row ghs-row"><span></span><span class="btns"><button id="ai-shared-confirm">Confirm same account</button><button id="ai-shared-leave2">Use local balance</button></span></div>
+            </div>
+            <p class="note" id="ai-shared-limits">Spending from other apps, the provider's website or installations not linked to this account isn't included. A merge on this PC shows what reached this folder; it can't show whether the other PCs have received these records yet.</p>
+            <p class="note error" id="ai-shared-err" role="alert" hidden></p>
             <h4 class="ai-usage-title">Your prices for <span id="ai-rates-model">the chosen model</span></h4>
             <p class="note" id="ai-rates-note">Dollars per million tokens, from the provider's pricing page. They replace the built-in prices for this model. Web search is dollars per 1,000 searches (empty: the provider's listed price).</p>
             <div class="ai-rates" id="ai-rates">
@@ -621,7 +663,7 @@
       </div>
       <div class="about-body">
         <img src="app-icon.png" alt="" width="64" height="64" />
-        <div class="about-name">notepad.md <span id="about-version">v2.3.0</span></div>
+        <div class="about-name">notepad.md <span id="about-version">v2.4.0</span></div>
         <a href="https://github.com/mccabedd/notepad.md" id="about-link">https://github.com/mccabedd/notepad.md</a>
         <div>Created by David McCabe</div>
         <div class="about-buttons">

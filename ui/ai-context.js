@@ -33,9 +33,16 @@ const AC_CTX_MAX_FILES = 8;
 const AC_CTX_LIMIT = 64 * 1024;
 
 const acCtx = {
-  mode: 'none',
+  mode: 'none', // the picker: auto (Automatic), none, document, tabs, vaultFiles, vaultSearch
+  base: 'auto', // Settings' default context: auto, none or selection
+  manual: false, // v2.4.0: the picker was set for the draft being written (a grant of that draft)
+  draft: null, // { id, conv, removed: Set of "kind:ref", presented: the composition shown }
   files: [], // Found (chosen Vault files)
-  search: { gen: 0, running: false, query: '', found: [], note: '' },
+  // Results belong to one draft, message revision and Vault folder (Codex re-review 2, 4, 5).
+  // Stage 2: done, the search for that revision finished (outcome: how, from the backend);
+  // auto, Automatic ran it for the message's derived query.
+  search: { gen: 0, running: false, query: '', byName: false, found: [], note: '', draft: '', ask: '', root: '', done: false, outcome: '', auto: false },
+  vtimer: 0,
   root: '', // vkey of the Vault folder the files and results came from
   comp: null, // the Composition shown
   shownKey: '', // the items behind it
@@ -72,16 +79,13 @@ function acCtxFor() {
 function acCtxHiddenChanged() {
   acCtx.hiddenGen = (acCtx.hiddenGen || 0) + 1;
   if (typeof aiChat === 'undefined' || !aiChat.on) return;
-  if (acCtx.mode === 'search' && acCtx.search.query) {
-    if (acCtx.search.running) {
-      invoke('cmd_ai_context_cancel', { gen: acCtx.search.gen }).catch(() => {});
-      acCtx.search.gen++;
-      acCtx.search.running = false;
-    }
-    const q = acEl('ai-ctx-query');
-    if (q && !q.value.trim()) q.value = acCtx.search.query;
-    acCtx.search.found = [];
-    acCtxSearch();
+  const q = acCtx.search;
+  if (q.query && acCtx.draft && q.draft === acCtx.draft.id && (q.running || q.done)) {
+    if (q.running) invoke('cmd_ai_context_cancel', { gen: q.gen }).catch(() => {});
+    q.gen++;
+    q.running = false;
+    q.found = [];
+    acCtxSearch(q.query, q.auto, q.byName);
     return;
   }
   acCtxSchedule();
@@ -89,8 +93,442 @@ function acCtxHiddenChanged() {
 
 /** The composition as shown, without its handle: what a re-preparation must reproduce. */
 function acCtxCompKey(c) {
-  return c ? JSON.stringify(Object.assign({}, c, { prep: '' })) : '';
+  if (!c) return '';
+  const o = Object.assign({}, c);
+  delete o.prep;
+  delete o.over; // CTX-09: about the message's length, not what is attached
+  return JSON.stringify(o);
 }
+/* ---------- v2.4.0 Stage 1: what a message asks for, and the grants of one draft ----------
+ * With Automatic (Settings' default) the message itself names what is attached, resolved here,
+ * locally and deterministically, before anything is prepared: a general question attaches nothing;
+ * "the selected text", "this document", "my open tabs", "my Vault" attach only that. A mention
+ * inside quotes or code, a negated one ("don't use my document") and an incidental one ("how do I
+ * save my document?") attach nothing. "Summarize this" means the selection when there is one, a
+ * follow-up to the conversation when there is none (the earlier replies carry it; no source is
+ * read again), and otherwise asks which. Selected text with no valid selection, or a Vault
+ * question with no checked search results, holds the message: nothing is sent.
+ *
+ * A context chosen in the picker overrides Automatic, for the draft being written only. Choosing
+ * it, removing a source (✕) and No context are grants of that draft: they last while it is retried
+ * and end when it is sent, or abandoned (another or a new conversation, the assistant off). Each
+ * draft has its own id, which the backend binds into the preparation's seal.
+ */
+
+const AC_CTX_BASES = ['auto', 'none', 'selection'];
+const AC_CTX_CHANGED = 'The attached context changed since it was shown. Check it, then press Send again.';
+const AC_CTX_OVER = "This message and its attached context are too long for the model's limit. Nothing was sent. Remove an attachment or shorten the message.";
+
+// Clause boundaries: a negation never reaches past one.
+const AC_I_SPLIT = /[.;!?\n]+|,\s*(?=(?:just|only|but|instead|rather|then|and then|use|focus)\b)|\b(?:but|however|instead)\b/;
+// Not negations: "not just the selection, the whole document".
+const AC_I_NOTNEG = /\b(?:not|don't|do not) (?:just|only|merely|simply)\b/g;
+const AC_I_NEG = /\b(?:don't|dont|do not|doesn't|does not|never|without|no need to|not|ignore|exclude|excluding|except|leave out|skip|instead of|rather than|no)\b/;
+const AC_I_ACT = /\b(?:summari[sz]e|summary|tl;?dr|explain|review|proof ?read|re-?write|rephrase|reword|paraphrase|translate|check|fix|correct|improve|edit|shorten|condense|expand|elaborate|analy[sz]e|critique|outline|extract|list|find|quote|compare|read|look|go over|go through|tell me|describe|simplify|clarify|continue|finish|polish|tighten|reformat|format|grade|assess|evaluate|use|using|search|answer|mean|means|say|says|said|make|turn|convert|cut|trim|split|count)\b/;
+const AC_I_WH = /^(?:what|what's|whats|who|whom|whose|when|where|why|which|how many|how much|is|are|does|do|did|can|could|would|will|should)\b/;
+// Questions about the app, not about a document, unless the document is linked by a preposition.
+const AC_I_HELP = /\bhow (?:do|can|could|would|should) (?:i|you|we)\b|\bhow to\b|\bis there a way\b|\bshortcut\b|\bkeyboard\b|\bmenu\b|\bsettings?\b|\bthe app\b/;
+const AC_I_LINK = /\b(?:in|from|of|on|about|based on|according to|within|across|inside|throughout|regarding|using|with)\s+$/;
+const AC_I_REFS = [
+  ['sel', /\b(?:(?:the |my |this |that )?(?:selected|highlighted|marked) (?:text|part|bit|lines?|paragraphs?|passage|section|words?|sentences?)|(?:the|my|this|current) selection|what i(?:'ve| have)? (?:just )?(?:selected|highlighted|marked)|(?:the )?(?:text|part|bit|passage|lines?|paragraph) (?:that )?i(?:'ve| have)? (?:just )?(?:selected|highlighted|marked))\b/g],
+  ['doc', /\b(?:(?:this|the current|the active|my current|the open|this open|current|active) (?:document|doc|note|file|page|draft|text|tab|article|essay|chapter|post|piece)|(?:the|my) (?:document|doc|note|draft|essay|article|chapter)|what i(?:'m| am) (?:writing|editing|working on)|(?:the )?(?:whole|entire|full) (?:document|doc|note|file|text|draft))\b/g],
+  ['tabs', /\b(?:(?:my |the |all |all my |all the |all of my |all of the )?(?:open|opened) (?:tabs|documents|docs|files|notes)|(?:all|every|each)(?: of)?(?: my| the)? tabs?|(?:my|the) other tabs?|across (?:my |the |all )?tabs)\b/g],
+  ['vault', /\b(?:(?:my|the|our) vault|vault|(?:my|our|all my|all of my) (?:notes|knowledge base|notebooks?|archive|journal)|(?:the|my) notes (?:folder|library))\b/g],
+];
+// "this", "it"... on their own (not "this week"), as what an action is about.
+// Codex re-review 1: in a clause that names the selection, "in this document" says where the
+// selection is, not that the document is wanted too; only "the whole/entire/full document" widens it.
+const AC_I_LOCATES = /^\s*(?:(?:that|which) (?:is|are|i(?:'ve| have)?(?: just)? (?:selected|highlighted|marked)) )?(?:in|of|from|on|within|inside|at)\s+$/;
+const AC_I_WHOLE = /\b(?:whole|entire|full|rest of|all of)\b/;
+const AC_I_THIS = /\b(?:this|that|it|these|those|the above)\b(?=\s*(?:$|[.,!?;:)]|(?:for|to|in|into|so|please|again|more|less|better|up|down|as|and|briefly|quickly|simply|shorter|longer|clearer|simpler|formal|casual|mean|means|say|says)\b))/;
+
+/* v2.4.0 Stage 4A (MEM-09/10): an explicit request to change the memory file. Only the user's own
+ * draft is read, and only clear requests count: "remember that ...", "add/save/note ... to my
+ * memory (file)", "update/change my memory (file)", "remove/delete/forget ... from my memory
+ * (file)". A question about remembering, a negated or quoted request, a how-to question and an
+ * incidental mention ("my memory is bad") are not requests. "Forget that ..." without naming the
+ * memory file is unclear and asks; so does a request that names another context too. */
+// v2.4.0 Stage 4A (owner decision 3): “my (AI) profile” names the memory file too.
+const AC_M_FILE = String.raw`(?:(?:my|the|your)\s+(?:ai\s+)?memory(?:\s+file)?|my\s+(?:ai\s+)?profile)\b`;
+const AC_M_POLITE = String.raw`^(?:(?:please|ok|okay|also|and|now|so)\s+)*(?:(?:can|could|would|will) you\s+(?:please\s+)?)?`;
+const AC_M_OPS = [
+  ['add', new RegExp(String.raw`\b(?:add|save|put|note|store|record|write|keep)\b.*\b(?:to|in|into|on)\s+` + AC_M_FILE)],
+  ['update', new RegExp(String.raw`\b(?:update|change|edit|correct|fix|amend|revise|modify)\s+` + AC_M_FILE + String.raw`|\b(?:update|change|correct|fix|amend|revise|modify|replace)\b.*\bin\s+` + AC_M_FILE)],
+  ['forget', new RegExp(String.raw`\b(?:remove|delete|forget|erase|drop|clear|take)\b.*\b(?:from|out of)\s+` + AC_M_FILE)],
+  ['add', new RegExp(AC_M_POLITE + String.raw`(?:remember|memori[sz]e)(?:\s*:|\s+(?!(?:when|what|how|if|whether|why|where|who|which|to)\b)\S)`)],
+  // Owner decision 3: “note that I …”, “keep in mind that my …”: only at the start of a
+  // clause and only about the user (“note that the function …” is not a request).
+  ['add', new RegExp(AC_M_POLITE + String.raw`(?:(?:make|take)\s+(?:a\s+)?note(?:\s+of\s+this)?|note(?:\s+down)?|keep\s+in\s+mind|bear\s+in\s+mind)\s*(?::|that\b)?\s*(?:i|i'm|i've|i'd|i'll|my|me|we|our)\b`)],
+];
+const AC_M_FORGET = new RegExp(AC_M_POLITE + String.raw`forget\s+(?:that|about|what|my|the|this|it)\b`);
+const AC_M_UNCLEAR = 'Do you want something removed from your memory file? Say so (\u201cremove \u2026 from my memory file\u201d), or choose a context to send this as it is.';
+const AC_M_MIXED = 'A change to your memory file is made with that file alone. Ask for it in a message of its own, or choose a context.';
+
+/** { op: 'add' | 'update' | 'forget' } for a clear request to change the memory file, { note }
+ *  when it is unclear, or null when the message doesn't ask for one. */
+function acMemIntent(text) {
+  const t = acINorm(text);
+  let op = '';
+  let unclear = false;
+  for (const raw of t.split(/[.;!\n]+/)) {
+    const c = raw.trim();
+    if (!c || AC_I_HELP.test(c)) continue;
+    let hit = '';
+    for (const [k, re] of AC_M_OPS) {
+      const m = c.match(re);
+      if (m && !AC_I_NEG.test(c.slice(0, m.index + m[0].length).replace(AC_I_NOTNEG, ' '))) {
+        hit = k;
+        break;
+      }
+    }
+    if (hit) op = op || hit;
+    else if (AC_M_FORGET.test(c)) unclear = true;
+  }
+  if (!op) return unclear ? { note: AC_M_UNCLEAR } : null;
+  // Any other context named with it (the selection, a document, tabs, the Vault) asks.
+  const other = acIntent(text, { sel: false, doc: true, turns: false });
+  const bare = t.replace(new RegExp(AC_M_FILE, 'g'), ' ');
+  if (other.mode !== 'none' || other.blocked || AC_I_REFS.some(([, re]) => new RegExp(re.source).test(bare))) return { note: AC_M_MIXED };
+  return { op };
+}
+
+/** Whether Search the web is turned on for the next message (awEffective is not asked: it asks
+ *  for the context, which would ask here again). */
+function acMemWeb() {
+  return typeof awState !== 'undefined' && !!awState.requested && typeof awAllowed === 'function' && awAllowed() && (typeof awSupported !== 'function' || awSupported());
+}
+
+/** The context for a request to change the memory file (Automatic only): its tab alone, while
+ *  memory is on, write access is on and Search the web is off; otherwise the message waits. */
+function acMemRes(mi) {
+  const held = (note, extra) => Object.assign({ mode: 'none', blocked: true, why: 'memory-edit', note }, extra || {});
+  if (mi.note) return held(mi.note);
+  const m = typeof aiChat !== 'undefined' && aiChat.config && aiChat.config.memory;
+  if (!m || !m.path) return held('There is no memory file to change. Choose or create one in Settings > AI Assistant.');
+  if (!m.enabled) return held('Memory is off. Turn it on in Settings > AI Assistant to change your memory file.');
+  if (typeof aeWriteOn === 'function' && !aeWriteOn()) return held('Write access is off in Settings > AI Assistant: your memory file can\u2019t be changed.');
+  if (acMemWeb()) return held('A change to your memory file can\u2019t be asked for with a web search. Turn off Search the web.');
+  const d = typeof getActive === 'function' ? getActive() : null;
+  if (!d || !d.path || vkey(d.path) !== vkey(m.path) || acCtxSurface() !== 'editor') return held('To change your memory file, open it and send this message from its tab.', { memOpen: true });
+  // Codex 4A finding 2: unsaved work in the memory tab is allowed. The change is proposed against
+  // the tab as it is now; Apply keeps that work, and only saving the tab writes the file.
+  if (acCtxDraft().removed.has('editor:' + d.id)) return held('You removed your memory file from this message, so it can\u2019t be changed. Choose a context to send this as it is.');
+  return { mode: 'document', why: 'memory-' + mi.op, memEdit: true, op: mi.op };
+}
+
+/** Text as compared: compatibility forms folded, accents and zero-width marks removed, straight
+ *  quotes, lower case, and anything quoted or in code taken out (a mention, not a request). */
+function acINorm(text) {
+  let t = String(text || '')
+    .normalize('NFKC')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f\u200b-\u200d\u2060\ufeff]/g, '')
+    .toLowerCase()
+    .replace(/[\u2018\u2019\u201a\u201b\u2032\u02bc]/g, "'")
+    .replace(/[\u201c\u201d\u201e\u201f\u2033\u00ab\u00bb]/g, '"');
+  t = t.replace(/```[\s\S]*?(?:```|$)/g, ' ').replace(/`[^`\n]*`/g, ' ').replace(/"[^"]*"/g, ' ');
+  t = t.replace(/(^|[\s(])'[^'\n]{1,200}'(?=[\s.,!?;:)]|$)/g, '$1 ');
+  return t.replace(/^\s*(?:no|nope|nah|ok|okay|yes)\s*[,!.]+/, ' ').replace(/[ \t]+/g, ' ');
+}
+
+/* ---------- v2.4.0 Stage 2 (VLT-01): what a Vault question searches for ----------
+ * Derived locally from the message as written (case, accents and other scripts kept), for the
+ * one literal phrase or property query the Vault search takes. In order: deliberate property
+ * syntax (status:wip, with at most one quoted phrase), one quoted phrase, one #tag, one file name
+ * (its name without the extension, as notes link to it), the object of "about", "regarding",
+ * "named"... (or of "for"/"on" right after a search verb or the Vault named), and last one proper
+ * name. Conversational scaffolding is taken off conservatively (articles, "notes about"). When
+ * nothing useful is left, or there are two candidates, it asks instead of guessing.
+ */
+const AC_VQ_HOLDER = String.raw`(?:(?:my|the|our|all(?: of)? my)\s+(?:vault|notes?|knowledge base|notebooks?|archive|journal)(?:\s+(?:folder|library))?|vault)`;
+const AC_VQ_CUE = new RegExp(String.raw`\b(?:about|regarding|concerning|mentioning|mentions?|that mentions?|related to|to do with|named|called|titled|tagged|containing|that contains?|with the (?:words?|phrases?|names?|terms?))\s+`, 'iu');
+const AC_VQ_SOFT = new RegExp(String.raw`\b(?:(?:search|searching|look|looking|find|check|scan|dig|hunt|grep)(?:\s+(?:in|through|across|inside|within))?(?:\s+${AC_VQ_HOLDER})?\s+for|${AC_VQ_HOLDER}(?:\s+(?:notes?|files?|entries))?\s+(?:for|on))\s+`, 'iu');
+const AC_VQ_TAIL = new RegExp(String.raw`\s*,?\s*\b(?:in|from|across|within|inside|throughout|through|using|of|according to)\s+${AC_VQ_HOLDER}\b[\s\S]*$`, 'iu');
+const AC_VQ_LEAD = /^(?:(?:the|a|an|my|our|your|any|some|all|every|each|of|these|those)\s+)+/iu;
+const AC_VQ_FILLER = /^(?:(?:the|a|an|my|our|any|all|some|every)\s+)?(?:notes?|files?|documents?|docs|entries|entry|pages?|anything|everything|something|stuff|things|info(?:rmation)?|mentions?|references?|text|whatever)\s+(?:about|on|regarding|for|mentioning|that mentions?|with|of|related to|concerning|named|called|titled|containing|that contains?)\s+/iu;
+const AC_VQ_EMPTY = /^(?:it|this|that|these|those|them|they|anything|everything|something|nothing|stuff|things?|notes?|files?|info(?:rmation)?|me|us|you|here|there|vault|what|which|who|how|why|when|where|now|today)$/iu;
+const AC_VQ_STOP = new Set(['i', "i'm", "i've", "i'd", "i'll", 'vault', 'my', 'the', 'what', 'who', 'when', 'where', 'why', 'how', 'which', 'please', 'can', 'could', 'would', 'should', 'did', 'do', 'does', 'is', 'are', 'search', 'find', 'check', 'look', 'tell', 'show', 'list', 'summarize', 'summarise', 'notes', 'note', 'ok', 'okay', 'thanks', 'hi', 'hello', 'and', 'or', 'but', 'in', 'on', 'for', 'about']);
+const AC_VQ_ASK = 'What should I look for in your Vault? Name a word or a short phrase (in quotes for an exact one), a #tag, or a property such as status:done.';
+const AC_VQ_TWO = 'Your message names more than one thing to look for. A Vault search looks for one phrase at a time: put the one you mean in quotes.';
+const AC_VQ_LONG = 'That is too long to look for as one phrase in your Vault. Name a word or a short phrase (in quotes for an exact one).';
+const AC_VQ_MAX_WORDS = 6;
+
+function acVqTrim(s) {
+  return String(s || '')
+    .replace(/^[\s,:;\-–—"'“”‘’(]+|[\s,:;\-–—.?!"'“”‘’)]+$/gu, '')
+    .replace(/\s+/g, ' ');
+}
+
+/** { query } to search for, or { note } asking for one. */
+function acVaultQuery(text) {
+  const raw = String(text || '').normalize('NFC').slice(0, 2000);
+  const one = (list, as) => {
+    const u = [...new Set(list.map((x) => x.toLowerCase()))];
+    if (u.length > 1) return { note: AC_VQ_TWO };
+    return u.length ? { query: as(list[0]) } : null;
+  };
+  const quoted = [];
+  for (const m of raw.matchAll(/"([^"\n]+)"|“([^”\n]+)”|«([^»\n]+)»|`([^`\n]+)`|(?:^|[\s(])'([^'\n]{1,200})'(?=[\s.,!?;:)]|$)|(?:^|[\s(])‘([^’\n]{1,200})’(?=[\s.,!?;:)]|$)/gu)) {
+    const q = acVqTrim(m.slice(1).find((x) => x !== undefined));
+    if (q) quoted.push(q);
+  }
+  // The object of the request, in each clause that asks it: two different ones ("search for the
+  // budget. Actually, search for budget 2025 instead.") are asked about, never guessed. Worked
+  // out before any candidate (filter, quoted phrase, tag, file name) is taken, so a later clause
+  // that redirects the search always holds it (Codex Stage 2 review 1, rounds 1-2).
+  const objs = [];
+  for (const re of [AC_VQ_CUE, AC_VQ_SOFT]) {
+    for (const cue of raw.matchAll(new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g'))) {
+      let obj = raw.slice(cue.index + cue[0].length);
+      obj = obj.split(/[.?!;\n]|,\s*(?:and|then|but|so)\b|\s+@\S|\s+(?:and then|and (?:summari[sz]e|tell|list|explain|give|show|write|draft|compare|make)|so (?:that|i)|because)\b/iu)[0];
+      obj = obj.replace(AC_VQ_TAIL, '');
+      for (let k = 0; k < 3; k++) obj = acVqTrim(obj.replace(AC_VQ_FILLER, '').replace(AC_VQ_LEAD, ''));
+      obj = obj.replace(/\s+(?:please|pls|for me|again|too|as well|there|in there|in it|instead)$/iu, '');
+      // "garden notes": the notes are where to look, not words in them.
+      obj = acVqTrim(obj.replace(/\s+(?:notes?|files?|entries|pages?|documents?|docs?)$/iu, ''));
+      if (AC_VQ_EMPTY.test(obj)) obj = '';
+      if (obj && !objs.some((o) => o.at === cue.index)) objs.push({ at: cue.index, obj });
+    }
+  }
+  const distinct = [...new Set(objs.map((o) => o.obj.toLowerCase()))];
+  // Two clauses asking for different things: held, whatever overlaps (no substring pass).
+  if (distinct.length > 1) return { note: AC_VQ_TWO };
+  // One clause: its object must be the candidate, or the candidate written within it.
+  const within = (c) => !distinct.length || distinct[0].includes(String(c).toLowerCase());
+  // Property filters, outside quotes: key:value, key:"a b". Not a URL, a drive or a time.
+  const bare = raw.replace(/"(?:[^"\\\n]|\\.)*"|“[^”\n]*”|`[^`\n]*`/g, (s, at) => (/^"/.test(s) && /[\p{L}\p{N}_.\-]:$/u.test(raw.slice(0, at)) ? s : ' '.repeat(s.length)));
+  const filters = [];
+  for (const m of bare.matchAll(/(?<![\p{L}\p{N}_.\-:/\\])(\p{L}[\p{L}\p{N}_.\-]*):("(?:[^"\\\n]|\\.)*"|[^\s"]+)/gu)) {
+    const key = m[1];
+    let val = m[2];
+    if (/^(?:https?|ftp|file|mailto|obsidian|data)$/i.test(key) || /^[\\/]/.test(val) || (key.length === 1 && /^[\\/]?$/.test(val))) continue;
+    if (!/^"/.test(val)) val = val.replace(/[.,!?;:)]+$/u, '');
+    if (!val) continue;
+    filters.push(key + ':' + val);
+  }
+  if (filters.length) {
+    const free = quoted.filter((q) => !filters.some((f) => f.includes('"' + q + '"')));
+    if (free.length > 1) return { note: AC_VQ_TWO };
+    return { query: (filters.join(' ') + (free.length ? ' "' + free[0].replace(/["\\]/g, '\\$&') + '"' : '')).slice(0, 500) };
+  }
+  // A quoted phrase is literal: quoted again for the Vault's parser when it holds a colon, so
+  // "status:done" is looked for as text, never read as a property filter.
+  const lit = (s) => (s.includes(':') ? '"' + s.replace(/["\\]/g, '\\$&') + '"' : s);
+  const pick = (r, ok) => (r && r.query !== undefined && !ok ? { note: AC_VQ_TWO } : r);
+  const q = pick(one(quoted, lit), within(quoted[0]));
+  if (q) return q;
+  const tags = [...raw.matchAll(/(?:^|[\s(,])(#[\p{L}\p{N}_][\p{L}\p{N}_/\-]*)/gu)].map((m) => m[1]).filter((t) => /\p{L}/u.test(t));
+  const t = pick(one(tags, (s) => s), within(tags[0]));
+  if (t) return t;
+  // A file name: looked up by name (Codex Stage 2 review 2), its contents need not mention it.
+  const names = [...raw.matchAll(/(?:^|[\s(\[])([^\s"'()\[\]<>|*?]+\.(?:md|markdown|mdown|mkd|txt))(?=$|[\s.,!?;:)\]])/giu)].map((m) => m[1].split(/[\\/]/).pop()).filter(Boolean);
+  const f = pick(one(names, (s) => s), !names.length || within(names[0].replace(/\.[^.]+$/, '')));
+  if (f) return f.query !== undefined ? { query: f.query, byName: true } : f;
+  if (distinct.length > 1) return { note: AC_VQ_TWO };
+  if (distinct.length === 1) {
+    const obj = objs[0].obj;
+    if (obj.split(/\s+/).length > AC_VQ_MAX_WORDS) return { note: AC_VQ_LONG };
+    return { query: obj.slice(0, 500) };
+  }
+  // A proper name (capitalized, not starting a sentence, not a common word).
+  const runs = [];
+  const nameRe = /(?<![\p{L}\p{N}'’])\p{Lu}[\p{L}\p{M}\p{N}'’\-]*(?:\s+\p{Lu}[\p{L}\p{M}\p{N}'’\-]*)*/gu;
+  for (const m of raw.matchAll(nameRe)) {
+    const before = raw.slice(0, m.index);
+    let words = m[0].replace(/['’]s$/u, '').split(/\s+/);
+    if (/(?:^|[.?!:\n]\s*|["“(]\s*)$/u.test(before)) words = words.slice(1); // a sentence starts with it
+    words = words.filter((w) => !AC_VQ_STOP.has(w.toLowerCase().replace(/['’]s$/u, '')));
+    const run = words.join(' ').replace(/['’]s$/u, '');
+    if (run && !/^\p{Lu}$/u.test(run)) runs.push(run);
+  }
+  const p = one(runs, (s) => s);
+  if (p) return p;
+  return { note: AC_VQ_ASK };
+}
+
+/**
+ * What a message asks to attach, from its text and the editor's state (env: sel, a valid selection
+ * in the current document; doc, a document open; turns, earlier messages in the conversation).
+ * Returns { mode, ed, blocked, note, why }: mode none | selection | document | tabs | vaultSearch |
+ * mixed (ed: the editor part with Vault search results).
+ */
+function acIntent(text, env) {
+  const t = acINorm(text);
+  const pos = { sel: false, doc: false, tabs: false, vault: false };
+  let negated = false;
+  let deictic = false;
+  for (const raw of t.split(AC_I_SPLIT)) {
+    const c = (raw || '').replace(AC_I_NOTNEG, ' ').trim();
+    if (!c) continue;
+    const help = AC_I_HELP.test(c);
+    const act = AC_I_ACT.test(c);
+    const wh = AC_I_WH.test(c);
+    const selAt = []; // where each selection mention in this clause ends
+    let selHere = false;
+    for (const [k, re] of AC_I_REFS) {
+      for (const m of c.matchAll(re)) {
+        const before = c.slice(0, m.index);
+        if (k === 'sel') selAt.push(m.index + m[0].length);
+        if (!(AC_I_LINK.test(before) || (!help && (act || wh)))) continue; // incidental
+        if (AC_I_NEG.test(before)) negated = true;
+        else if (k === 'doc' && selHere && !AC_I_WHOLE.test(m[0]) && (selAt.some((e) => e <= m.index && AC_I_LOCATES.test(c.slice(e, m.index))) || (selAt.some((e) => e > m.index) && /\b(?:in|within|inside|from)\s+$/.test(before))))
+          continue; // locates the selection ("the highlighted text in this document")
+        else {
+          pos[k] = true;
+          if (k === 'sel') selHere = true;
+        }
+      }
+    }
+    if (!help && act && AC_I_THIS.test(c) && !AC_I_NEG.test(c)) deictic = true;
+  }
+  if (pos.sel && !env.sel) return { mode: 'selection', blocked: true, why: 'selection-missing', note: 'This message asks about selected text, and no text is selected in the current document. Select it, or choose a context.' };
+  if (pos.tabs && pos.vault) return { mode: 'none', blocked: true, why: 'ambiguous', note: 'This message names both your open tabs and your Vault. Choose one context for it.' };
+  if (pos.tabs) return { mode: 'tabs', why: 'tabs' };
+  const ed = pos.sel ? (pos.doc ? 'document' : 'selection') : pos.doc ? 'document' : '';
+  if (ed && !env.doc) return { mode: ed, blocked: true, why: 'no-document', note: 'No document is open.' };
+  if (pos.vault) {
+    // Stage 2 (VLT-01): what to look for comes from the message itself; without it, ask.
+    const vq = acVaultQuery(text);
+    if (!vq.query) return { mode: ed ? 'mixed' : 'vaultSearch', ed, blocked: true, why: 'vault-query', note: vq.note };
+    return { mode: ed ? 'mixed' : 'vaultSearch', ed, why: 'vault', query: vq.query, byName: !!vq.byName };
+  }
+  if (ed) return { mode: ed, why: ed };
+  if (deictic) {
+    // Codex re-review 1: both the selection and the conversation could be what "this" is.
+    if (env.sel && env.turns) return { mode: 'none', blocked: true, why: 'ambiguous-this', note: 'It isn\u2019t clear whether \u201cthis\u201d is the selected text or the conversation so far. Name it (\u201cthe selected text\u201d), or choose a context.' };
+    if (env.sel) return { mode: 'selection', why: 'this-selection' };
+    if (env.turns) return { mode: 'none', why: 'follow-up' };
+    return { mode: 'none', blocked: true, why: 'ambiguous', note: 'It isn\u2019t clear what \u201cthis\u201d is. Select the text, name the document, or choose a context.' };
+  }
+  return { mode: 'none', why: negated ? 'negated' : 'general' };
+}
+
+function acCtxDraftText() {
+  const i = typeof acEl === 'function' ? acEl('ai-input') : null;
+  return i ? i.value : '';
+}
+
+function acCtxHasTurns() {
+  return !!(typeof aiChat !== 'undefined' && aiChat.conv && aiChat.conv.messages.some((m) => m.role === 'user' && !m.local && !m.pending && m.text && m.text.trim()));
+}
+
+function acCtxNewDraft() {
+  return { id: 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10), conv: acCtxFor().conv, removed: new Set(), presented: '', webMem: false };
+}
+
+/** The picker goes back to Settings' default (a legacy Selection stays narrow). */
+function acCtxApplyBase() {
+  const b = acCtx.base;
+  acCtx.selOnly = b === 'selection';
+  acCtx.mode = b === 'selection' ? 'document' : b === 'vaultSearch' ? 'auto' : b; // Stage 2: no search mode
+  acCtx.comp = null;
+  acCtx.shownKey = '';
+  acCtx.shownItems = [];
+}
+
+/** Ends the draft's grants (sent, or abandoned): a context chosen for it, its removals and the
+ *  preview it was shown. The remembered selection stays (nothing was done to it). */
+function acCtxEndDraft() {
+  acCtx.draft = acCtxNewDraft();
+  acCtxDropSearch();
+  if (acCtx.manual) {
+    acCtx.manual = false;
+    acCtxApplyBase();
+  }
+}
+
+/** Codex re-review 2: checked Vault results are evidence for the draft (and query) they were
+ *  checked for. A new draft starts without them; a search still running for the old one is
+ *  stopped and its results, when they come, are dropped. The query text stays in its box. */
+function acCtxDropSearch() {
+  const q = acCtx.search;
+  clearTimeout(acCtx.vtimer);
+  acCtx.vtimer = 0;
+  if (q.running && typeof invoke === 'function') invoke('cmd_ai_context_cancel', { gen: q.gen }).catch(() => {});
+  q.gen++;
+  q.running = false;
+  q.found = [];
+  q.note = '';
+  q.draft = '';
+  q.ask = '';
+  q.root = '';
+  q.done = false;
+  q.outcome = '';
+}
+
+/** Codex re-review 4: the message's request, as Vault results are bound to it (spacing and case
+ *  aside). */
+function acCtxAsk() {
+  return acCtxDraftText().trim();
+}
+
+/** The Vault results usable now: found for this draft, in this Vault folder, for the exact
+ *  message revision they were searched for (Codex re-review 5). Any change to the message,
+ *  appended text included, sets them aside; Automatic then searches again for the message as it
+ *  is now (Stage 2). `mine`: the search (running or finished) is for this revision. */
+function acCtxVaultFound() {
+  const q = acCtx.search;
+  const mine = !!acCtx.draft && q.draft === acCtx.draft.id && q.root === acCtxVaultKey() && acCtxAsk() === (q.ask || '');
+  if (q.running || !mine) return { found: [], note: '', mine, stale: !q.running && q.found.length > 0 };
+  return { found: q.found, note: q.note, mine };
+}
+
+const AC_CTX_VAULT_MS = 350; // after the preview's own pause: the message has settled
+
+/** Codex re-review 4: what authorizes reading Vault files for the chat: this draft, in this
+ *  conversation, this Vault folder and this choice of context. Captured before the picker opens
+ *  or files are read; a result is used only while all of it still holds. */
+function acCtxAuthority() {
+  const d = acCtxDraft();
+  return { draft: d.id, conv: d.conv, root: acCtxVaultKey(), mode: acCtx.mode, manual: !!acCtx.manual };
+}
+
+function acCtxAuthorityHolds(a) {
+  return !!a && !!acCtx.draft && acCtx.draft.id === a.draft && acCtxFor().conv === a.conv && acCtxVaultKey() === a.root && acCtx.mode === a.mode && !!acCtx.manual === a.manual;
+}
+
+const AC_CTX_PICK_STALE = 'The message or its context changed while the files were being read. Nothing was attached: choose them again.';
+
+const AC_CTX_VAULT_GONE = 'No Vault result is left to send with this message. Search again, or choose another context.';
+
+/** The draft being written; another conversation starts a new one, without grants. */
+function acCtxDraft() {
+  if (!acCtx.draft || acCtx.draft.conv !== acCtxFor().conv) acCtxEndDraft();
+  return acCtx.draft;
+}
+
+/** The message was admitted (handed to the backend): its grants end with it. */
+function acCtxAdmitted() {
+  acCtxEndDraft();
+  acCtxRender();
+}
+
+/** Another conversation is shown (or a new one): the draft's grants end. */
+function acCtxConvChanged() {
+  if (typeof aiChat === 'undefined' || !aiChat.on) return;
+  acCtxDraft();
+  acCtxRender();
+}
+
+/** The effective context now: the picker's, or with Automatic what the message asks for.
+ *  scopeMode: what the backend is told (selected text only is "selection"). */
+function acCtxRes() {
+  let r;
+  // Codex re-review 5: 'mixed' chosen in the composer is the editor choice plus chosen Vault files.
+  if (acCtx.mode !== 'auto') r = { mode: acCtx.mode, selOnly: (acCtx.mode === 'document' || acCtx.mode === 'mixed') && acCtx.selOnly, auto: false, files: acCtx.mode === 'mixed' };
+  else {
+    const d = typeof getActive === 'function' ? getActive() : null;
+    if (d && acCtxSurface() === 'editor' && layoutMode !== 'preview-only') acCtxCapture();
+    // v2.4.0 Stage 4A: a request to change the memory file comes first.
+    const mi = acMemIntent(acCtxDraftText());
+    r = mi ? acMemRes(mi) : acIntent(acCtxDraftText(), { sel: !!acCtxSelection(d), doc: !!d, turns: acCtxHasTurns() });
+    r.auto = true;
+    r.selOnly = r.mode === 'selection';
+  }
+  r.scopeMode = r.mode === 'document' && r.selOnly ? 'selection' : r.mode;
+  return r;
+}
+
 
 const AC_CTX_PREP_REFRESH_MS = 8 * 60 * 1000; // the backend accepts a handle for 10 minutes
 
@@ -226,35 +664,109 @@ function acCtxSelection(d) {
 
 /** The context the composer names to the backend: its mode (selected text only is "selection"). */
 function acCtxScopeMode() {
-  return acCtx.mode === 'document' && acCtx.selOnly ? 'selection' : acCtx.mode;
+  return acCtxRes().scopeMode;
 }
 
-/** The items for the mode chosen, the scope they are sent under, a note when there are none, and
- *  `blocked` when nothing may be sent (selected text only, without a valid selection). */
+/** The items for the effective context, the scope they are sent under, a note when there are
+ *  none, and `blocked` when nothing may be sent (selected text without a valid selection, a
+ *  message whose context is unclear, a Vault question with no results). Sources removed from the
+ *  draft (✕) are left out. */
 function acCtxItems() {
-  const r = acCtxItemsFor();
+  const res = acCtxRes();
+  const r = res.blocked ? { items: [], note: res.note, blocked: true } : acCtxItemsFor(res);
+  const rm = acCtxDraft().removed;
+  if (rm.size) {
+    const had = r.items.some((it) => it.kind === 'vault');
+    r.items = r.items.filter((it) => !rm.has(it.kind + ':' + it.ref));
+    // Codex re-review 2: a message that depends on Vault results waits when the last is removed.
+    if (had && acCtxVaultDependent(res) && !r.items.some((it) => it.kind === 'vault')) Object.assign(r, { items: [], note: AC_CTX_VAULT_GONE, blocked: true });
+  }
+  // Codex 4B finding 2: a draft that asked for a memory excerpt with its web search waits when
+  // that search can't run now (Web off, paused or suspended by the context, memory off or No
+  // context): it is never sent as ordinary chat with ordinary memory instead.
+  if (!r.blocked && acCtxWebMemLost()) Object.assign(r, { items: [], note: AC_WEBMEM_LOST, blocked: true });
   const d = typeof getActive === 'function' ? getActive() : null;
-  r.scope = { mode: acCtxScopeMode(), doc: d && (acCtx.mode === 'document') ? d.id : '' };
+  // v2.4.0 Stage 4B (WEB-01): with a web search, memory goes only when this draft asks for it.
+  const webMem = !r.blocked && !res.memEdit && acCtxWebMemOn();
+  r.scope = { mode: res.scopeMode, doc: d && ['document', 'selection', 'mixed'].includes(res.scopeMode) ? d.id : '', auto: !!res.auto, memoryConfirmed: acCtxDraft().memoryOk || '', memoryEdit: !!res.memEdit, webMemory: webMem };
+  // v2.4.0 Stage 3: memory goes with the message (the backend picks the excerpts for its text),
+  // unless No context is picked, it is a web search, it was left out of this draft, or the
+  // message waits for something else.
+  // Stage 4A: with a request to change the memory file, that file goes whole, not as excerpts.
+  if (!r.blocked && !res.memEdit && (acCtxMemoryOn() || webMem) && !rm.has('memory:memory')) {
+    const text = acCtxDraftText();
+    if (text.trim()) r.items = r.items.concat([{ kind: 'memory', ref: 'memory', text }]);
+  }
+  r.res = res;
   return r;
 }
 
-function acCtxItemsFor() {
+/** v2.4.0 Stage 3: memory is used for messages now (on and set in Settings, not a web search,
+ *  not No context). */
+function acCtxMemoryOn() {
+  const m = typeof aiChat !== 'undefined' && aiChat.config && aiChat.config.memory;
+  if (!m || !m.enabled || !m.path) return false;
+  if (acCtx.mode === 'none') return false;
+  return !(typeof awEffective === 'function' && awEffective());
+}
+
+/** v2.4.0 Stage 4B (WEB-01): the draft-only offer to send one memory excerpt with a web search
+ *  is shown (memory on and set, a web search that will run, a context other than No context). */
+function acCtxWebMemOffered() {
+  const m = typeof aiChat !== 'undefined' && aiChat.config && aiChat.config.memory;
+  if (!m || !m.enabled || !m.path || acCtx.mode === 'none') return false;
+  return typeof awEffective === 'function' && awEffective();
+}
+
+/** ...and this draft asked for it. Off by default; a new draft starts without it. */
+function acCtxWebMemOn() {
+  return !!acCtxDraft().webMem && acCtxWebMemOffered();
+}
+
+/** ...and this draft asked for it, but the search with it can't run now (Codex 4B finding 2). */
+function acCtxWebMemLost() {
+  return !!acCtxDraft().webMem && !acCtxWebMemOffered();
+}
+
+const AC_WEBMEM_LOST = 'This message asked for a memory excerpt with a web search, and that search can\u2019t run now. Nothing was sent. Turn the web search back on, or untick Use a memory excerpt to send it as usual.';
+const AC_WEBMEM_ALLOW = 'A memory excerpt goes with this web search only if you allow it for this message. Allow it, or remove it.';
+
+/** A message whose context is Vault search results (alone, or with the editor part). */
+function acCtxVaultDependent(res) {
+  return !!res && (res.mode === 'vaultSearch' || (res.mode === 'mixed' && !res.files));
+}
+
+/** Current document (the selection marked in it), or its selected text only. */
+function acCtxEditorFor(d, selOnly) {
+  if (!d) return { items: [], note: 'No document is open.', blocked: selOnly };
+  // The editor's selection is read as it is now (a collapsed one means there is none).
+  if (acCtxSurface() === 'editor' && layoutMode !== 'preview-only') acCtxCapture();
+  const sel = acCtxSelection(d);
+  if (selOnly) {
+    if (!sel) return { items: [], note: 'Select text in the document, or turn off Include selected text only.', blocked: true };
+    return { items: [acCtxEditorItem(d, 'selection', sel.text)], note: '' };
+  }
+  const item = acCtxEditorItem(d, 'document', acCtxDocText(d));
+  if (sel && sel.placed) item.sel = [sel.start, sel.end];
+  return { items: [item], note: sel && !sel.placed ? 'The selection can\u2019t be placed exactly in the document text, so it isn\u2019t marked.' : '' };
+}
+
+/** What a held Vault question is waiting for. */
+function acCtxVaultWait(res, v) {
+  const q = acCtx.search;
+  if (!settings.vaultRoot) return 'This message asks about your Vault, and no Vault folder is open. Open one, or choose another context.';
+  if (v.mine && (q.running || q.done)) return q.note;
+  return 'Searching your Vault for \u201c' + (res.query || q.query) + '\u201d\u2026';
+}
+
+function acCtxItemsFor(res) {
   const changed = acCtxCheckRoot();
   const d = typeof getActive === 'function' ? getActive() : null;
-  switch (acCtx.mode) {
-    case 'document': {
-      if (!d) return { items: [], note: 'No document is open.', blocked: acCtx.selOnly };
-      // The editor's selection is read as it is now (a collapsed one means there is none).
-      if (acCtxSurface() === 'editor' && layoutMode !== 'preview-only') acCtxCapture();
-      const sel = acCtxSelection(d);
-      if (acCtx.selOnly) {
-        if (!sel) return { items: [], note: 'Select text in the document, or turn off Include selected text only.', blocked: true };
-        return { items: [acCtxEditorItem(d, 'selection', sel.text)], note: '' };
-      }
-      const item = acCtxEditorItem(d, 'document', acCtxDocText(d));
-      if (sel && sel.placed) item.sel = [sel.start, sel.end];
-      return { items: [item], note: sel && !sel.placed ? 'The selection can\u2019t be placed exactly in the document text, so it isn\u2019t marked.' : '' };
-    }
+  switch (res.mode) {
+    case 'document':
+      return acCtxEditorFor(d, !!res.selOnly);
+    case 'selection':
+      return acCtxEditorFor(d, true);
     case 'tabs': {
       const order = d ? [d, ...docs.filter((x) => x !== d)] : docs.slice();
       const items = order.slice(0, AC_CTX_MAX_TABS).map((x) => acCtxEditorItem(x, 'document', acCtxDocText(x)));
@@ -264,16 +776,72 @@ function acCtxItemsFor() {
     case 'vaultFiles':
       if (!acCtx.files.length) return { items: [], note: changed || 'Choose files with Add file… or right-click a file in the Vault > Attach to AI chat.' };
       return { items: acCtx.files.map((f) => ({ kind: 'vault', ref: f.ref })), note: changed };
-    case 'vaultSearch':
-      if (!acCtx.search.found.length) return { items: [], note: changed || acCtx.search.note || 'Search the Vault: the best matching files are attached as excerpts.' };
-      return { items: acCtx.search.found.map((f) => ({ kind: 'vault', ref: f.ref })), note: changed || acCtx.search.note };
+    case 'mixed':
+      if (res.files) {
+        // Codex re-review 5: Current document (or its selected text) and the chosen Vault files,
+        // as chosen in the composer; each can be taken out on its own.
+        const e = acCtxEditorFor(d, !!res.selOnly);
+        if (e.blocked) return e;
+        const files = acCtx.files.map((f) => ({ kind: 'vault', ref: f.ref }));
+        return { items: e.items.concat(files).slice(0, AC_CTX_MAX_FILES), note: changed || e.note };
+      }
+    // falls through: Automatic's document-and-Vault-search request
+    case 'vaultSearch': {
+      // A Vault question is held until its search found something to show (never sent without):
+      // while it runs, and after a search that found nothing, stopped or could not run.
+      const v = acCtxVaultFound();
+      const found = v.found.map((f) => ({ kind: 'vault', ref: f.ref }));
+      if (!found.length) return { items: [], note: changed || acCtxVaultWait(res, v), blocked: true };
+      if (res.mode === 'vaultSearch') return { items: found, note: changed || v.note };
+      const e = acCtxEditorFor(d, res.ed === 'selection');
+      if (e.blocked) return e;
+      return { items: e.items.concat(found).slice(0, AC_CTX_MAX_FILES), note: changed || e.note || v.note };
+    }
     default:
       return { items: [], note: '' };
   }
 }
 
+/** Regenerate (v2.4.0): what the original message's scope would attach now, read as Send reads
+ *  it, with that draft's removals. Vault sources are named by the references sent (the backend
+ *  reads them again; the composition is compared). */
+function acCtxItemsForScope(last) {
+  const d = typeof getActive === 'function' ? getActive() : null;
+  const mode = last.scope && last.scope.mode;
+  const vault = last.items.filter((it) => it.kind === 'vault');
+  let r;
+  if (mode === 'document' || mode === 'selection') r = acCtxEditorFor(d, mode === 'selection');
+  else if (mode === 'tabs') r = acCtxItemsFor({ mode: 'tabs' });
+  else if (mode === 'vaultFiles' || mode === 'vaultSearch') r = { items: vault };
+  else if (mode === 'mixed') {
+    const ed = last.items.find((it) => it.kind === 'editor');
+    const e = ed ? acCtxEditorFor(d, ed.part === 'selection') : { items: [] };
+    r = { items: e.items.concat(vault), blocked: e.blocked };
+  } else r = { items: [] };
+  const rm = new Set(last.removed || []);
+  // v2.4.0 Stage 3: memory again only as it went (the same message), while it is still on.
+  const mem = last.items.find((it) => it.kind === 'memory');
+  const items = r.items.filter((it) => !rm.has(it.kind + ':' + it.ref));
+  // Stage 4B: an excerpt sent with a web search is never sent again without new consent
+  // (acRegenerateWith holds before this).
+  if (mem && acCtxMemoryOn() && !(last.scope && last.scope.webMemory)) items.push(mem);
+  const ls = last.scope || {};
+  return {
+    items,
+    blocked: !!r.blocked,
+    scope: { mode, doc: d && ['document', 'selection', 'mixed'].includes(mode) ? d.id : '', auto: !!ls.auto, memoryConfirmed: typeof ls.memoryConfirmed === 'string' ? ls.memoryConfirmed : '', memoryEdit: !!ls.memoryEdit, webMemory: !!ls.webMemory },
+  };
+}
+
 function acCtxKey(items) {
   return JSON.stringify(items);
+}
+
+/** v2.4.0 Stage 4A (Codex re-review): a request to change the memory file is prepared with the
+ *  tab's whole text (aeAttachFull), so its grant is sealed with that text and the file on disk; an
+ *  edit anywhere in the tab, even past what the preview shows, makes the preview stale. */
+function acCtxPrepItems(items, scope) {
+  return scope && scope.memoryEdit && typeof aeAttachFull === 'function' ? aeAttachFull(items) : items;
 }
 
 /** Works out what would be sent now and shows it. Resolves to true when it is shown. */
@@ -281,19 +849,32 @@ async function acCtxPrepare() {
   clearTimeout(acCtx.timer);
   acCtx.timer = 0;
   const seq = ++acCtx.seq;
-  const { items, note, scope } = acCtxItems();
+  const draft = acCtxDraft();
+  const { items, note, scope, res } = acCtxItems();
+  acCtxAutoSearch(res);
   const at = acCtxFor();
-  const key = acCtxKey({ items, scope, at });
+  const sent = acCtxPrepItems(items, scope);
+  const key = acCtxKey({ items: sent, scope, at, draft: draft.id });
   let comp = null;
   let problem = '';
   if (items.length) {
+    // v2.4.0: bound to this draft; its length says whether it fits the model's limit (CTX-09).
+    const draftChars = [...acCtxDraftText()].length;
+    const web = typeof awEffective === 'function' && awEffective();
     try {
-      comp = await invoke('cmd_ai_context_prepare', { items, scope, conversationId: at.conv || null });
+      comp = await invoke('cmd_ai_context_prepare', { items: sent, scope, conversationId: at.conv || null, draft: draft.id, draftChars, web });
     } catch (e) {
       problem = typeof e === 'string' ? e : 'The context could not be prepared.';
     }
+    if (seq !== acCtx.seq) return false; // a newer one is on its way
+    // Checked again after the preparation: another conversation, provider, model or draft, or
+    // other items (an edit, another tab, a closed one, another selection) make it stale.
+    if (acCtx.draft !== draft || acCtxKey(acCtxFor()) !== acCtxKey(at) || acCtxKey(acCtxPrepItems(acCtxItems().items, scope)) !== acCtxKey(sent)) {
+      acCtxSchedule();
+      return false;
+    }
   }
-  if (seq !== acCtx.seq) return false; // a newer one is on its way
+  if (seq !== acCtx.seq) return false;
   acCtx.comp = comp;
   acCtx.prep = (comp && comp.prep) || '';
   acCtx.prepAt = Date.now();
@@ -313,33 +894,49 @@ function acCtxSchedule() {
 }
 
 /**
- * The context to send with a message: exactly what the preview shows. Returns null (and updates
- * the preview) when it changed since it was shown, so the user sees it before it is sent.
+ * The context to send with a message: exactly what the preview shows. With an attachment it is
+ * prepared again now and sent only when that reproduces the composition already shown for this
+ * draft; otherwise (Send revealed it, or it changed) the preview is updated and the message waits
+ * for another Send. Returns null when nothing may be sent.
  */
 async function acCtxForSend() {
-  if (acCtx.mode === 'none') return { items: [], scope: { mode: 'none', doc: '' }, prep: '' };
-  const { items, scope, blocked, note } = acCtxItems();
-  const key = acCtxKey({ items, scope, at: acCtxFor() });
   const s = acEl('ai-status');
-  if (blocked) {
-    await acCtxPrepare();
-    acAnnounce(note);
-    s.textContent = note;
+  const hold = (msg) => {
+    acAnnounce(msg);
+    s.textContent = msg;
     s.hidden = false;
     return null;
+  };
+  const draft = acCtxDraft();
+  const text = acCtxDraftText();
+  const r = acCtxItems();
+  if (r.blocked) {
+    await acCtxPrepare();
+    return hold(r.note);
   }
-  if (key === acCtx.shownKey && !acCtx.timer) {
-    // An old handle is renewed only when the preparation reproduces exactly what is shown.
-    if (items.length && Date.now() - acCtx.prepAt > AC_CTX_PREP_REFRESH_MS) {
-      const was = acCtxCompKey(acCtx.comp);
-      if ((await acCtxPrepare()) && acCtx.shownKey === key && acCtxCompKey(acCtx.comp) === was) return { items: acCtx.shownItems, scope, prep: acCtx.prep, comp: acCtx.comp };
-    } else return { items: acCtx.shownItems, scope, prep: acCtx.prep, comp: acCtx.comp };
-  }
-  await acCtxPrepare();
-  acAnnounce('The attached context changed. Check it, then press Send again.');
-  s.textContent = 'The attached context changed since it was shown. Check it, then press Send again.';
-  s.hidden = false;
-  return null;
+  const removed = [...draft.removed];
+  if (!r.items.length) return { items: [], scope: r.scope, prep: '', draft: draft.id, text, removed };
+  const was = draft.presented;
+  if (!(await acCtxPrepare()) || acCtx.draft !== draft) return hold(AC_CTX_CHANGED);
+  const c = acCtx.comp;
+  if (!c) return hold(acCtx.note || 'The context could not be prepared. Nothing was sent.');
+  if (c.over) return hold(AC_CTX_OVER);
+  // v2.4.0 Stage 3: memory alone, with nothing from it to send (no match, or a file problem shown
+  // in the preview): the message goes without context.
+  // Stage 4B (Codex 4B finding 2): a draft that asked for a memory excerpt waits when none may go
+  // (the backend says why), until it is changed or the user unticks the excerpt.
+  if (c.webMemoryHold) return hold(c.webMemoryHold);
+  if (r.scope.webMemory && !c.sources.some((x) => x.kind === 'memory')) return hold(AC_CTX_CHANGED);
+  if (!c.sources.length && r.items.every((x) => x.kind === 'memory')) return { items: [], scope: r.scope, prep: '', draft: draft.id, text, removed };
+  // v2.4.0 Stage 3: the memory file as an attachment goes only with consent for this message.
+  // Codex Stage 3 finding 2: the backend asks again (a new token) whenever the consent given no
+  // longer names this draft, this memory file association and these files.
+  if (c.memoryConfirm) return hold(r.scope.webMemory ? AC_WEBMEM_ALLOW : r.res.memEdit ? 'This message asks to change your memory file. Allow changes for this message, or choose a context.' : 'This attachment is your memory file. Allow it for this message, or remove it.');
+  // Codex re-review 2: the backend may leave a Vault result out (gone, changed, too large); a
+  // message that depends on Vault results waits when none of them is in the composition.
+  if (acCtxVaultDependent(r.res) && !c.sources.some((x) => x.kind === 'vault')) return hold(AC_CTX_VAULT_GONE);
+  if (acCtxCompKey(c) !== was) return hold(AC_CTX_CHANGED);
+  return { items: acCtx.shownItems, scope: acCtx.shownScope, prep: acCtx.prep, comp: c, draft: draft.id, text, removed };
 }
 
 /* ---------- the preview ---------- */
@@ -350,8 +947,11 @@ function acCtxSize(n) {
 
 function acCtxTags(s) {
   const t = [];
-  if (s.kind === 'vault') t.push(s.part === 'excerpt' ? 'excerpt' : 'Vault file');
+  if (s.kind === 'memory') t.push('memory excerpt (saved file)');
+  else if (s.kind === 'vault') t.push(s.part === 'excerpt' ? 'excerpt' : 'Vault file');
   else t.push(s.part === 'selection' ? 'selected text only' : 'document');
+  if (s.memory && s.kind !== 'memory') t.push('your memory file');
+  if (s.partial) t.push('partial search: other notes may also match');
   if (s.hidden) t.push('hidden folder');
   if (s.unsaved) t.push('unsaved');
   if (s.truncated) t.push('cut to fit');
@@ -363,39 +963,83 @@ function acCtxTags(s) {
 function acCtxRender() {
   const box = acEl('ai-ctx');
   if (!box) return;
-  const mode = acCtx.mode;
-  acEl('ai-ctx-mode').value = mode;
+  const draft = acCtxDraft();
+  const res = acCtxRes();
+  const mode = res.mode; // effective: with Automatic, what the message asks for
+  acCtxRenderPick();
   // "Include selected text only": with Current document, while there is a valid selection (or the
   // box is ticked, so it can be cleared).
   const d = typeof getActive === 'function' ? getActive() : null;
   const so = acEl('ai-ctx-selonly-row');
   if (so) {
-    so.hidden = !(mode === 'document' && (acCtx.selOnly || acCtxSelection(d)));
+    so.hidden = !((acCtx.mode === 'document' || acCtx.mode === 'mixed') && (acCtx.selOnly || acCtxSelection(d)));
     acEl('ai-ctx-selonly').checked = acCtx.selOnly;
   }
   if (typeof awSyncToggle === 'function') awSyncToggle();
-  acEl('ai-ctx-add').hidden = mode !== 'vaultFiles';
-  acEl('ai-ctx-search').hidden = mode !== 'vaultSearch';
-  acEl('ai-ctx-find').hidden = acCtx.search.running;
-  acEl('ai-ctx-cancel').hidden = !acCtx.search.running;
-  const c = mode === 'none' ? null : acCtx.comp;
+  // Stage 2: a Vault search shows Stop while it runs, and Retry after one that found nothing,
+  // only part, or could not finish, for this message as it is.
+  const q = acCtx.search;
+  const vd = acCtxVaultDependent(res) && !(res.blocked && res.why === 'vault-query');
+  acEl('ai-ctx-cancel').hidden = !q.running;
+  acEl('ai-ctx-retry').hidden = !(vd && !q.running && q.done && q.outcome !== 'hits' && acCtxVaultFound().mine);
+  // v2.4.0 Stage 3: Automatic with nothing named still shows memory going with the message.
+  const memOnly = mode === 'none' && res.auto && (acCtxMemoryOn() || acCtxWebMemOn());
+  // Stage 4B: the draft-only offer of one memory excerpt with a web search.
+  const wr = acEl('ai-ctx-webmem-row');
+  if (wr) {
+    // Kept visible while this draft asks for the excerpt, so it can always be unticked.
+    wr.hidden = !draft.webMem && (!acCtxWebMemOffered() || !!res.memEdit || res.why === 'memory-edit');
+    acEl('ai-ctx-webmem').checked = !!draft.webMem;
+  }
+  const c = (mode === 'none' && !memOnly) || res.blocked ? null : acCtx.comp;
+  draft.presented = c && c.sources.length ? acCtxCompKey(c) : '';
+  const auto = res.auto ? 'Automatic: ' : '';
   const sum = acEl('ai-ctx-summary');
   const toggle = acEl('ai-ctx-toggle');
   const list = acEl('ai-ctx-list');
-  if (mode === 'none') {
-    sum.textContent = 'Nothing from your documents is sent.';
+  if (res.blocked) {
+    sum.textContent = auto + res.note;
+  } else if (mode === 'none' && !(c && c.sources.length)) {
+    sum.textContent = auto + (res.why === 'follow-up' ? 'nothing from your documents is sent; the conversation so far is.' : res.auto ? 'nothing from your documents is sent.' : 'Nothing from your documents is sent.');
   } else if (c && c.sources.length) {
     sum.textContent =
+      auto +
       'Sending ' + c.sources.length + ' source' + (c.sources.length === 1 ? '' : 's') + ' · ' + acCtxSize(c.bytes) + ' of ' + acCtxSize(c.limit) +
-      (c.skipped.length ? ' · ' + c.skipped.length + ' left out' : '') + (acCtx.note ? ' · ' + acCtx.note : '');
+      (c.skipped.length ? ' · ' + c.skipped.length + ' left out' : '') + (acCtx.note ? ' · ' + acCtx.note : '') +
+      (c.over ? ' · Too long for the model with this message: remove an attachment or shorten it.' : '');
   } else {
-    sum.textContent = acCtx.note || (c && c.skipped.length ? 'Nothing can be attached: see the details.' : 'Nothing is attached.');
+    sum.textContent = auto + (acCtx.note || (c && c.skipped.length ? 'Nothing can be attached: see the details.' : 'Nothing is attached.'));
   }
   const has = !!(c && (c.sources.length || c.skipped.length));
   // v2.3.0 (005): with None the chip says so and the line below is noise; it stays the select's description.
-  acEl('ai-ctx-sumrow').hidden = mode === 'none';
-  box.classList.toggle('ai-ctx-empty', mode === 'none');
+  const quiet = mode === 'none' && !res.blocked && !(c && (c.sources.length || c.skipped.length));
+  acEl('ai-ctx-sumrow').hidden = quiet;
+  box.classList.toggle('ai-ctx-empty', quiet);
+  const nc = acEl('ai-ctx-nocontext');
+  if (nc) nc.hidden = !(c && c.sources.length);
   acEl('ai-ctx-chip').title = 'Context: ' + sum.textContent;
+  // v2.4.0 Stage 3: an attachment that is the memory file waits for consent for this message.
+  const mc = acEl('ai-ctx-memconfirm');
+  if (mc) {
+    mc.hidden = !(c && c.memoryConfirm);
+    // Stage 4B: with a web search the excerpt itself is shown, with what the provider may do with it.
+    const wm = !!(c && c.memoryConfirm && acCtxWebMemOn());
+    const ex = wm ? c.sources.find((x) => x.kind === 'memory') : null;
+    const pre = acEl('ai-ctx-memexcerpt');
+    if (pre) {
+      pre.hidden = !ex;
+      pre.textContent = ex ? ex.text : '';
+    }
+    // Stage 4A: consent to changes is asked in its own words.
+    acEl('ai-ctx-memconfirm-text').textContent = wm
+      ? 'This excerpt from your AI memory file (' + (ex ? ex.name.replace(/^Memory: /, '') : 'memory') + ') would go with this web search. The search provider receives it and may use it to formulate searches. It is sent only if you allow it for this message.'
+      : res.memEdit
+      ? 'This message asks to change your AI memory file. The assistant can only propose changes to that file, for you to review: Apply puts them in its tab, and nothing is written until you save it.'
+      : 'This attachment is your AI memory file. It is sent only if you allow it for this message.';
+    acEl('ai-ctx-memallow').textContent = res.memEdit ? 'Allow changes for this message' : 'Allow for this message';
+  }
+  const mo = acEl('ai-ctx-memopen-row');
+  if (mo) mo.hidden = !(res.blocked && res.memOpen);
   toggle.hidden = !has;
   toggle.setAttribute('aria-expanded', acCtx.open && has ? 'true' : 'false');
   toggle.textContent = acCtx.open && has ? 'Hide' : 'Show';
@@ -418,13 +1062,26 @@ function acCtxRender() {
     meta.className = 'ai-ctx-meta';
     meta.textContent = acCtxTags(s).join(', ') + ' · ' + acCtxSize(s.bytes);
     head.append(lab, name, meta);
-    if (mode === 'vaultFiles' && s.ref) {
+    if (s.kind === 'memory') {
+      // Memory excerpts: all left out of this draft together.
       const rm = document.createElement('button');
       rm.type = 'button';
       rm.className = 'ai-ctx-remove';
-      rm.dataset.ref = s.ref;
+      rm.dataset.key = 'memory:memory';
       rm.textContent = '✕';
-      rm.title = 'Remove';
+      rm.title = 'Leave memory out of this message';
+      rm.setAttribute('aria-label', 'Leave memory out of this message');
+      head.appendChild(rm);
+    } else if (s.ref) {
+      // Chosen Vault files: taken off the list. Anything else: left out of this draft (v2.4.0).
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'ai-ctx-remove';
+      const chosen = mode === 'vaultFiles' || (res.files && s.kind === 'vault');
+      if (chosen) rm.dataset.ref = s.ref;
+      else rm.dataset.key = s.kind + ':' + s.ref;
+      rm.textContent = '✕';
+      rm.title = chosen ? 'Remove' : 'Leave out of this message';
       rm.setAttribute('aria-label', 'Remove ' + s.name);
       head.appendChild(rm);
     }
@@ -455,16 +1112,82 @@ function acCtxRender() {
   list.replaceChildren(...rows);
 }
 
-function acCtxSetMode(mode) {
+/* ---------- v2.4.0 Stage 2 (CTX-02/04): the paperclip menu ----------
+ * One menu in the composer for what is attached: Automatic (the message decides), Selected text,
+ * Current document, Open tabs, Vault files… (the native picker) and No context. A choice is for
+ * the draft being written (manual precedence); its ✕ goes back to the default. */
+const AC_CTX_LABELS = { auto: 'Automatic', none: 'No context', document: 'Current document', tabs: 'Open tabs', vaultFiles: 'Vault files', mixed: 'Current document + Vault files' };
+
+function acCtxPickKey() {
+  return acCtx.mode === 'document' && acCtx.selOnly ? 'selection' : acCtx.mode;
+}
+
+function acCtxRenderPick() {
+  const k = acCtxPickKey();
+  const lab = acEl('ai-ctx-pick-label');
+  if (!lab) return;
+  const files = acCtx.mode === 'vaultFiles' || acCtx.mode === 'mixed' ? ' (' + acCtx.files.length + ')' : '';
+  lab.textContent = (k === 'selection' ? 'Selected text' : AC_CTX_LABELS[acCtx.mode] || 'Automatic') + files;
+  for (const b of acEl('ai-ctx-menu').querySelectorAll('[data-mode]')) {
+    if (b.getAttribute('role') === 'menuitemradio') b.setAttribute('aria-checked', b.dataset.mode === k || (k === 'mixed' && b.dataset.mode === 'document') ? 'true' : 'false');
+  }
+  acEl('ai-ctx-unpick').hidden = !acCtx.manual;
+}
+
+function acCtxMenuItems() {
+  return [...acEl('ai-ctx-menu').querySelectorAll('[role^="menuitem"]')];
+}
+
+function acCtxMenu(open, focus) {
+  const m = acEl('ai-ctx-menu');
+  const b = acEl('ai-ctx-pick');
+  if (!m || m.hidden === !open) return;
+  m.hidden = !open;
+  b.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (open) {
+    const items = acCtxMenuItems();
+    const at = focus === 'last' ? items[items.length - 1] : items.find((x) => x.getAttribute('aria-checked') === 'true') || items[0];
+    at.focus();
+  } else if (focus) b.focus();
+}
+
+function acCtxMenuChoose(mode) {
+  acCtxMenu(false, true);
+  if (mode === 'vaultFiles') return acCtxPickFiles();
+  if (mode === 'document') acCtx.selOnly = false;
+  acCtxSetMode(mode, true);
+}
+
+/** ✕ on the choice: back to Settings' default (Automatic unless set otherwise), for this draft. */
+function acCtxUnpick() {
+  if (!acCtx.manual) return;
+  acCtx.manual = false;
+  acCtxApplyBase();
+  acCtxPrepare();
+  acEl('ai-ctx-pick').focus();
+}
+
+/** Sets the picker. `manual`: chosen for the draft being written (it overrides Automatic until
+ *  that draft is sent or abandoned). */
+function acCtxSetMode(mode, manual) {
+  acCtxDraft();
   // A legacy "Selection" (Settings' default, or a saved choice) is Current document with selected
   // text only: never wider than before.
   if (mode === 'selection') {
     mode = 'document';
     acCtx.selOnly = true;
   }
+  // Stage 2: a Vault search is asked for in the message (Automatic); there is no search mode.
+  if (mode === 'vaultSearch') mode = 'auto';
   const was = acCtx.mode;
-  acCtx.mode = ['none', 'document', 'tabs', 'vaultFiles', 'vaultSearch'].includes(mode) ? mode : 'none';
-  if (was !== acCtx.mode) acCtxClearSel(); // 013: another context
+  acCtx.mode = ['auto', 'none', 'document', 'tabs', 'vaultFiles', 'mixed'].includes(mode) ? mode : 'none';
+  if (manual) acCtx.manual = true;
+  // 013: another context forgets the selection. Not when leaving Automatic (v2.4.0): it reads the
+  // live selection itself, and it is where the picker returns after every message, so choosing a
+  // context for the next one must not drop a selection still shown in the document.
+  // Adding Vault files to Current document (or taking them all off again) keeps its selection.
+  const sameEditor = ['document', 'mixed'].includes(was) && ['document', 'mixed'].includes(acCtx.mode);
+  if (was !== acCtx.mode && was !== 'auto' && !sameEditor) acCtxClearSel();
   acCtx.comp = null;
   acCtx.shownKey = '';
   acCtx.shownItems = [];
@@ -486,32 +1209,47 @@ function acCtxMerge(found) {
   }
 }
 
-/** Reads Vault files for the chat (checked on the Rust side) and adds them to the chosen files. */
-async function acCtxAddPaths(paths) {
+/** Reads Vault files for the chat (checked on the Rust side) and adds them to the chosen files.
+ *  auth: the authority captured before the picker opened (else now); the files are added only
+ *  while it still holds after the read (Codex re-review 4). */
+async function acCtxAddPaths(paths, auth) {
   if (!settings.vaultRoot) {
     showToast('Open a Vault folder first.', 3000);
     return;
   }
+  if (auth && !acCtxAuthorityHolds(auth)) return showToast(AC_CTX_PICK_STALE, 5000);
   acCtxCheckRoot();
+  const a = auth || acCtxAuthority();
+  const root = settings.vaultRoot;
+  // Codex re-review 5: with Current document chosen in the composer, chosen files are added to it
+  // (Current document + Vault files) instead of replacing it.
+  const combine = (acCtx.mode === 'document' && acCtx.manual) || acCtx.mode === 'mixed';
   let r;
   try {
-    r = await invoke('cmd_ai_context_files', { root: vNorm(settings.vaultRoot), paths: paths.map(vNorm), hidden: settings.vaultHidden || [], hiddenFiles: settings.vaultHiddenFiles || [] });
+    r = await invoke('cmd_ai_context_files', { root: vNorm(root), paths: paths.map(vNorm), hidden: settings.vaultHidden || [], hiddenFiles: settings.vaultHiddenFiles || [] });
   } catch (e) {
+    if (!acCtxAuthorityHolds(a)) return;
     showToast(typeof e === 'string' ? e : 'The files could not be read.', 4000);
     return;
   }
+  // The draft was sent or abandoned, the conversation, Vault folder or context changed: dropped.
+  if (!acCtxAuthorityHolds(a) || settings.vaultRoot !== root) return showToast(AC_CTX_PICK_STALE, 5000);
   if (r.error) {
     showToast(r.error, 4000);
     return;
   }
   acCtx.root = acCtxVaultKey();
+  if (combine && acCtx.mode === 'document') acCtx.files = []; // files chosen for an earlier message don't come along
   const before = acCtx.files.length;
   acCtxMerge(r.found);
   const added = acCtx.files.length - before;
   const left = r.skipped.map((s) => s.name + ' (' + s.reason + ')');
   if (r.found.length > added) left.push(r.found.length - added + ' already chosen or over the limit of ' + AC_CTX_MAX_FILES);
   if (left.length) showToast('Not attached: ' + left.join('; '), 5000);
-  if (acCtx.mode !== 'vaultFiles') acCtxSetMode('vaultFiles');
+  if (combine) {
+    if (acCtx.mode !== 'mixed' && acCtx.files.length) acCtxSetMode('mixed', true);
+    else acCtxPrepare();
+  } else if (acCtx.mode !== 'vaultFiles') acCtxSetMode('vaultFiles', true);
   else acCtxPrepare();
 }
 
@@ -520,6 +1258,7 @@ async function acCtxPickFiles() {
     showToast('Open a Vault folder first.', 3000);
     return;
   }
+  const auth = acCtxAuthority(); // Codex re-review 4: before the picker opens
   let picked;
   try {
     picked = await dialogApi.open({ multiple: true, defaultPath: vNorm(settings.vaultRoot), title: 'Attach Vault files to the AI chat' });
@@ -527,8 +1266,9 @@ async function acCtxPickFiles() {
     return;
   }
   if (!picked) return;
+  if (!acCtxAuthorityHolds(auth)) return showToast(AC_CTX_PICK_STALE, 5000);
   const paths = (Array.isArray(picked) ? picked : [picked]).map((p) => (typeof p === 'string' ? p : p && p.path)).filter(Boolean);
-  if (paths.length) await acCtxAddPaths(paths);
+  if (paths.length) await acCtxAddPaths(paths, auth);
 }
 
 /** The Vault's "Attach to AI chat" (a file row). Opens the panel to show what is attached. */
@@ -538,54 +1278,151 @@ function aiAttachVaultFile(path) {
   acCtxAddPaths([path]);
 }
 
-async function acCtxSearch() {
-  const q = acEl('ai-ctx-query').value.trim();
+/** Stage 2 (VLT-01/02): with Automatic, a Vault question searches the Vault for what it names,
+ *  once per exact message revision (and draft and Vault folder), when the message settles. An edit
+ *  meanwhile stops a search for the old revision. A search only prepares the preview: nothing is
+ *  sent from here, and Send sends only what was shown. A search the user stopped stays stopped
+ *  (Retry runs it again). */
+function acCtxAutoSearch(res) {
+  const q = acCtx.search;
+  const want = !!(res && res.auto && !res.blocked && res.query && acCtxVaultDependent(res) && settings.vaultRoot);
+  const mine = !!acCtx.draft && q.draft === acCtx.draft.id && q.root === acCtxVaultKey() && q.ask === acCtxAsk();
+  if (q.running && q.auto && !(want && mine)) {
+    invoke('cmd_ai_context_cancel', { gen: q.gen }).catch(() => {});
+    q.gen++;
+    q.running = false;
+    q.done = false;
+    q.note = '';
+  }
+  if (!want || (mine && (q.running || q.done))) {
+    clearTimeout(acCtx.vtimer);
+    acCtx.vtimer = 0;
+    return;
+  }
+  if (acCtx.vtimer) return; // already waiting for this message to settle
+  const ask = acCtxAsk();
+  acCtx.vtimer = setTimeout(() => {
+    acCtx.vtimer = 0;
+    const r = acCtxRes();
+    if (acCtxAsk() !== ask || !r.auto || r.blocked || !r.query || !acCtxVaultDependent(r)) return acCtxSchedule();
+    acCtxSearch(r.query, true, r.byName);
+  }, AC_CTX_VAULT_MS);
+}
+
+/** What a finished search found, said for the composer (and the screen reader). */
+function acCtxOutcomeNote(r, query, byName) {
+  const what = '\u201c' + query + '\u201d';
+  const n = (k, one, many) => k + ' ' + (k === 1 ? one : many);
+  const hid = r.hiddenLeftOut ? ' Hidden items were left out.' : '';
+  const limit = r.timedOut ? 'at the time limit' : 'at the search limits';
+  // Codex Stage 2 review 3: files or folders that could not be read leave the result incomplete.
+  const unread = r.readErrors && !r.timedOut && !r.limited;
+  const stopped = unread ? 'could not read ' + n(r.readErrors, 'file or folder', 'files or folders') + ' in your Vault, so other notes may also match' : 'stopped ' + limit + ' before every note was read';
+  switch (r.outcome) {
+    case 'hits':
+      return n(r.matched, 'note matches', 'notes match') + ' ' + what + (r.matched > r.found.length ? ', the best ' + r.found.length + ' attached as excerpts.' : ', attached as excerpts.') + hid;
+    case 'partial':
+      return 'Partial result: the search for ' + what + ' ' + stopped + '. ' + n(r.found.length, 'match found so far is', 'matches found so far are') + ' attached, marked as partial. Send them, or Retry.' + hid;
+    case 'none':
+      if (byName) return 'No note in your Vault is named exactly ' + what + '. Nothing is sent.' + hid;
+      return 'No note in your Vault contains ' + what + '. Nothing is sent.' + hid;
+    case 'incomplete':
+      if (unread) return 'The search for ' + what + ' ' + stopped + '; it found no match in what it could read. Nothing is sent: Retry.';
+      return 'The search for ' + what + ' stopped ' + limit + ' before every note was read, with no match so far. Nothing is sent: Retry, or look for something more specific.';
+    case 'cancelled':
+      return AC_CTX_SEARCH_STOPPED;
+    case 'noEligible':
+      return 'Your Vault has no notes that can be searched (hidden items and dot folders are left out). Nothing is sent.';
+    case 'unreadable':
+      return n(r.matched, 'note matches', 'notes match') + ' ' + what + ' but could not be read. Nothing is sent.';
+    case 'unavailable':
+    case 'query':
+      return (r.error || 'The Vault could not be searched.') + ' Nothing is sent.';
+    default:
+      return (r.error || 'The Vault could not be searched.') + ' Nothing is sent.';
+  }
+}
+
+const AC_CTX_SEARCH_STOPPED = 'Vault search stopped. Nothing is sent: Retry to search again.';
+
+/** Searches the Vault for `query` for the message as it is now. `auto`: Automatic's own search. */
+async function acCtxSearch(query, auto, byName) {
+  const q = (typeof query === 'string' ? query : '').trim();
   if (!q) return;
   if (!settings.vaultRoot) {
     acCtx.search.note = 'Open a Vault folder first.';
     return acCtxPrepare();
   }
   acCtxCheckRoot();
-  const gen = ++acCtx.search.gen;
-  acCtx.search.running = true;
-  acCtx.search.query = q;
-  acCtx.search.found = [];
-  acCtx.search.note = 'Searching…';
+  clearTimeout(acCtx.vtimer);
+  acCtx.vtimer = 0;
+  const draft = acCtxDraft().id;
+  const root = acCtxVaultKey();
+  const s = acCtx.search;
+  const gen = ++s.gen;
+  s.running = true;
+  s.query = q;
+  s.byName = !!byName; // a file name, looked up by name (Codex Stage 2 review 2)
+  s.draft = draft;
+  s.root = root;
+  s.ask = acCtxAsk(); // Codex re-review 4/5: the exact message revision it was searched for
+  s.found = [];
+  s.done = false;
+  s.outcome = '';
+  s.auto = !!auto;
+  s.note = 'Searching your Vault for \u201c' + q + '\u201d\u2026';
+  acAnnounce(s.note);
   acCtxRender();
   let r = null;
   let err = '';
   try {
-    r = await invoke('cmd_ai_context_search', { root: vNorm(settings.vaultRoot), query: q, hidden: settings.vaultHidden || [], hiddenFiles: settings.vaultHiddenFiles || [], gen });
+    r = await invoke('cmd_ai_context_search', { root: vNorm(settings.vaultRoot), query: q, byName: !!byName, hidden: settings.vaultHidden || [], hiddenFiles: settings.vaultHiddenFiles || [], gen });
   } catch (e) {
     err = typeof e === 'string' ? e : 'The search failed.';
   }
-  if (gen !== acCtx.search.gen) return; // replaced or stopped
-  acCtx.search.running = false;
-  if (err || (r && r.error)) {
-    acCtx.search.note = err || r.error;
+  if (gen !== s.gen) return; // replaced or stopped
+  if (!acCtx.draft || acCtx.draft.id !== draft) return; // its draft was sent or abandoned (Codex re-review 2)
+  if (acCtxVaultKey() !== root) {
+    // Codex re-review 4: another Vault folder meanwhile; nothing from the old one is kept.
+    acCtxDropSearch();
+    return acCtxPrepare();
+  }
+  s.running = false;
+  s.done = true;
+  if (err || !r) {
+    s.outcome = 'error';
+    s.note = (err || 'The search failed.') + ' Nothing is sent.';
   } else {
     acCtx.root = acCtxVaultKey();
-    acCtx.search.found = r.found;
-    const bits = [];
-    if (r.cancelled) bits.push('stopped');
-    if (r.timedOut) bits.push('stopped at the time limit');
-    if (r.incomplete) bits.push('some files were not searched');
-    if (r.hiddenLeftOut) bits.push('hidden items left out');
-    acCtx.search.note = r.matched
-      ? r.matched + ' file' + (r.matched === 1 ? '' : 's') + ' matched' + (r.matched > r.found.length ? ', top ' + r.found.length + ' attached' : '') + (bits.length ? ' (' + bits.join(', ') + ')' : '')
-      : 'No files match' + (bits.length ? ' (' + bits.join(', ') + ')' : '') + '.';
+    s.outcome = r.outcome || (r.error ? 'unavailable' : r.found.length ? 'hits' : 'none');
+    s.found = r.error ? [] : r.found;
+    s.note = acCtxOutcomeNote(r, q, s.byName);
   }
-  acAnnounce(acCtx.search.note);
-  acCtxPrepare();
+  acAnnounce(s.note);
+  acCtxPrepare(); // shows what would be sent; never sends
 }
 
 function acCtxStopSearch() {
-  const gen = acCtx.search.gen;
-  acCtx.search.gen++;
-  acCtx.search.running = false;
-  acCtx.search.note = 'Search stopped.';
+  const s = acCtx.search;
+  if (!s.running) return;
+  const gen = s.gen;
+  s.gen++;
+  s.running = false;
+  s.done = true;
+  s.outcome = 'cancelled';
+  s.found = [];
+  s.note = AC_CTX_SEARCH_STOPPED;
   invoke('cmd_ai_context_cancel', { gen }).catch(() => {});
+  acAnnounce(s.note);
   acCtxPrepare();
+}
+
+/** Retry: the same search again, for the message as it is now. */
+function acCtxRetrySearch() {
+  const r = acCtxRes();
+  const own = !!(r.auto && r.query);
+  const query = own ? r.query : acCtx.search.query;
+  if (query) acCtxSearch(query, !!r.auto, own ? r.byName : acCtx.search.byName);
 }
 
 /* ---------- sources on messages, and citations ---------- */
@@ -608,8 +1445,8 @@ function acCiteButton(s) {
   b.dataset.act = 'cite';
   b.dataset.label = s.label;
   b.textContent = s.label;
-  const where = s.kind === 'vault' ? s.rel || s.name : s.path || s.name;
-  b.title = 'Open ' + where;
+  const where = s.kind === 'memory' ? 'your memory file (' + s.name + ')' : s.kind === 'vault' ? s.rel || s.name : s.path || s.name;
+  b.title = 'Open ' + where + (s.partial ? ' (from an incomplete Vault search)' : '');
   b.setAttribute('aria-label', 'Source ' + s.label + ': open ' + s.name);
   return b;
 }
@@ -651,6 +1488,18 @@ function acSourceProblem(s, e) {
  *  read through the handle that was checked, so a file put in its place is refused, not opened. */
 async function acOpenSource(s) {
   if (!s) return;
+  // v2.4.0 Stage 3: a memory excerpt (or the memory file attached as a document) opens the
+  // memory file in the ordinary editor, only while it is still the file the citation came from
+  // (Codex Stage 3 finding 2: checked by the backend from the citation's association tag).
+  if (s.kind === 'memory' || s.memory) {
+    let path;
+    try {
+      path = await invoke('cmd_ai_memory_source', { tag: s.memoryTag || '' });
+    } catch (e) {
+      return acSourceProblem(s, e);
+    }
+    return openPath(path);
+  }
   const root = settings.vaultRoot ? vNorm(settings.vaultRoot) : '';
   const check = (source, read) => invoke('cmd_ai_source_open', { root, source, read });
   // Its tab, if open: focused as it is (openPath doesn't reload an open tab).
@@ -695,28 +1544,84 @@ async function acOpenSource(s) {
 function acCtxWire() {
   if (acCtx.wired) return;
   acCtx.wired = true;
-  acEl('ai-ctx-mode').addEventListener('change', (e) => acCtxSetMode(e.target.value));
-  acEl('ai-ctx-add').addEventListener('click', acCtxPickFiles);
+  const pick = acEl('ai-ctx-pick');
+  const menu = acEl('ai-ctx-menu');
+  pick.addEventListener('click', () => acCtxMenu(menu.hidden));
+  pick.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      acCtxMenu(true, e.key === 'ArrowUp' ? 'last' : '');
+    }
+  });
+  menu.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-mode]');
+    if (b) acCtxMenuChoose(b.dataset.mode);
+  });
+  menu.addEventListener('keydown', (e) => {
+    const items = acCtxMenuItems();
+    const i = items.indexOf(document.activeElement);
+    const go = (k) => {
+      e.preventDefault();
+      items[(k + items.length) % items.length].focus();
+    };
+    if (e.key === 'ArrowDown') go(i + 1);
+    else if (e.key === 'ArrowUp') go(i - 1);
+    else if (e.key === 'Home') go(0);
+    else if (e.key === 'End') go(items.length - 1);
+    else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      acCtxMenu(false, true);
+    } else if (e.key === 'Tab') acCtxMenu(false);
+  });
+  document.addEventListener('mousedown', (e) => {
+    if (!menu.hidden && !menu.contains(e.target) && !pick.contains(e.target)) acCtxMenu(false);
+  });
+  acEl('ai-ctx-unpick').addEventListener('click', acCtxUnpick);
+  const nc = acEl('ai-ctx-nocontext');
+  if (nc) nc.addEventListener('click', () => acCtxSetMode('none', true)); // this draft only
+  // v2.4.0 Stage 4A: opens the memory file through the ordinary editor; the message is checked again.
+  const mo = acEl('ai-ctx-memopen');
+  if (mo) mo.addEventListener('click', async () => {
+    const m = typeof aiChat !== 'undefined' && aiChat.config && aiChat.config.memory;
+    if (!m || !m.path) return;
+    await openPath(m.path);
+    acCtxSchedule();
+    acCtxRender();
+  });
+  // v2.4.0 Stage 3: consent to send the memory file as an attachment, for this draft only.
+  const ma = acEl('ai-ctx-memallow');
+  if (ma) ma.addEventListener('click', () => {
+    // The token the backend offered for exactly this draft, association and file.
+    const c = acCtx.comp;
+    if (!c || !c.memoryConfirm) return;
+    acCtxDraft().memoryOk = c.memoryConfirm;
+    acCtxPrepare();
+  });
   acEl('ai-ctx-toggle').addEventListener('click', () => {
     acCtx.open = !acCtx.open;
     acCtxRender();
   });
-  acEl('ai-ctx-find').addEventListener('click', acCtxSearch);
   acEl('ai-ctx-cancel').addEventListener('click', acCtxStopSearch);
-  acEl('ai-ctx-query').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.isComposing) {
-      e.preventDefault();
-      acCtxSearch();
-    } else if (e.key === 'Escape' && acCtx.search.running) {
-      e.preventDefault();
-      e.stopPropagation();
-      acCtxStopSearch();
-    }
-  });
+  acEl('ai-ctx-retry').addEventListener('click', acCtxRetrySearch);
   acEl('ai-ctx-list').addEventListener('click', (e) => {
     const b = e.target.closest('.ai-ctx-remove');
     if (!b) return;
-    acCtx.files = acCtx.files.filter((f) => f.ref !== b.dataset.ref);
+    if (b.dataset.key) acCtxDraft().removed.add(b.dataset.key);
+    else {
+      acCtx.files = acCtx.files.filter((f) => f.ref !== b.dataset.ref);
+      // The last Vault file taken off Current document + Vault files: Current document again.
+      if (acCtx.mode === 'mixed' && !acCtx.files.length) return acCtxSetMode('document', true);
+    }
+    acCtxPrepare();
+  });
+  // v2.4.0 Stage 4B: one memory excerpt with this search, for this draft only.
+  const wmb = acEl('ai-ctx-webmem');
+  if (wmb) wmb.addEventListener('change', (e) => {
+    const d = acCtxDraft();
+    d.webMem = !!e.target.checked;
+    d.memoryOk = '';
+    if (!d.webMem) d.removed.delete('memory:memory');
     acCtxPrepare();
   });
   acEl('ai-ctx-selonly').addEventListener('change', (e) => {
@@ -730,7 +1635,7 @@ function acCtxWire() {
     const a = document.activeElement;
     if (!(acCtxInEditor(a) || a === preview || (a && preview.contains(a)) || acCtxPreviewSel())) return;
     acCtxCapture();
-    if (acCtx.mode === 'document') acCtxSchedule();
+    if (acCtx.mode === 'document' || acCtx.mode === 'auto') acCtxSchedule();
   });
   // 013: where the selection is being made (a preview that can't be edited takes no focus).
   editor.addEventListener('focus', () => (acCtx.surface = 'editor'));
@@ -745,9 +1650,11 @@ function acCtxWire() {
     });
   editor.addEventListener('select', () => {
     acCtxCapture();
-    if (acCtx.mode === 'document') acCtxSchedule();
+    if (acCtx.mode === 'document' || acCtx.mode === 'auto') acCtxSchedule();
   });
   acEl('ai-input').addEventListener('focus', () => acCtx.mode !== 'none' && acCtxPrepare());
+  // v2.4.0: with Automatic the message decides what is attached, and its length whether it fits.
+  acEl('ai-input').addEventListener('input', () => acCtx.mode !== 'none' && acCtxSchedule());
   const tabs = document.getElementById('tabbar');
   if (tabs) tabs.addEventListener('click', () => acCtx.mode !== 'none' && acCtxSchedule());
 }
@@ -759,9 +1666,12 @@ function acCtxSync(config) {
   if (!on) {
     // The Rust side forgets every Vault source when the assistant is turned off.
     acCtx.files = [];
-    acCtx.search = { gen: acCtx.search.gen + 1, running: false, query: '', found: [], note: '' };
+    clearTimeout(acCtx.vtimer);
+    acCtx.search = { gen: acCtx.search.gen + 1, running: false, query: '', byName: false, found: [], note: '', draft: '', ask: '', root: '', done: false, outcome: '', auto: false };
     acCtx.last = null;
     acCtx.mode = 'none';
+    acCtx.manual = false;
+    acCtx.draft = null;
     acCtx.selOnly = false;
     acCtx.comp = null;
     acCtx.shownKey = '';
@@ -770,9 +1680,20 @@ function acCtxSync(config) {
     acCtxRender();
     return;
   }
+  // MIG-01: a former broad default (document, tabs, Vault) restores no grant: it is Automatic.
+  const dc = config && config.defaultContext;
+  acCtx.base = AC_CTX_BASES.includes(dc) ? dc : 'auto';
   if (!acCtx.inited) {
     acCtx.inited = true;
     acCtx.selOnly = false;
-    acCtxSetMode((config && config.defaultContext) || 'none');
+    acCtx.manual = false;
+    acCtx.draft = acCtxNewDraft();
+    acCtxSetMode(acCtx.base);
   }
+  // v2.4.0 Stage 4B: turning memory off (even on again) or choosing another file voids the
+  // consent this draft gave; it is asked for again.
+  const m = config.memory || {};
+  const mk = [!!m.enabled, m.path || '', m.assoc || ''].join('\u001f');
+  if (acCtx.memKey !== undefined && acCtx.memKey !== mk && acCtx.draft) acCtx.draft.memoryOk = '';
+  acCtx.memKey = mk;
 }

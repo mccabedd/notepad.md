@@ -15,11 +15,13 @@ pub mod context;
 pub mod edit;
 pub mod endpoint;
 pub mod history;
+pub mod memory;
 pub mod models;
 pub mod providers;
 pub mod scope;
 pub mod search;
 pub mod secrets;
+pub mod shared;
 pub mod sse;
 pub mod transport;
 pub mod usage;
@@ -40,7 +42,20 @@ pub const MAX_INSTRUCTIONS: usize = 4000;
 pub const DEFAULT_OUTPUT_TOKENS: u32 = 4096;
 pub const MIN_OUTPUT_TOKENS: u32 = 256;
 pub const MAX_OUTPUT_TOKENS: u32 = 65536;
-pub const CONTEXT_MODES: [&str; 6] = ["none", "selection", "document", "tabs", "vaultFiles", "vaultSearch"];
+/// v2.4.0 Stage 1 (MIG-01): the default context is `auto` (the composer resolves each draft on its
+/// own, nothing standing), `none` (no document context until the user opts in) or `selection`
+/// (selected text only, kept narrow). The former broad defaults are accepted from an older file
+/// only to be normalized (see `legacy_context`): they convey no standing grant any more.
+pub const CONTEXT_MODES: [&str; 3] = ["auto", "none", "selection"];
+const LEGACY_BROAD_CONTEXTS: [&str; 4] = ["document", "tabs", "vaultFiles", "vaultSearch"];
+
+/// MIG-01: an older file's broad default context becomes `auto`; everything else is unchanged.
+/// Idempotent: a normalized value normalizes to itself.
+fn legacy_context(c: &mut Config) {
+    if LEGACY_BROAD_CONTEXTS.contains(&c.default_context.as_str()) {
+        c.default_context = "auto".into();
+    }
+}
 /// 0 = keep until deleted.
 pub const RETENTION_DAYS: [u32; 5] = [0, 7, 30, 90, 365];
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -108,6 +123,8 @@ pub struct Config {
     // balances live in the usage file (usage.rs), never here, so they stay out of the export.
     /// Rates the user entered for models the built-in table doesn't cover, or to override it.
     pub rates: Vec<usage::UserRate>,
+    /// v2.4.0 Stage 3: the memory file (metadata only; off by default, also for older files).
+    pub memory: memory::MemoryConfig,
 }
 
 impl Default for Config {
@@ -119,13 +136,14 @@ impl Default for Config {
             profiles: Profiles::default(),
             write_enabled: false,
             approval_required: true,
-            default_context: "none".into(),
+            default_context: "auto".into(),
             custom_instructions: String::new(),
             max_output_tokens: DEFAULT_OUTPUT_TOKENS,
             web_search: false,
             history_enabled: true,
             history_retention_days: 0,
             rates: Vec::new(),
+            memory: memory::MemoryConfig::default(),
         }
     }
 }
@@ -142,12 +160,29 @@ struct State {
     /// Chat requests in flight, by request id.
     chats: Mutex<HashMap<u64, ChatEntry>>,
     next_chat: AtomicU64,
+    /// v2.4.0 Stage 1 (Codex re-review 3): prepared attachments already admitted. Locked inside
+    /// `chats`, so checking, admitting and spending a handle is one step.
+    preps: Mutex<scope::PrepLedger>,
     /// Serialises read-modify-write of the model cache file.
     cache_lock: Mutex<()>,
     /// v2.3.0 Stage C: held while a key, an endpoint or a balance changes (and while a balance's
     /// account is checked), so a balance can't be saved for an account that changed meanwhile.
     /// Order: this lock, then the usage ledger's.
     account: Mutex<()>,
+    /// v2.4.0 Stage 4B (Codex 4B finding 1): the memory authorization epoch. Random at start and
+    /// changed whenever memory is turned on or off or its file association changes (or AI is
+    /// reset): a Web-memory consent is bound to it, so revoking memory voids every consent given
+    /// before, even when the same unchanged file is turned back on.
+    mem_epoch: AtomicU64,
+}
+
+/// The memory authorization epoch now (see State::mem_epoch).
+pub fn mem_epoch() -> u64 {
+    state().mem_epoch.load(Ordering::SeqCst)
+}
+
+pub(crate) fn bump_mem_epoch() {
+    state().mem_epoch.fetch_add(1 + (context::random_u64() & 0xffff), Ordering::SeqCst);
 }
 
 fn state() -> &'static State {
@@ -159,8 +194,10 @@ fn state() -> &'static State {
         inflight: Mutex::new(HashMap::new()),
         chats: Mutex::new(HashMap::new()),
         next_chat: AtomicU64::new(1),
+        preps: Mutex::new(scope::PrepLedger::default()),
         cache_lock: Mutex::new(()),
         account: Mutex::new(()),
+        mem_epoch: AtomicU64::new(context::random_u64()),
     })
 }
 
@@ -188,6 +225,7 @@ fn load() -> Config {
 /// A stored file is trusted no more than the page: invalid values go back to their defaults.
 fn sanitize(mut c: Config) -> Config {
     let d = Config::default();
+    legacy_context(&mut c);
     for (field, _) in field_errors(&c) {
         match field {
             "provider" => c.provider.clear(),
@@ -209,11 +247,17 @@ fn sanitize(mut c: Config) -> Config {
             }
         }
     }
+    c.memory = c.memory.sanitized();
     c.version = CONFIG_VERSION;
     c
 }
 
 fn save(c: &Config) -> Result<(), String> {
+    // Test builds only: the settings file can't be written (nothing is changed).
+    #[cfg(any(test, feature = "test-hooks"))]
+    if crate::vault::fault("ai-config-write").is_some() {
+        return Err("The AI settings couldn't be saved.".into());
+    }
     let path = config_path()?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|_| "The AI settings couldn't be saved.".to_string())?;
@@ -367,6 +411,17 @@ fn model_field(p: Provider) -> &'static str {
 }
 
 /// The checked endpoint of a profile under `c`, or why there is none.
+/// v2.4.0 Stage 4B: who a web search request with a memory excerpt goes to (the provider, model
+/// and endpoint now), part of the excerpt's consent. "" without a provider or endpoint.
+fn web_peer(c: &Config) -> String {
+    let Some(p) = Provider::from_id(&c.provider) else { return String::new() };
+    let model = &c.profiles.get(p).model;
+    match profile_endpoint(c, p) {
+        Ok(ep) if !model.is_empty() => format!("{}\u{1f}{}\u{1f}{}", p.id(), model, ep.identity()),
+        _ => String::new(),
+    }
+}
+
 fn profile_endpoint(c: &Config, p: Provider) -> Result<Endpoint, &'static str> {
     let base = &c.profiles.get(p).base_url;
     if p == Provider::Compatible && base.is_empty() {
@@ -405,6 +460,11 @@ fn commit(old: &Config, next: Config) -> Result<Config, String> {
     save(&next)?;
     *lock(&state().cfg) = Some(next.clone());
     state().revision.fetch_add(1, Ordering::SeqCst);
+    // Memory turned on or off, or another file association: no Web-memory consent given before
+    // holds any more (Codex 4B finding 1).
+    if (old.memory.enabled, &old.memory.path, &old.memory.assoc) != (next.memory.enabled, &next.memory.path, &next.memory.assoc) {
+        bump_mem_epoch();
+    }
     if old.enabled && !next.enabled {
         cancel_all();
     } else {
@@ -661,6 +721,8 @@ pub fn cmd_ai_set(window: tauri::WebviewWindow, config: Config, revision: u64) -
         return Err("The AI settings changed since this page was loaded. Reopen Settings and try again.".into());
     }
     let old = current();
+    let mut config = config;
+    legacy_context(&mut config); // MIG-01: an imported older value, normalized as on load
     let errors = field_errors(&config);
     let mut next = config;
     next.version = CONFIG_VERSION;
@@ -689,6 +751,9 @@ pub fn cmd_ai_set(window: tauri::WebviewWindow, config: Config, revision: u64) -
             }
         }
     }
+    // v2.4.0 Stage 3: the file, its identity and association are set only by choosing it
+    // (cmd_ai_memory_pick); the page decides only whether memory is used, and only with a file.
+    next.memory = memory::MemoryConfig { enabled: next.memory.enabled && old.memory.configured(), ..old.memory.clone() };
     let next = commit(&old, next)?;
     Ok(SetResult { view: view(next), errors: errors.into_iter().collect() })
 }
@@ -711,6 +776,7 @@ pub fn cmd_ai_reset(window: tauri::WebviewWindow) -> Result<View, String> {
     save(&d)?;
     *lock(&state().cfg) = Some(d.clone());
     state().revision.fetch_add(1, Ordering::SeqCst);
+    bump_mem_epoch();
     // Every key gone: every balance back to not configured (the usage history is kept). The new
     // key records' tags already keep the old balances out if this can't be written.
     let forgot = lock(usage::global()).forget_all(&usage::today());
@@ -840,7 +906,14 @@ pub struct UsageView {
     /// v2.3.0 Stage C: the account the balance belongs to (opaque; see `balance_rev`). The page
     /// sends it back with a balance it saves; empty when there's no account (no endpoint).
     balance_rev: String,
+    /// v2.4.0: the shared account this identity is linked to, if any (`balance` then shows the
+    /// shared estimate), and the state of the local queue of records waiting to be published.
+    shared: shared::View,
 }
+
+/// Publication and merging start once a session when there's anything shared (later: after each
+/// settlement, settings change, visit to Settings or refresh). Never on a timer.
+static SHARED_STARTED: AtomicBool = AtomicBool::new(false);
 
 /// notepad.md's own usage figures. Local only: no billing or balance API is called.
 #[tauri::command]
@@ -851,13 +924,20 @@ pub fn cmd_ai_usage(window: tauri::WebviewWindow) -> Result<UsageView, String> {
     let p = Provider::from_id(&c.provider);
     let ep = p.and_then(|p| profile_endpoint(&c, p).ok().map(|ep| (p, ep)));
     let id = ep.as_ref().map(|(p, ep)| usage::identity(*p, ep.identity()));
-    let (summary, balance, balance_rev) = {
+    let (summary, balance, balance_rev, shared, any) = {
         let mut b = lock(usage::global());
         let today = usage::today();
         let cred = ep.as_ref().and_then(|(p, ep)| account_cred(*p, ep.identity(), secrets::epoch(p.id()), &mut b, &today));
         let rev = id.as_deref().map(|i| self::balance_rev(i, cred.as_deref())).unwrap_or_default();
-        (b.summary(&today), b.balance_tagged(id.as_deref(), cred.as_deref(), &today), rev)
+        let local = b.balance_tagged(id.as_deref(), cred.as_deref(), &today);
+        let sv = shared::view(&mut b, shared::engine(), id.as_deref(), cred.as_deref(), &today);
+        let balance = shared::as_balance(&sv, &local).unwrap_or(local);
+        let any = !b.data.shared_links.is_empty() || !b.data.shared_outbox.is_empty();
+        (b.summary(&today), balance, rev, sv, any)
     };
+    if any && !SHARED_STARTED.swap(true, Ordering::SeqCst) {
+        shared::kick();
+    }
     let priced = p.is_some_and(|p| {
         let m = &c.profiles.get(p).model;
         !m.is_empty() && usage::price_for(p, m, &c.rates, usage::today().n).is_some()
@@ -870,6 +950,7 @@ pub fn cmd_ai_usage(window: tauri::WebviewWindow) -> Result<UsageView, String> {
         pricing_page: p.and_then(usage::pricing_page),
         priced,
         balance_rev,
+        shared,
     })
 }
 
@@ -901,6 +982,146 @@ pub fn cmd_ai_balance_set(window: tauri::WebviewWindow, profile: String, amount:
         set_balance_checked(p, &c, &mut b, amount, &expected, &usage::today())?;
     }
     cmd_ai_usage(window)
+}
+
+/* ---------------- shared accounting (v2.4.0) ---------------- */
+
+/// The billing identity and credential tag of the account the form was showing (`expected`, from
+/// `balance_rev`). Called with the account lock held.
+fn shared_ctx(p: Provider, c: &Config, b: &mut usage::Book, expected: &str, d: &usage::Day) -> Result<(String, String), String> {
+    const STALE: &str = "The provider's endpoint or key changed while you were editing, so nothing was changed. Check the account shown and try again.";
+    if c.provider != p.id() {
+        return Err(STALE.into());
+    }
+    let ep = profile_endpoint(c, p).map_err(|_| "Enter the endpoint's base URL first.".to_string())?;
+    let id = usage::identity(p, ep.identity());
+    let cred = account_cred(p, ep.identity(), secrets::epoch(p.id()), b, d);
+    if expected != balance_rev(&id, cred.as_deref()) {
+        return Err(STALE.into());
+    }
+    let cred = cred.ok_or_else(|| "The saved key can't be read. Enter the key again first.".to_string())?;
+    Ok((id, cred))
+}
+
+fn shared_amount(s: &str, empty: &str) -> Result<i64, String> {
+    usage::parse_balance(s).map_err(str::to_string)?.ok_or_else(|| empty.to_string())
+}
+
+/// Shared balance actions (opt-in; Local stays the default). `action`: "create" (a new account in
+/// `folder` with the opening balance `amount`), "join" (`account` in `folder`), "leave" (back to
+/// the local balance), "confirm" (after a key replacement), "topup" (`amount`), "correct" (the
+/// absolute balance `amount`; `head`: the figures the owner was looking at), "rotate" (`head`),
+/// "refresh", or "export" (queued records into `folder`). `expected`: `UsageView::balance_rev`.
+/// Folder I/O runs here, off the main thread, and never under the ledger lock.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn cmd_ai_shared(
+    window: tauri::WebviewWindow,
+    profile: String,
+    action: String,
+    folder: Option<String>,
+    account: Option<String>,
+    amount: Option<String>,
+    expected: Option<String>,
+    head: Option<String>,
+) -> Result<UsageView, String> {
+    main_only(&window)?;
+    let p = provider_arg(&profile)?;
+    let (folder, account, amount, expected, head) = (folder.unwrap_or_default(), account.unwrap_or_default(), amount.unwrap_or_default(), expected.unwrap_or_default(), head.unwrap_or_default());
+    let d = usage::today();
+    let book = usage::global();
+    let eng = shared::engine();
+    let mut notice = String::new();
+    // Runs `f` with the account lock, the ledger lock and the checked identity and credential.
+    let with = |f: &mut dyn FnMut(&mut usage::Book, &str, &str) -> Result<(), String>| -> Result<(), String> {
+        let _account = lock(&state().account);
+        let c = current();
+        let mut b = lock(book);
+        let (id, cred) = shared_ctx(p, &c, &mut b, &expected, &d)?;
+        f(&mut b, &id, &cred)
+    };
+    // The linked account and folder (for actions that merge first).
+    let link = || -> Result<shared::Link, String> {
+        let mut l = None;
+        with(&mut |b, id, _| {
+            l = b.data.shared_links.get(id).cloned();
+            Ok(())
+        })?;
+        l.ok_or_else(|| "This profile isn't linked to a shared account.".to_string())
+    };
+    match action.as_str() {
+        "create" => {
+            let amount = shared_amount(&amount, "Enter the account's opening balance.")?;
+            let folder = shared::check_folder(&folder)?;
+            let acct = shared::prepare_account(&folder)?;
+            let r = with(&mut |b, id, cred| shared::create(b, id, cred, &folder, &acct, amount, &d));
+            if r.is_err() {
+                let _ = std::fs::remove_dir(shared::account_dir(&folder, &acct));
+            }
+            r?;
+        }
+        "join" => {
+            let folder = shared::check_folder(&folder)?;
+            with(&mut |b, id, cred| shared::join(b, id, cred, &folder, &account, &d))?;
+        }
+        "leave" => with(&mut |b, id, _| shared::leave(b, id, &d))?,
+        "confirm" => with(&mut |b, id, cred| shared::confirm(b, id, cred, &d))?,
+        "topup" => {
+            let amount = shared_amount(&amount, "Enter the top-up amount.")?;
+            with(&mut |b, id, cred| shared::topup(b, id, cred, amount, &d))?;
+        }
+        "correct" => {
+            let amount = shared_amount(&amount, "Enter the balance shown by the provider.")?;
+            let l = link()?;
+            let merged = shared::merge_now(book, eng, &l.account, &l.folder, &d)?;
+            let at = usage::now_ms();
+            with(&mut |b, id, cred| {
+                if b.data.shared_links.get(id) != Some(&l) {
+                    return Err("The shared account changed while you were editing, so nothing was changed.".into());
+                }
+                shared::correct(b, id, cred, amount, &head, &merged, at, &d)
+            })?;
+        }
+        "rotate" => {
+            let l = link()?;
+            let merged = shared::merge_now(book, eng, &l.account, &l.folder, &d)?;
+            let at = usage::now_ms();
+            let acct = shared::prepare_account(&l.folder)?;
+            let r = with(&mut |b, id, cred| {
+                if b.data.shared_links.get(id) != Some(&l) {
+                    return Err("The shared account changed while you were editing, so nothing was changed.".into());
+                }
+                shared::rotate(b, id, cred, &head, &merged, at, &acct, &d)
+            });
+            if r.is_err() {
+                let _ = std::fs::remove_dir(shared::account_dir(&l.folder, &acct));
+            }
+            r?;
+        }
+        "refresh" => {}
+        "export" => {
+            let n = shared::export(book, &folder, &d)?;
+            notice = match n {
+                0 => "There were no queued records to export.".into(),
+                1 => "1 queued record was exported.".into(),
+                n => format!("{n} queued records were exported."),
+            };
+        }
+        _ => return Err("Unknown shared account action.".into()),
+    }
+    SHARED_STARTED.store(true, Ordering::SeqCst);
+    shared::kick();
+    let mut v = cmd_ai_usage(window)?;
+    v.shared.notice = notice;
+    Ok(v)
+}
+
+/// The shared accounts in a folder (their IDs only; nothing is read).
+#[tauri::command]
+pub async fn cmd_ai_shared_accounts(window: tauri::WebviewWindow, folder: String) -> Result<Vec<String>, String> {
+    main_only(&window)?;
+    let folder = shared::check_folder(&folder)?;
+    Ok(shared::list_accounts(&folder))
 }
 
 /* ---------------- chat (Stage 2) ---------------- */
@@ -981,26 +1202,142 @@ fn check_items(items: &[context::ItemIn]) -> Result<(), String> {
     Ok(())
 }
 
+/// The system text a request is sent with (v2.4.0 Stage 1: one assembly, used for the budget plan
+/// at preparation and admission, and for the request itself). A web search has a fixed text: the
+/// custom instructions and edit rules never go with a search.
+fn system_text(c: &Config, web: bool, write: bool, sources: bool, marked: bool, earlier_web: bool) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if web {
+        parts.push(search::SYSTEM);
+        if sources {
+            parts.push(context::PREAMBLE);
+        }
+        if marked {
+            parts.push(context::SELECTION_NOTE);
+        }
+        if earlier_web {
+            parts.push(search::EARLIER_TURNS);
+        }
+        return parts.join("\n\n");
+    }
+    if !sources && !write {
+        return c.custom_instructions.clone();
+    }
+    if sources {
+        parts.push(if write { context::PREAMBLE_WRITE } else { context::PREAMBLE });
+    }
+    if marked {
+        parts.push(context::SELECTION_NOTE);
+    }
+    if write {
+        parts.push(edit::RULES);
+    }
+    if !c.custom_instructions.trim().is_empty() {
+        parts.push(&c.custom_instructions);
+    }
+    parts.join("\n\n")
+}
+
+/// The fixed characters a request with `comp` carries besides the message: its system text and the
+/// rendered context (the nonce has a fixed length, so any nonce measures it). `mem_edit`: the
+/// request carries a memory edit grant, so the memory edit rules go with its system text (Codex
+/// 4A finding 1: the preview plans them as admission does).
+fn fixed_chars(c: &Config, comp: &context::Composition, web: bool, write: bool, earlier_web: bool, mem_edit: bool) -> usize {
+    let marked = comp.sources.iter().any(|s| s.selection == "marked");
+    let block = if comp.sources.is_empty() { 0 } else { context::render(comp, &context::nonce()).chars().count() };
+    system_text(c, web, write, !comp.sources.is_empty(), marked, earlier_web).chars().count() + mem_rules(mem_edit).chars().count() + block
+}
+
+/// v2.4.0 Stage 4A: the rules added to the system text of a request with a memory edit grant.
+fn mem_rules(mem_edit: bool) -> &'static str {
+    if mem_edit {
+        edit::MEMORY_RULES
+    } else {
+        ""
+    }
+}
+
+/// v2.4.0 Stage 3: whether a composition with memory excerpts still fits the input budget with
+/// the message (`mem`'s text), by the plan admission uses: excerpts that don't fit are left out.
+fn memory_fits<'a>(c: &'a Config, budget: u64, web: bool, mem: Option<&'a context::ItemIn>) -> impl Fn(&context::Composition) -> bool + 'a {
+    let write = c.write_enabled && !web;
+    let n = mem.map(|m| m.text.chars().count()).unwrap_or(0);
+    move |comp: &context::Composition| {
+        let planned = if write { comp.clone() } else { comp.clone().read_only() };
+        chat::plan(budget, fixed_chars(c, &planned, web, write, false, false), n, web).is_ok()
+    }
+}
+
 /// Exactly what would be attached to a message now (the preview): the same composition
-/// cmd_ai_chat_start makes from the same items.
+/// cmd_ai_chat_start makes from the same items. v2.4.0 Stage 1 (SEC-01/02): any non-empty
+/// attachment gets a sealed handle bound to this window, conversation and composer draft, the
+/// settings revision, the scope, provider, model and exact composition; cmd_ai_chat_start admits
+/// an attachment only with it. With `draft_chars` (the message's length in characters) the
+/// preview says when the message and its context exceed the model's input budget (`over`),
+/// by the same plan admission uses (`web`: planned as a web search request).
 #[tauri::command]
-pub fn cmd_ai_context_prepare(window: tauri::WebviewWindow, items: Vec<context::ItemIn>, scope: Option<scope::Scope>, conversation_id: Option<String>) -> Result<context::Composition, String> {
+pub fn cmd_ai_context_prepare(
+    window: tauri::WebviewWindow,
+    items: Vec<context::ItemIn>,
+    scope: Option<scope::Scope>,
+    conversation_id: Option<String>,
+    draft: Option<String>,
+    draft_chars: Option<u64>,
+    web: Option<bool>,
+) -> Result<context::Composition, String> {
     main_only(&window)?;
     let c = require_enabled()?;
+    let policy = state().revision.load(Ordering::SeqCst);
     check_items(&items)?;
+    // `web` only plans the budget as a web search request would (its tool reserve, its fixed
+    // system text); the preview itself is the one it always was.
+    let web = web == Some(true);
+    // v2.4.0 Stage 3: the memory item is not a source the scope names; it is composed after them.
+    let (items, mem) = memory::split(items)?;
     if let Some(s) = &scope {
         scope::check(s, &items, false)?;
+        // v2.4.0 Stage 4A: shown in the preview as at Send.
+        if s.memory_edit && !web && !c.write_enabled {
+            return Err("Write access is off in Settings > AI Assistant: your memory file can't be changed.".into());
+        }
     }
-    let comp = context::compose(&items, context_limit(&c).0);
+    let draft = draft.unwrap_or_default();
+    if !scope::draft_id_ok(&draft) {
+        return Err("Unknown message draft.".into());
+    }
+    let (limit, budget) = context_limit(&c);
+    let none = scope::Scope::default();
+    let consent_for = scope::draft_key(window.label(), conversation_id.as_deref().unwrap_or(""), &draft);
+    let peer = web_peer(&c);
+    let a = memory::assemble_for(&items, mem.as_ref(), &c.memory, scope.as_ref().unwrap_or(&none), &consent_for, web.then_some(peer.as_str()), limit, memory_fits(&c, budget, web, mem.as_ref()))?;
+    let mem_edit = a.edit.is_some();
+    let mut comp = a.comp;
+    // v2.4.0 Stage 4A (Codex re-review): a memory edit grant is sealed with the tab's whole text
+    // and the file's disk baseline as they are now (a digest; the text is not in the preview).
+    if let Some(b) = &a.edit {
+        comp.edit_base = edit::memory_edit_base(&comp, b)?;
+    }
     let mut out = if c.write_enabled { comp.clone() } else { comp.clone().read_only() };
-    // Corrective A2: a context a web search may carry gets a sealed handle for the attachment a
-    // web search request would make from it (read-only, as such a request is).
+    out.memory_confirm = if a.needs_confirm { a.consent.clone() } else { String::new() };
+    // Stage 4B (Codex 4B finding 2): a draft that asked for a memory excerpt with its web search
+    // and has none that may go waits (shown in the preview; nothing is sealed for it).
+    out.web_memory_hold = a.web_hold.clone();
+    if let Some(n) = draft_chars {
+        let write = c.write_enabled && !web;
+        let planned = if write { comp.clone() } else { comp.clone().read_only() };
+        out.over = chat::plan(budget, fixed_chars(&c, &planned, web, write, false, write && mem_edit), n.min(u32::MAX as u64) as usize, web).is_err();
+    }
     if let (Some(s), Some(conv), Some(p)) = (&scope, conversation_id.as_deref(), Provider::from_id(&c.provider)) {
-        if scope::web_allowed(&s.mode) && !items.is_empty() && conversation_id_is_valid(conv) {
+        // An attachment is sealed only for a named draft (Codex re-review 3): Send requires one.
+        // An attachment of the memory file the user hasn't allowed for this message is not sealed.
+        if (!items.is_empty() || mem.is_some()) && !draft.is_empty() && conversation_id_is_valid(conv) && !a.needs_confirm && a.web_hold.is_empty() {
             let model = c.profiles.get(p).model.clone();
-            let web = comp.read_only();
-            let f = scope::PrepFor { window: window.label(), conv, scope: s, provider: p.id(), model: &model, comp: &web };
-            out.prep = scope::prep_seal(&f, history::now_ms());
+            let canon = comp.read_only();
+            let f = scope::PrepFor { window: window.label(), conv, draft: &draft, policy, scope: s, provider: p.id(), model: &model, comp: &canon, memory: &a.stamp };
+            // One request per draft (Codex re-review 4): a consumed draft gets no new seal, and the
+            // check and the seal happen under the ledger's lock, so no seal postdates consumption.
+            let key = scope::draft_key(window.label(), conv, &draft);
+            out.prep = lock(&state().preps).seal_unless_consumed(&key, history::now_ms(), |now| scope::prep_seal(&f, now))?;
         }
     }
     Ok(out)
@@ -1022,14 +1359,15 @@ pub async fn cmd_ai_context_files(window: tauri::WebviewWindow, root: String, pa
 /// Searches the Vault for context (AI only: the Vault panel's search is not touched). Hidden and
 /// dot folders are always left out.
 #[tauri::command]
-pub async fn cmd_ai_context_search(window: tauri::WebviewWindow, root: String, query: String, hidden: Vec<String>, gen: u64, hidden_files: Option<Vec<String>>) -> Result<context::FoundList, String> {
+pub async fn cmd_ai_context_search(window: tauri::WebviewWindow, root: String, query: String, hidden: Vec<String>, gen: u64, hidden_files: Option<Vec<String>>, by_name: Option<bool>) -> Result<context::FoundList, String> {
     main_only(&window)?;
     require_enabled()?;
     let hidden_files = hidden_files.unwrap_or_default();
     if hidden.len() > 10_000 || hidden_files.len() > 10_000 {
         return Err("Too many hidden folders.".into());
     }
-    tauri::async_runtime::spawn_blocking(move || context::search(std::path::Path::new(&root), &query, &hidden, &hidden_files, gen)).await.map_err(|e| e.to_string())
+    let exclude = memory::Alias::of(&current().memory);
+    tauri::async_runtime::spawn_blocking(move || context::search_ex(std::path::Path::new(&root), &query, by_name.unwrap_or(false), &hidden, &hidden_files, gen, &exclude)).await.map_err(|e| e.to_string())
 }
 
 /// Stops an AI Vault search.
@@ -1062,7 +1400,7 @@ pub async fn cmd_ai_source_open(window: tauri::WebviewWindow, root: String, sour
 }
 
 /// What a message's sources are kept as (no text): shown with the message, saved with history.
-fn source_meta(c: &context::Composition) -> serde_json::Value {
+fn source_meta(c: &context::Composition, mem_tag: &str) -> serde_json::Value {
     serde_json::Value::Array(
         c.sources
             .iter()
@@ -1071,6 +1409,15 @@ fn source_meta(c: &context::Composition) -> serde_json::Value {
                     "label": s.label, "kind": s.kind, "name": s.name, "folder": s.folder, "part": s.part,
                     "unsaved": s.unsaved, "hidden": s.hidden, "truncated": s.truncated, "bytes": s.bytes,
                 });
+                if s.partial {
+                    m["partial"] = true.into();
+                }
+                if s.memory {
+                    // Codex Stage 3 finding 2: the association it came from, never its path.
+                    m["memory"] = true.into();
+                    m["memoryTag"] = mem_tag.into();
+                    return m;
+                }
                 if s.kind == "editor" && context::is_tab_id(&s.reference) {
                     m["doc"] = s.reference.clone().into();
                 }
@@ -1107,13 +1454,21 @@ pub fn cmd_ai_chat_start(
     web_search: Option<bool>,
     scope: Option<scope::Scope>,
     prepared: Option<String>,
+    draft: Option<String>,
     on_event: tauri::ipc::Channel<serde_json::Value>,
 ) -> Result<u64, serde_json::Value> {
     // Errors are text, except a refusal for an unknown price: an object naming the exact provider
     // and model that were refused, so the page can open that pair's rates (v2.3.0 corrective).
     main_only(&window)?;
     let c = current();
+    // The settings revision this request is admitted under (SEC-02): read after the settings, so a
+    // change between the two reads refuses the attachment rather than admitting it stale.
+    let policy = state().revision.load(Ordering::SeqCst);
     let web = web_search == Some(true);
+    let draft = draft.unwrap_or_default();
+    if !scope::draft_id_ok(&draft) {
+        return Err("Unknown message draft.".into());
+    }
     if !c.enabled {
         return Err("The AI Assistant is off.".into());
     }
@@ -1142,10 +1497,20 @@ pub fn cmd_ai_chat_start(
     // what that context allows, checked here before anything is sent. A web search request is
     // allowed only with None, Current document or selected text only (REF-09).
     let scope = scope.ok_or("Choose a context for the message.")?;
-    let mut items = context.unwrap_or_default();
+    let items = context.unwrap_or_default();
     check_items(&items)?;
+    // v2.4.0 Stage 3: the memory item is composed after the sources the scope names.
+    let (mut items, mem) = memory::split(items)?;
+    // v2.4.0 Stage 4B: memory goes with a web search only when asked for this draft (one excerpt,
+    // with its own consent, checked below); never memory edit authority.
+    if web && mem.is_some() && !scope.web_memory {
+        return Err(memory::WEB_REFUSED.into());
+    }
     scope::check(&scope, &items, web)?;
     let last_user = turns.last().filter(|t| t.role == chat::Role::User).ok_or("There is no message to send.")?.text.clone();
+    if mem.as_ref().is_some_and(|m| m.text != last_user) {
+        return Err(scope::PREP_STALE.into());
+    }
     let tool = if web {
         if !c.web_search {
             return Err("Web search is off. Turn it on in Settings > AI Assistant.".into());
@@ -1158,103 +1523,158 @@ pub fn cmd_ai_chat_start(
     };
     // Web search requests never carry edit authority (Stage 5): no write rules, no whole texts.
     let write = c.write_enabled && !web;
+    // v2.4.0 Stage 4A: a request to change the memory file needs write access and no web search
+    // (refused here, before anything is prepared or sent).
+    if scope.memory_edit && web {
+        return Err(memory::EDIT_WEB.into());
+    }
+    if scope.memory_edit && !write {
+        return Err("Write access is off in Settings > AI Assistant: your memory file can't be changed.".into());
+    }
     if !write {
         // Read-only: the whole texts are not kept at all.
         for i in &mut items {
             i.full = None;
         }
     }
-    let comp = context::compose(&items, context::limit_for(budget));
-    let comp = if write { comp } else { comp.read_only() };
-    // Corrective A2: a web search request carries only the attachment that was prepared (and
-    // shown) for this window, conversation, context, provider and model; checked before anything
-    // is sent. None attaches nothing and needs no preparation.
-    if web && !items.is_empty() {
-        let f = scope::PrepFor { window: window.label(), conv: &conversation_id, scope: &scope, provider: p.id(), model: &model, comp: &comp };
+    let peer = format!("{}\u{1f}{}\u{1f}{}", p.id(), model, ep.identity());
+    let a = memory::assemble_for(&items, mem.as_ref(), &c.memory, &scope, &scope::draft_key(window.label(), &conversation_id, &draft), web.then_some(peer.as_str()), context::limit_for(budget), memory_fits(&c, budget, web, mem.as_ref()))?;
+    // Stage 4B (Codex 4B finding 2): an opted-in request goes only with its one excerpt.
+    if !a.web_hold.is_empty() {
+        return Err(a.web_hold.into());
+    }
+    if a.needs_confirm {
+        return Err(if web { memory::WEB_ALLOW } else { "This attachment is your memory file. Allow it for this message, or remove it." }.into());
+    }
+    let cite_tag = a.tag.clone();
+    let mem_edit = a.edit.clone();
+    if scope.memory_edit && mem_edit.is_none() {
+        return Err(memory::EDIT_TARGET.into());
+    }
+    let mut comp = a.comp;
+    // v2.4.0 Stage 4A (Codex re-review): the memory tab's whole text and the file's disk baseline
+    // now, digested as at preparation: the seal below admits it only if neither has changed.
+    if let Some(b) = &mem_edit {
+        comp.edit_base = edit::memory_edit_base(&comp, b)?;
+    }
+    // v2.4.0 Stage 1 (SEC-01/02, extending corrective A2 to every attachment): a request carries
+    // only the attachment that was prepared (and shown) for this window, conversation, draft,
+    // settings revision, context, provider and model, compared in the read-only form the model
+    // reads; checked before anything is sent. None attaches nothing and needs no preparation.
+    let attached = !items.is_empty() || mem.is_some();
+    if attached {
+        // Codex re-review 3: an attachment is granted to one named draft, for one request.
+        if draft.is_empty() {
+            return Err(scope::PREP_STALE.into());
+        }
+        let canon = comp.clone().read_only();
+        let f = scope::PrepFor { window: window.label(), conv: &conversation_id, draft: &draft, policy, scope: &scope, provider: p.id(), model: &model, comp: &canon, memory: &a.stamp };
         scope::prep_check(prepared.as_deref(), &f, history::now_ms())?;
     }
+    let comp = if write { comp } else { comp.read_only() };
     // REF-20: what this message and its reply could be derived from. A web search request sends
     // only the newest earlier turns this context allows (none from before Stage C, nothing from
     // Vault files, Vault search, open tabs or another document), and always the message just typed.
     let own = scope::own_class(&scope, &comp);
     let (turns, web_history) = if web { scope::web_turns(&turns, &own) } else { (turns, 0) };
+    // v2.4.0 Stage 3: earlier memory-derived messages (and their replies) go again only with the
+    // memory file they came from, verified, while memory is on; never with a web search.
+    let active = if c.memory.enabled && c.memory.configured() { a.tag.as_str() } else { "" };
+    let (mut turns, memory_omitted, derived_before) = {
+        let (last, earlier) = turns.split_last().ok_or("There is no message to send.")?;
+        // Codex Stage 3 finding 1: decided by the backend's own record, not the turns' provenance.
+        let known = memory::ledger::view(&conversation_id, &c.memory.ledger);
+        let (mut kept, n, d) = scope::memory_turns(earlier, if web { "" } else { active }, &known);
+        kept.push(last.clone());
+        (kept, n, d)
+    };
     let class = scope::request_class(own, &turns[..turns.len() - 1]);
-    let prov_user = scope::bind_user(&class, &last_user);
+    let mem_k = if a.derived || derived_before { a.tag.clone() } else { String::new() };
+    let prov_user = scope::bind_user_mem(&class, &mem_k, &last_user);
+    // The memory ledger is written at admission (below), after every other check.
+    let witness = c.memory.ledger.clone();
     let marked = comp.sources.iter().any(|s| s.selection == "marked");
     let block = context::render(&comp, &context::nonce());
     // Stage 4: what a proposal in the reply may be bound to (nothing in read-only mode).
-    let targets = if write { edit::targets(&comp) } else { Vec::new() };
-    let intent = write && edit_intent == Some(true);
-    let preamble = if write { context::PREAMBLE_WRITE } else { context::PREAMBLE };
-    let rules = if write { edit::RULES } else { "" };
-    // The sources and the preamble come out of the conversation's share of the budget.
-    let ctx_tokens = (block.chars().count() + preamble.len() + rules.len()).div_ceil(chat::CHARS_PER_TOKEN) as u64;
-    let (mut turns, omitted) = chat::prepare_turns(&turns, budget.saturating_sub(ctx_tokens).max(budget / 4));
+    // v2.4.0 Stage 4A: under a memory edit grant, the memory file's tab is the only target.
+    let targets = if write { edit::targets(&comp, mem_edit.as_ref()) } else { Vec::new() };
+    // Codex 4A finding 1: a memory edit is admitted only with exactly one usable memory target
+    // (its whole text, its disk baseline): refused here, before anything is recorded or sent.
+    if let Some(b) = &mem_edit {
+        edit::memory_admit(&targets, b, &comp.edit_base)?;
+    }
+    let memory_mode = mem_edit.is_some();
+    let intent = write && (edit_intent == Some(true) || memory_mode);
+    let mem_rules = mem_rules(memory_mode);
+    // v2.4.0 Stage 1 (CTX-09): one plan with the preview's. The system text and instructions, the
+    // rendered context, the message being sent and the tool reserve come first; earlier turns get
+    // the rest (no floor). Fixed parts beyond the budget are refused here, before transport.
+    let block_chars = if comp.sources.is_empty() { 0 } else { block.chars().count() };
+    let planned = system_text(&c, web, write, !comp.sources.is_empty(), marked, web_history > 0).chars().count() + mem_rules.chars().count() + block_chars;
+    let history_tokens = chat::plan(budget, planned, chat::last_user_chars(&turns), tool.is_some())?;
+    let (prepared_turns, omitted) = chat::prepare_turns(&turns, history_tokens);
+    turns = prepared_turns;
+    let omitted = omitted + memory_omitted;
     if turns.is_empty() {
         return Err("There is no message to send.".into());
     }
     let web_history = web_history.min(turns.len() - 1);
-    let system = if web {
-        // A fixed instruction: the custom instructions and edit rules never go with a search.
-        if !comp.sources.is_empty() {
-            if let Some(last) = turns.last_mut() {
-                last.text = format!("{block}{}", last.text);
-            }
+    if !comp.sources.is_empty() {
+        if let Some(last) = turns.last_mut() {
+            last.text = format!("{block}{}", last.text);
         }
-        let mut parts: Vec<&str> = vec![search::SYSTEM];
-        if !comp.sources.is_empty() {
-            parts.push(context::PREAMBLE);
-        }
-        if marked {
-            parts.push(context::SELECTION_NOTE);
-        }
-        if web_history > 0 {
-            parts.push(search::EARLIER_TURNS);
-        }
-        parts.join("\n\n")
-    } else if comp.sources.is_empty() && !write {
-        c.custom_instructions.clone()
-    } else {
-        let mut parts: Vec<&str> = Vec::new();
-        if !comp.sources.is_empty() {
-            if let Some(last) = turns.last_mut() {
-                last.text = format!("{block}{}", last.text);
-            }
-            parts.push(preamble);
-        }
-        if marked {
-            parts.push(context::SELECTION_NOTE);
-        }
-        if write {
-            parts.push(rules);
-        }
-        if !c.custom_instructions.trim().is_empty() {
-            parts.push(&c.custom_instructions);
-        }
-        parts.join("\n\n")
-    };
-    let sources = source_meta(&comp);
+    }
+    let system = system_text(&c, web, write, !comp.sources.is_empty(), marked, web_history > 0) + mem_rules;
+    let sources = source_meta(&comp, &cite_tag);
     let skipped = serde_json::to_value(&comp.skipped).unwrap_or_default();
     let request = chat::ChatRequest { provider: p, endpoint: ep, model: model.clone(), system, turns, max_tokens, web_search: tool };
     let conv_for_edits = conversation_id.clone();
-    // Proposals belong to the conversation on screen: a message here retires the others' for good.
-    edit::forget_other_conversations(&conv_for_edits);
     let cancel = Arc::new(AtomicBool::new(false));
+    // Admission (Codex re-review 3): with `chats` and then the ledger locked, a draft already
+    // consumed is refused, the request limit is checked, and only then is anything changed:
+    // the same conversation's request cancelled, this one entered, its draft consumed. A refusal
+    // here changes nothing, so the user can send the same prepared attachment again.
+    // Test builds only (feature test-hooks, process started with NOTEPADMD_TEST_HOOKS): refuse the
+    // start here, after every check and before admission, optionally after a delay in ms, so the UI
+    // can be tested against a backend refusal that follows a successful preparation.
+    #[cfg(any(test, feature = "test-hooks"))]
+    if let Some(v) = crate::vault::fault("ai-start-refuse") {
+        if let Ok(ms) = v.parse::<u64>() {
+            std::thread::sleep(std::time::Duration::from_millis(ms.min(5_000)));
+        }
+        return Err("ZQSYNTH refused start".into());
+    }
+    // Codex re-review 4: what is consumed is the draft (window, conversation, draft id), not the
+    // seal, so a second seal prepared for the same draft is refused like the same seal twice.
+    let spend_key = scope::draft_key(window.label(), &conversation_id, &draft);
+    let spend = if attached { Some(spend_key.as_str()) } else { None };
     let id = {
         let mut chats = lock(&state().chats);
-        // One request per conversation: a newer one replaces it.
-        for e in chats.values() {
-            if e.conversation == conversation_id {
-                e.cancel.store(true, Ordering::SeqCst);
+        let mut preps = lock(&state().preps);
+        preps.admit(spend, history::now_ms(), || -> Result<u64, String> {
+            // One request per conversation: a newer one replaces it (so it isn't counted here).
+            let busy = chats.values().filter(|e| e.conversation != conversation_id && !e.cancel.load(Ordering::SeqCst)).count();
+            if busy >= MAX_CHATS {
+                return Err("Too many replies are being written at once. Wait for one to finish.".into());
             }
-        }
-        if chats.values().filter(|e| !e.cancel.load(Ordering::SeqCst)).count() >= MAX_CHATS {
-            return Err("Too many replies are being written at once. Wait for one to finish.".into());
-        }
-        let id = state().next_chat.fetch_add(1, Ordering::SeqCst);
-        chats.insert(id, ChatEntry { cancel: cancel.clone(), provider: p, conversation: conversation_id });
-        id
+            // Codex Stage 3 re-review: a memory-derived message is recorded as the last check of
+            // admission, before anything is changed or sent. A refusal earlier leaves the ledger
+            // as it was; a record that can't be written refuses the request and changes nothing.
+            if !mem_k.is_empty() {
+                memory::ledger::record(&conversation_id, &chat::Turn { role: chat::Role::User, text: last_user.clone(), web: false, prov: None }, "", &mem_k, &witness)?;
+            }
+            for e in chats.values() {
+                if e.conversation == conversation_id {
+                    e.cancel.store(true, Ordering::SeqCst);
+                }
+            }
+            let id = state().next_chat.fetch_add(1, Ordering::SeqCst);
+            chats.insert(id, ChatEntry { cancel: cancel.clone(), provider: p, conversation: conversation_id.clone() });
+            Ok(id)
+        })?
     };
+    // Proposals belong to the conversation on screen: a message here retires the others' for good.
+    edit::forget_other_conversations(&conv_for_edits);
     // Usage (v2.3.0 Stage B): recorded as in flight, never refused for its cost. Unknown pricing
     // or an exhausted balance doesn't stop a request; the cost is settled once, when it ends.
     let begin = usage::Begin { provider: p, model: model.clone(), web };
@@ -1276,6 +1696,8 @@ pub fn cmd_ai_chat_start(
         // Bounded by what a web search could ever replay; a longer reply gets no binding.
         let mut said = String::new();
         let mut said_whole = true;
+        // Codex Stage 3 finding 1: a memory-derived reply's whole text, whatever its outcome.
+        let mut mem_said = String::new();
         let mut on_text = |t: &str| -> bool {
             if !live(&cancel) {
                 return false;
@@ -1284,6 +1706,9 @@ pub fn cmd_ai_chat_start(
                 reply.push_str(t);
             }
             let sent = on_event.send(serde_json::json!({ "type": "delta", "requestId": id, "text": t })).is_ok();
+            if sent && !mem_k.is_empty() {
+                mem_said.push_str(t);
+            }
             if sent && said_whole {
                 if said.len() + t.len() <= scope::WEB_TEXT_BYTES {
                     said.push_str(t);
@@ -1314,6 +1739,10 @@ pub fn cmd_ai_chat_start(
             ));
         }
         let cost = lock(usage::global()).finish(&ticket, &outcome);
+        if ticket.share.is_some() {
+            // Published later, off this thread's locks; the reply never waits for it.
+            shared::kick();
+        }
         lock(&state().chats).remove(&id);
         // Proposals: only from a complete reply, and only while write access is still on.
         let (mut shown, mut refused) = (Vec::new(), Vec::new());
@@ -1322,7 +1751,7 @@ pub fn cmd_ai_chat_start(
             if now.enabled && now.write_enabled {
                 // v2.3.0 Stage 3 (011): several proposals form one group (`edit::parse`), applied
                 // together or not at all.
-                let (ps, r) = edit::parse(&reply, &targets, &conv_for_edits, intent);
+                let (ps, r) = edit::parse_in(&reply, &targets, &conv_for_edits, intent, memory_mode);
                 shown = ps.iter().map(edit::Proposal::shown).collect();
                 refused = r;
                 edit::keep(ps);
@@ -1334,6 +1763,10 @@ pub fn cmd_ai_chat_start(
         // over-long one is never replayed with a web search.
         let prov_reply = (outcome.status == "complete" && said_whole && !said.trim().is_empty()).then(|| scope::bind_reply(&class, &prov_user, &said));
         drop(said);
+        if !mem_k.is_empty() && !mem_said.is_empty() {
+            // If this fails, the message it answers is recorded, which takes the exchange out.
+            let _ = memory::ledger::record(&conversation_id, &chat::Turn { role: chat::Role::Assistant, text: std::mem::take(&mut mem_said), web: false, prov: None }, &last_user, &mem_k, &witness);
+        }
         let _ = on_event.send(serde_json::json!({
             "type": "done",
             "requestId": id,
@@ -1637,6 +2070,18 @@ mod tests {
         std::fs::set_permissions(p, perm).unwrap();
     }
 
+    /// Codex 4A finding 1: the preview and admission plan the memory edit rules the same way.
+    #[test]
+    fn memory_edit_rules_are_planned_in_the_budget() {
+        let c = openai_config();
+        let comp = context::Composition::default();
+        let with = fixed_chars(&c, &comp, false, true, false, true);
+        let without = fixed_chars(&c, &comp, false, true, false, false);
+        assert_eq!(with - without, edit::MEMORY_RULES.chars().count());
+        assert_eq!(mem_rules(true), edit::MEMORY_RULES);
+        assert_eq!(mem_rules(false), "");
+    }
+
     fn openai_config() -> Config {
         let mut c = Config::default();
         c.enabled = true;
@@ -1857,9 +2302,32 @@ mod tests {
         assert_eq!(c.provider, "");
         assert_eq!(c.profiles, Profiles::default());
         assert!(!c.write_enabled && c.approval_required && !c.web_search && c.history_enabled);
-        assert_eq!((c.default_context.as_str(), c.max_output_tokens, c.history_retention_days), ("none", 4096, 0));
+        assert_eq!((c.default_context.as_str(), c.max_output_tokens, c.history_retention_days), ("auto", 4096, 0));
         assert!(c.custom_instructions.is_empty());
         assert!(field_errors(&c).is_empty());
+    }
+
+    /// MIG-01 (v2.4.0 Stage 1): an older default context is normalized once and idempotently. None
+    /// keeps its document exclusion, Selection stays narrow, the former broad defaults convey no
+    /// standing grant (they become `auto`), anything unknown goes to the default; nothing else in
+    /// the file changes.
+    #[test]
+    fn legacy_default_context_is_normalized_idempotently() {
+        for (old, want) in [("none", "none"), ("selection", "selection"), ("auto", "auto"), ("document", "auto"), ("tabs", "auto"), ("vaultFiles", "auto"), ("vaultSearch", "auto"), ("everything", "auto"), ("", "auto")] {
+            let c = Config { default_context: old.into(), custom_instructions: "keep me".into(), max_output_tokens: 2048, web_search: true, ..Config::default() };
+            let once = sanitize(c.clone());
+            assert_eq!(once.default_context, want, "{old}");
+            assert_eq!((once.custom_instructions.as_str(), once.max_output_tokens, once.web_search), ("keep me", 2048, true), "{old}: other settings kept");
+            assert_eq!(sanitize(once.clone()), once, "{old}: idempotent");
+            assert!(field_errors(&once).is_empty());
+        }
+        // The page may no longer save a broad default; the legacy values are normalized first.
+        for m in LEGACY_BROAD_CONTEXTS {
+            assert!(!CONTEXT_MODES.contains(&m));
+            let mut c = Config { default_context: m.into(), ..Config::default() };
+            legacy_context(&mut c);
+            assert_eq!(c.default_context, "auto");
+        }
     }
 
     #[test]

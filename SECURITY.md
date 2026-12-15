@@ -31,6 +31,10 @@ reply can take a while.
   for your Windows account (DPAPI). They are never shown again, put on a command line, or written to
   settings files, history, logs or exports. A new key replaces the saved one in a single step, and a
   key that can't be removed is reported as still saved.
+- **The AI Assistant writes only where you say.** It never changes your AI memory file on its own:
+  a change you ask for is proposed for review and written only when you save the tab. The optional
+  shared balance writes small records (an amount, a time and random IDs; no key, prompt or document)
+  only to the folder you choose for it.
 
 ## Known limitations
 

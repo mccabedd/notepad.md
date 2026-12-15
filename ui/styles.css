@@ -3950,6 +3950,10 @@ body.vault-dragging.vault-drop-no * {
 }
 .ai-ctx-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .ai-ctx-row[hidden], .ai-ctx-list[hidden], .ai-ctx button[hidden], .ai-ctx.ai-ctx-empty { display: none; }
+/* v2.4.0 Stage 4B: the memory excerpt offered with a web search is shown in full before consent. */
+#ai-ctx-memconfirm { flex-wrap: wrap; }
+#ai-ctx-memexcerpt { flex: 1 0 100%; }
+#ai-ctx-memexcerpt[hidden] { display: none; }
 .ai-ctx select, .ai-ctx input[type="search"] {
   font: inherit;
   color: var(--fg);
@@ -4002,21 +4006,50 @@ body.vault-dragging.vault-drop-no * {
 .ai-strip-grow { flex: 1 1 auto; }
 .ai-strip button[hidden] { display: none; }
 .ai-ctx-chip {
+  position: relative;
   display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%;
   padding: 0 2px 0 8px; border: 1px solid var(--border); border-radius: 12px;
   background: var(--bg-alt, var(--bg)); color: var(--fg);
+  min-height: 22px; box-sizing: border-box; /* v2.4.0 Stage 5: at least 22px, as the v2.3.0 select chip was */
 }
 .ai-ctx-chip svg { flex: 0 0 auto; color: var(--fg-muted); }
-.ai-ctx-chip select {
-  font: inherit; color: inherit; background: transparent; border: none; border-radius: 10px;
-  padding: 2px 2px; min-width: 0; max-width: 100%; text-overflow: ellipsis; cursor: pointer;
+/* v2.4.0 Stage 2 (CTX-02): the paperclip opens one menu; the chip shows the choice (11px, as the
+   v2.3.0 select did), with ✕ back to the default when chosen for this draft. */
+.ai-ctx-pick {
+  display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%;
+  font: inherit; font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh); color: inherit;
+  background: transparent; border: none; border-radius: 10px; padding: 2px 6px 2px 0; cursor: pointer;
 }
-.ai-ctx-chip select option { background: var(--bg); color: var(--fg); }
-/* v2.3.0 refinement A (REF-04/05): no blue ring; keyboard focus darkens the chip's own neutral border.
-   The chosen context and its options are 11px. */
-.ai-ctx-chip select, .ai-ctx-chip select option { font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh); }
-.ai-ctx-chip:has(select:focus-visible) { border-color: var(--fg-muted); }
-.ai-ctx-chip select:focus, .ai-ctx-chip select:focus-visible { outline: none; }
+.ai-ctx-pick svg { flex: 0 0 auto; color: var(--fg-muted); }
+.ai-ctx-pick span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-ctx-unpick {
+  flex: 0 0 auto; font-size: var(--ai-meta-fs); line-height: 1; padding: 2px 4px; margin-right: 2px;
+  border: none; border-radius: 8px; background: none; color: var(--fg-muted); cursor: pointer;
+}
+.ai-ctx-unpick:hover { color: var(--fg); background: var(--hover, rgba(127,127,127,0.15)); }
+.ai-ctx-unpick[hidden] { display: none; }
+/* v2.3.0 refinement A (REF-04/05): no blue ring; keyboard focus darkens the chip's own neutral border. */
+.ai-ctx-chip:has(.ai-ctx-pick:focus-visible) { border-color: var(--fg-muted); }
+/* v2.4.0 Stage 5: scoped to the chip so the panel's accent focus ring (.ai-panel button:focus-visible) does not win. */
+.ai-ctx-chip .ai-ctx-pick:focus, .ai-ctx-chip .ai-ctx-pick:focus-visible { outline: none; }
+.ai-ctx-chip .ai-ctx-unpick:focus { outline: none; }
+.ai-ctx-chip .ai-ctx-unpick:focus-visible { outline: 1px solid var(--fg-muted); outline-offset: 0; }
+.ai-ctx-menu {
+  position: absolute; left: 0; bottom: calc(100% + 4px); z-index: 20; min-width: 180px; max-width: min(260px, 90vw);
+  display: flex; flex-direction: column; padding: 4px; box-sizing: border-box;
+  background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 6px;
+  box-shadow: var(--menu-shadow, 0 4px 14px rgba(0,0,0,0.18));
+}
+.ai-ctx-menu[hidden] { display: none; }
+.ai-ctx-menu button {
+  display: flex; align-items: baseline; gap: 6px; text-align: left; font: inherit;
+  font-size: var(--ai-meta-fs); line-height: 1.5; color: inherit; background: none; border: none;
+  border-radius: 4px; padding: 3px 8px 3px 20px; cursor: pointer; position: relative; white-space: nowrap;
+}
+.ai-ctx-menu button small { color: var(--fg-muted); font-size: inherit; }
+.ai-ctx-menu button[aria-checked="true"]::before { content: "\2713"; position: absolute; left: 6px; }
+.ai-ctx-menu button:hover, .ai-ctx-menu button:focus { background: var(--hover, rgba(127,127,127,0.15)); outline: none; }
+.ai-ctx-menu-sep { height: 1px; margin: 3px 4px; background: var(--border); }
 .ai-toggle {
   flex: 0 0 auto; width: 26px; height: 26px; padding: 0; display: inline-flex; align-items: center; justify-content: center;
   border: 1px solid transparent; border-radius: 5px; background: none; color: var(--fg-muted); cursor: pointer;
@@ -4046,7 +4079,8 @@ body.vault-dragging.vault-drop-no * {
 body.ai-grip-dragging, body.ai-grip-dragging * { cursor: ns-resize !important; user-select: none !important; }
 @media (forced-colors: active) {
   .ai-box:focus-within { outline: 2px solid Highlight; outline-offset: 1px; }
-  .ai-ctx-chip:has(select:focus-visible) { outline: 2px solid Highlight; outline-offset: 1px; }
+  .ai-ctx-chip:has(.ai-ctx-pick:focus-visible) { outline: 2px solid Highlight; outline-offset: 1px; }
+  .ai-ctx-menu button:focus { outline: 2px solid Highlight; outline-offset: -2px; }
   .ai-grip:focus-visible { outline: 2px solid Highlight; }
 }
 .ai-sendslot { flex: 0 0 auto; display: inline-flex; padding: 5px; }
@@ -4088,6 +4122,8 @@ body.ai-grip-dragging, body.ai-grip-dragging * { cursor: ns-resize !important; u
 .ai-usage { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; margin: 4px 0 6px; font-size: 12px; }
 .ai-usage dt { font-weight: 600; }
 .ai-usage dd { margin: 0; overflow-wrap: anywhere; }
+#ai-shared-open, #ai-shared-amount { width: 8em; }
+#ai-shared-join-id { max-width: 18em; font-family: var(--mono, monospace); }
 /* v2.3.0 (010): the boxes fill shrinkable tracks (the 220px Settings width overflowed the 8em
    tracks, so each box ran over the next label); narrow windows fall back to one pair per row. */
 .ai-rates { display: grid; grid-template-columns: max-content minmax(0, 9em) max-content minmax(0, 9em); gap: 4px 8px; align-items: center; font-size: 12px; }

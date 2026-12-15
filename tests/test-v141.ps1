@@ -14,8 +14,8 @@ $sb = New-Object Text.StringBuilder
 $i = 0
 $stx = [char]2; $etx = [char]3
 while ($sb.Length -lt 6MB) {
-    [void]$sb.Append("2026-11-17 20:19:$('{0:00}' -f ($i % 60)),782 [34] DEBUG Nox.ScoringEngine.Scorings - Auto-saving scoring line $i`r`n")
-    if ($i % 7 -eq 0) { [void]$sb.Append("   at Nox.DerivedSignals.StandardDerivedSignals.RespRateSignal.$stx(Period $stx, ISession $etx) in a very long frame description that wraps " + ('x' * 180) + " end $i`r`n") }
+    [void]$sb.Append("2026-11-17 20:19:$('{0:00}' -f ($i % 60)),782 [34] DEBUG App.ScoringEngine.Scorings - Auto-saving scoring line $i`r`n")
+    if ($i % 7 -eq 0) { [void]$sb.Append("   at App.DerivedSignals.StandardDerivedSignals.RespRateSignal.$stx(Period $stx, ISession $etx) in a very long frame description that wraps " + ('x' * 180) + " end $i`r`n") }
     if ($i % 11 -eq 0) { [void]$sb.Append("`tdata=" + ('ABCDEFGHIJ' * 40) + "`r`n") }
     $i++
 }

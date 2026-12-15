@@ -272,6 +272,76 @@ fn search_takes_at_most_eight_and_can_be_cancelled() {
     cancel(77);
     let r = h.join().unwrap();
     assert!(r.cancelled || r.found.len() < MAX_SOURCES, "{r:?}");
+    assert!(!r.cancelled || (r.outcome == "cancelled" && r.found.is_empty()), "{r:?}");
+}
+
+/// v2.4.0 Stage 2 (VLT): how a search ended, told apart.
+#[test]
+fn search_outcomes_are_told_apart() {
+    let _g = SEARCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Tmp::new("outcomes");
+    t.file("Notes/a.md", "the Halvorsen invoice");
+    t.file("Notes/b.md", "nothing here");
+    t.file("Private/p.md", "Halvorsen hidden");
+    let hid = vec![t.s("Private")];
+    let r = search(&t.0, "halvorsen", &hid, &[], 20);
+    assert_eq!((r.outcome.as_str(), r.found.len(), r.searched), ("hits", 1, 2), "{r:?}");
+    assert!(!r.found[0].partial);
+    let r = search(&t.0, "Zebedee", &hid, &[], 21);
+    assert_eq!((r.outcome.as_str(), r.matched, r.searched), ("none", 0, 2), "{r:?}");
+    // Nothing left once hidden and dot folders are left out: not "no matches".
+    let e = Tmp::new("outcomes-empty");
+    e.file(".obsidian/x.md", "Halvorsen");
+    e.file("Private/p.md", "Halvorsen");
+    let r = search(&e.0, "halvorsen", &[e.s("Private")], &[], 22);
+    assert_eq!((r.outcome.as_str(), r.searched), ("noEligible", 0), "{r:?}");
+    let r = search(&e.0, "halvorsen", &[e.s("Private")], &[e.s(".obsidian\\x.md")], 23);
+    assert_eq!(r.outcome, "noEligible", "{r:?}");
+    // No Vault folder; nothing to look for.
+    let r = search(&t.0.join("gone"), "halvorsen", &[], &[], 24);
+    assert_eq!(r.outcome, "unavailable", "{r:?}");
+    assert!(r.error.is_some());
+    assert_eq!(search(&t.0, "   ", &[], &[], 25).outcome, "query");
+}
+
+/// v2.4.0 Stage 2 (VLT): a search stopped by its deadline keeps what it found, marked partial in
+/// the result and in what is sent; with nothing found it is incomplete, never "no matches".
+#[test]
+fn a_search_past_its_deadline_is_partial_or_incomplete() {
+    let _g = SEARCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Tmp::new("deadline");
+    t.file("a.md", "Halvorsen first");
+    for n in ["b", "c", "d", "e", "f", "g", "h"] {
+        t.file(&format!("{n}.md"), "other text");
+    }
+    t.file("z.md", "Halvorsen last");
+    let root = t.0.clone();
+    let slow = |root: PathBuf, q: &'static str, gen: u64| {
+        std::thread::spawn(move || {
+            crate::vault::set_faults("search-delay=120,ai-search-ms=400");
+            search(&root, q, &[], &[], gen)
+        })
+        .join()
+        .unwrap()
+    };
+    let r = slow(root.clone(), "halvorsen", 30);
+    assert!(r.timed_out && r.incomplete && !r.cancelled, "{r:?}");
+    assert_eq!(r.outcome, "partial", "{r:?}");
+    let names: Vec<&str> = r.found.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["a.md"]);
+    assert!(r.found[0].partial);
+    let c = compose(&[ItemIn { kind: "vault".into(), reference: r.found[0].reference.clone(), ..Default::default() }], 64 * 1024);
+    assert!(c.sources[0].partial);
+    let sent = render(&c, "n0");
+    assert!(sent.contains("a.md | Vault excerpt, from an incomplete Vault search: other notes may also match>>>"), "{sent}");
+    // Only the last file matches: stopped before it.
+    let r = slow(root.clone(), "last", 31);
+    assert_eq!((r.outcome.as_str(), r.found.len(), r.timed_out), ("incomplete", 0, true), "{r:?}");
+    // A finished search is not labelled.
+    let r = search(&root, "halvorsen", &[], &[], 32);
+    assert_eq!(r.outcome, "hits");
+    let c = compose(&[ItemIn { kind: "vault".into(), reference: r.found[0].reference.clone(), ..Default::default() }], 64 * 1024);
+    assert!(!render(&c, "n1").contains("incomplete"));
 }
 
 /// The checked path of a cited source, without reading it.
@@ -281,6 +351,8 @@ fn resolve(root: &Path, r: &SavedRef) -> Result<String, String> {
 
 #[test]
 fn citations_resolve_only_to_the_same_file_in_the_same_vault() {
+    // It ends with clear(), which also stops any AI search running in another test.
+    let _g = SEARCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let t = Tmp::new("resolve");
     let p = t.file(r"Notes\a.md", "alpha");
     t.file("Notes/b.md", "beta");
@@ -443,4 +515,104 @@ fn a_selection_is_marked_once_inside_the_document() {
     assert_eq!(u16_to_byte("a😀b", 3), Some(5));
     assert_eq!(u16_to_byte("a😀b", 4), Some(6));
     assert_eq!(u16_to_byte("a😀b", 5), None);
+}
+
+/// Codex Stage 2 review 1: a quoted "status:done" is literal text; status:done is the property.
+#[test]
+fn a_quoted_colon_phrase_is_literal_and_a_filter_is_a_property() {
+    let _g = SEARCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Tmp::new("literal");
+    t.file("Log.md", "Wrote status:done on the card by hand.");
+    t.file("Task.md", "---\nstatus: done\n---\nShip the release.");
+    let r = search(&t.0, "\"status:done\"", &[], &[], 40);
+    let names: Vec<&str> = r.found.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!((r.outcome.as_str(), names), ("hits", vec!["Log.md"]), "{r:?}");
+    let r = search(&t.0, "status:done", &[], &[], 41);
+    let names: Vec<&str> = r.found.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!((r.outcome.as_str(), names), ("hits", vec!["Task.md"]), "{r:?}");
+}
+
+/// Codex Stage 2 review 2: a file name is looked up by name, whatever the file contains; a note
+/// that only mentions the name is not taken; hidden folders stay out; the excerpt is citable.
+#[test]
+fn a_file_name_is_looked_up_by_name() {
+    let _g = SEARCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Tmp::new("byname");
+    t.file("Notes/budget.md", "Spring planting list");
+    t.file("Notes/costs.md", "See budget.md and the budget for March.");
+    t.file("Notes/old-budget.md", "Last year");
+    t.file("Private/budget.md", "hidden copy");
+    t.file("Notes/budget.md.png", "not a note");
+    t.file("Archive/BUDGET.MD", "Older plan");
+    let hid = vec![t.s("Private")];
+    let r = search_in(&t.0, "budget.md", true, &hid, &[], 50);
+    let rels: Vec<&str> = r.found.iter().map(|f| f.rel.as_str()).collect();
+    // Exactly the name asked for (the Vault compares names case-insensitively); not old-budget.md.
+    assert_eq!((r.outcome.as_str(), rels), ("hits", vec!["Archive\\BUDGET.MD", "Notes\\budget.md"]), "{r:?}");
+    let r = search_in(&t.0, "Notes/budget.md", true, &hid, &[], 49);
+    assert_eq!(r.found.len(), 2, "{r:?}");
+    let r = search_in(&t.0, "budget.md", true, &hid, &[], 50);
+    let at = r.found.iter().position(|f| f.rel == "Notes\\budget.md").unwrap();
+    let mut r = r;
+    r.found.swap(0, at);
+    assert!(r.found[0].text.contains("Spring planting") && !r.found[0].partial, "{r:?}");
+    assert_eq!(r.hidden_left_out, 1);
+    let c = compose(&[ItemIn { kind: "vault".into(), reference: r.found[0].reference.clone(), ..Default::default() }], 64 * 1024);
+    assert_eq!(c.sources.len(), 1, "{c:?}");
+    assert!(render(&c, "n0").contains("Spring planting list"));
+    // The body-only decoy is what a content search would find.
+    let r = search(&t.0, "budget.md", &hid, &[], 51);
+    assert_eq!(r.found.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["costs.md"], "{r:?}");
+    let r = search_in(&t.0, "nothing.md", true, &hid, &[], 52);
+    assert_eq!((r.outcome.as_str(), r.found.len()), ("none", 0), "{r:?}");
+    // Only a similar name: no exact match, nothing to send.
+    let r = search_in(&t.0, "old.md", true, &hid, &[], 53);
+    assert_eq!((r.outcome.as_str(), r.found.len(), r.matched), ("none", 0, 0), "{r:?}");
+}
+
+/// Codex Stage 2 review 3: an eligible file or folder that can't be read leaves the search
+/// incomplete: excerpts found are partial; with none it is incomplete. Hidden folders are not
+/// read errors.
+#[test]
+fn read_errors_leave_an_ai_search_partial_or_incomplete() {
+    let _g = SEARCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Tmp::new("readerr");
+    t.file("Notes/a.md", "Halvorsen one");
+    t.file("Notes/Locked.md", "Halvorsen two");
+    t.file("Shut/c.md", "Halvorsen three");
+    t.file("Private/p.md", "Halvorsen hidden");
+    let hid = vec![t.s("Private")];
+    let r = search(&t.0, "halvorsen", &hid, &[], 60);
+    assert_eq!((r.outcome.as_str(), r.read_errors, r.found.len()), ("hits", 0, 3), "{r:?}");
+    let run = |f: &'static str, q: &'static str, gen: u64| {
+        let (root, hid) = (t.0.clone(), hid.clone());
+        std::thread::spawn(move || {
+            crate::vault::set_faults(f);
+            search(&root, q, &hid, &[], gen)
+        })
+        .join()
+        .unwrap()
+    };
+    let r = run("read-error=Locked,list-error=Shut", "halvorsen", 61);
+    assert_eq!((r.outcome.as_str(), r.read_errors, r.found.len(), r.timed_out, r.limited), ("partial", 2, 1, false, false), "{r:?}");
+    assert!(r.found[0].partial && r.incomplete);
+    let c = compose(&[ItemIn { kind: "vault".into(), reference: r.found[0].reference.clone(), ..Default::default() }], 64 * 1024);
+    assert!(c.sources[0].partial);
+    assert!(render(&c, "n0").contains("from an incomplete Vault search"));
+    let r = run("read-error=Locked,list-error=Shut", "two", 62);
+    assert_eq!((r.outcome.as_str(), r.read_errors, r.found.len()), ("incomplete", 2, 0), "{r:?}");
+    let r = run("list-error=Shut", "zebedee", 63);
+    assert_eq!((r.outcome.as_str(), r.read_errors), ("incomplete", 1), "{r:?}");
+    // Codex Stage 2 review 3, round 2: the walk reads every file, then one matched excerpt fails.
+    // The failure counts; every excerpt that survives is partial, in the result and the provider
+    // context. When every matched excerpt fails, nothing is found and nothing can be sent.
+    let r = run("take-error=Locked", "halvorsen", 64);
+    assert_eq!((r.outcome.as_str(), r.read_errors, r.found.len(), r.skipped.len(), r.timed_out, r.limited), ("partial", 1, 2, 1, false, false), "{r:?}");
+    assert!(r.incomplete && r.found.iter().all(|f| f.partial), "{r:?}");
+    let items: Vec<ItemIn> = r.found.iter().map(|f| ItemIn { kind: "vault".into(), reference: f.reference.clone(), ..Default::default() }).collect();
+    let c = compose(&items, 64 * 1024);
+    assert!(c.sources.len() == 2 && c.sources.iter().all(|s| s.partial), "{c:?}");
+    assert!(render(&c, "n0").contains("from an incomplete Vault search"));
+    let r = run("take-error=Locked", "two", 65);
+    assert_eq!((r.outcome.as_str(), r.read_errors, r.found.len(), r.matched), ("unreadable", 1, 0, 1), "{r:?}");
 }

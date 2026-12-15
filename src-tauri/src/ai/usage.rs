@@ -46,6 +46,11 @@
 //!   makes a cost above it unknown. An OpenAI model not in the table has no known rules (OpenAI
 //!   sets them model by model): its cost is unknown.
 //! - A request belongs to the day and month (local time) in which it started (history only).
+//! - v2.4.0 shared accounting (opt-in, see `shared`): a billing identity linked to a shared account
+//!   under its current credential tag captures the account, folder and a random event ID at
+//!   submission (`Pending::share_*`). The settlement's shared spend event (or an unknown-usage
+//!   marker) is queued in `Data::shared_outbox` in the same save as the local record, so the
+//!   ledger and the outbox can't disagree. Publishing happens later, outside this lock.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -55,6 +60,7 @@ use std::sync::{Mutex, OnceLock};
 use super::chat::{Outcome, Usage};
 use super::endpoint::Provider;
 use super::search;
+use super::shared;
 
 pub const PRICING_CHECKED: &str = "2026-12-10";
 /// OpenAI's long-context threshold (input tokens) for the models that have a long-context tier.
@@ -568,6 +574,10 @@ pub struct Pending {
     pub generation: u64,
     /// v2.3.0 Stage C: the credential tag in force at submission (see `Balance::cred`).
     pub cred: String,
+    /// v2.4.0: the shared account, folder and event ID captured at submission (empty: local only).
+    pub share_account: String,
+    pub share_folder: String,
+    pub share_id: String,
 }
 
 /// The available API balance of one billing identity, as the owner last entered it, and the
@@ -621,6 +631,20 @@ pub struct Data {
     pub balances: BTreeMap<String, Balance>,
     /// The version this file was migrated from (1), kept for the record.
     pub migrated_from: Option<u32>,
+    /// v2.4.0 shared accounting: links by billing identity (see `shared::Link`).
+    pub shared_links: BTreeMap<String, shared::Link>,
+    /// Shared events written here first and published later (the durable outbox). Each stays bound
+    /// to the account and folder it was made for.
+    pub shared_outbox: Vec<shared::Queued>,
+    /// By shared account: settlements that couldn't be queued (the outbox was full). Their spend
+    /// is missing from the shared estimate, which reads as incomplete.
+    pub shared_lost: BTreeMap<String, u64>,
+    /// By shared account: the value of `shared_seq` when this PC last queued a record for it or
+    /// counted one as lost. Kept when the record leaves the queue, so a correction or rotation can
+    /// tell that a settlement was made since its merge even after that settlement was delivered.
+    pub shared_rev: BTreeMap<String, u64>,
+    /// Only ever increases: the source of `shared_rev` values.
+    pub shared_seq: u64,
 }
 
 impl Data {
@@ -648,6 +672,9 @@ impl Data {
         let left = std::mem::take(&mut self.pending);
         let any = !left.is_empty();
         for x in left {
+            if let Some(t) = shared::Target::from_pending(&x) {
+                shared::queue_spend(self, &t, "missing", None, now_ms());
+            }
             let mut how = String::new();
             if let Some(b) = self.balances.get_mut(&x.identity) {
                 if b.baseline.is_some() && b.cred == x.cred {
@@ -701,6 +728,7 @@ impl Data {
     fn validate(&mut self) -> bool {
         let mut changed = false;
         self.balances.retain(|k, _| identity_ok(k));
+        changed |= shared::validate(self);
         for b in self.balances.values_mut() {
             if !b.valid() {
                 *b = Balance { generation: b.generation.wrapping_add(1), ..Balance::default() };
@@ -789,7 +817,7 @@ pub struct Book {
     next: u64,
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
@@ -808,7 +836,7 @@ impl Book {
         Book { path, loaded: false, data: Data { version: VERSION, ..Data::default() }, damaged: false, write_failed: false, next: 0 }
     }
 
-    fn load(&mut self, month: &str) {
+    pub(super) fn load(&mut self, month: &str) {
         if self.loaded {
             return;
         }
@@ -846,7 +874,7 @@ impl Book {
         }
     }
 
-    fn save(&mut self) -> Result<(), String> {
+    pub(super) fn save(&mut self) -> Result<(), String> {
         if self.damaged {
             // Never overwrite a file that couldn't be read: Clear usage history moves it aside first.
             self.write_failed = true;
@@ -882,6 +910,8 @@ impl Book {
         let id = format!("{:x}-{}", now_ms(), self.next);
         let priced = price_for(req.provider, &req.model, rates, d.n);
         let generation = self.data.balances.get(identity).map(|b| b.generation).unwrap_or(0);
+        // v2.4.0: a linked identity whose link is for this exact credential tag. Never refuses.
+        let share = shared::target_for(&self.data, identity, &cred);
         let t = Ticket {
             id,
             at: now_ms(),
@@ -895,6 +925,7 @@ impl Book {
             identity: identity.to_string(),
             generation,
             cred: cred.clone(),
+            share: share.clone(),
         };
         self.data.pending.push(Pending {
             id: t.id.clone(),
@@ -907,6 +938,9 @@ impl Book {
             identity: t.identity.clone(),
             generation,
             cred,
+            share_account: share.as_ref().map(|s| s.account.clone()).unwrap_or_default(),
+            share_folder: share.as_ref().map(|s| s.folder.clone()).unwrap_or_default(),
+            share_id: share.as_ref().map(|s| s.id.clone()).unwrap_or_default(),
         });
         let _ = self.save();
         t
@@ -982,6 +1016,10 @@ impl Book {
             balance: how,
         };
         self.data.add(r);
+        // v2.4.0: the shared settlement goes into the outbox in this same save.
+        if let Some(s) = &t.share {
+            shared::queue_spend(&mut self.data, s, kind, micro, now_ms());
+        }
         let saved = self.save().is_ok();
         Cost { kind, micro, pricing: t.pricing.clone(), saved }
     }
@@ -1032,10 +1070,15 @@ impl Book {
         }
     }
 
-    /// Every balance not configured (Reset of the AI settings, which removes every key).
+    /// Every balance not configured (Reset of the AI settings, which removes every key). Shared
+    /// links go too; queued shared events stay bound to their accounts and are still published.
     pub fn forget_all(&mut self, d: &Day) -> Result<(), String> {
         self.load(&d.month);
         let mut r = Ok(());
+        if !self.data.shared_links.is_empty() {
+            self.data.shared_links.clear();
+            r = self.save();
+        }
         let ids: Vec<String> = self.data.balances.keys().cloned().collect();
         for id in ids {
             if let Err(e) = self.forget_balance(&id, d) {
@@ -1125,6 +1168,7 @@ impl Book {
             degraded,
             in_flight,
             reenter: false,
+            shared: false,
         }
     }
 
@@ -1146,7 +1190,13 @@ impl Book {
         let pending = std::mem::take(&mut self.data.pending);
         let balances = std::mem::take(&mut self.data.balances);
         let migrated_from = self.data.migrated_from;
-        self.data = Data { version: VERSION, pending, balances, migrated_from, ..Data::default() };
+        // v2.4.0: shared links, the outbox and lost counts are not history: kept.
+        let shared_links = std::mem::take(&mut self.data.shared_links);
+        let shared_outbox = std::mem::take(&mut self.data.shared_outbox);
+        let shared_lost = std::mem::take(&mut self.data.shared_lost);
+        let shared_rev = std::mem::take(&mut self.data.shared_rev);
+        let shared_seq = self.data.shared_seq;
+        self.data = Data { version: VERSION, pending, balances, migrated_from, shared_links, shared_outbox, shared_lost, shared_rev, shared_seq, ..Data::default() };
         self.save().map_err(|_| "The usage file couldn't be saved.".to_string())
     }
 }
@@ -1187,6 +1237,8 @@ pub struct Ticket {
     pub identity: String,
     pub generation: u64,
     pub cred: String,
+    /// v2.4.0: where the shared settlement goes (None: local only).
+    pub share: Option<shared::Target>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -1241,6 +1293,8 @@ pub struct BalanceView {
     /// A balance is on file, but it was entered under a different key (or before the key could be
     /// identified): it must be entered again. Not used for anything else.
     pub reenter: bool,
+    /// v2.4.0: the figure is the linked shared account's estimate (informational).
+    pub shared: bool,
 }
 
 /// The app's ledger (in the data folder).

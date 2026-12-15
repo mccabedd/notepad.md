@@ -295,13 +295,17 @@ try {
 
     # U02 Position: in the right-hand bar, directly below MD, same size as its buttons; the toolbar is as in v2.2.2.
     $r = J "$P const b = E('tb-ai'); const r = b.getBoundingClientRect(); const m = E('preview-mode-btn').getBoundingClientRect(); const s = E('sidebar').getBoundingClientRect(); const vis = [...E('toolbar').children].filter(e => !e.hidden && getComputedStyle(e).display !== 'none'); return JSON.stringify([b.parentElement.id, b.previousElementSibling.id, Math.abs(r.left - m.left) < 1 && r.top >= m.bottom - 1 && r.top - m.bottom < 16, r.width === m.width && r.height === m.height, r.left >= s.left && r.right <= s.right, Math.abs(s.right - innerWidth) <= 1, !!document.querySelector('#toolbar #tb-ai, #tb-ai-group'), vis.some((e, i) => i > 0 && e.classList.contains('tb-sep') && vis[i - 1].classList.contains('tb-sep')), b.title, b.getAttribute('aria-label'), b.querySelector('svg').getAttribute('aria-hidden')])"
-    T 'U02 In the right-hand bar directly below MD, the same size, the bar at the far right; no AI button, group or doubled separator in the toolbar' $r ($r -eq '["sidebar","preview-mode-btn",true,true,true,true,false,false,"AI Assistant","AI Assistant","true"]')
+    T 'U02 In the right-hand bar directly below MD, the same size, the bar at the far right; no AI button, group or doubled separator in the toolbar' $r ($r -eq '["sidebar","preview-mode-btn",true,true,true,true,false,false,"AI Assistant (Ctrl+Shift+I)","AI Assistant (Ctrl+Shift+I)","true"]')
     $html = [IO.File]::ReadAllText("$PSScriptRoot\..\ui\index.html", $enc)
     $old = (& git -C "$PSScriptRoot\.." show 2fc3517:ui/index.html) -join "`n"
     $rx = '(?s)<div id="toolbar".*?<div class="tb-spacer">'
+    # v2.4.0 (UI-01) adds the Open File group at the far left; the rest stays as in v2.2.2.
+    $ofRx = '(?s)<div class="tb-group">\s*<button data-cmd="open-file".*?</div>\s*<div class="tb-sep"></div>\s*'
+    $hadOpen = [regex]::IsMatch($html, $ofRx)
+    $html = ([regex]$ofRx).Replace($html, '', 1)
     $tbNow = ([regex]::Match($html, $rx).Value) -replace '\s+', ''
     $tbOld = ([regex]::Match($old, $rx).Value) -replace '\s+', ''
-    T 'U02 The toolbar markup (up to its spacer) is exactly as in v2.2.2 (2fc3517): no leftover icon, group or separator' "now=$($tbNow.Length) v2.2.2=$($tbOld.Length) chars" ($tbNow.Length -gt 100 -and $tbNow -ceq $tbOld)
+    T 'U02 The toolbar markup (up to its spacer), apart from the v2.4.0 Open File group, is exactly as in v2.2.2 (2fc3517): no leftover icon, group or separator' "open=$hadOpen now=$($tbNow.Length) v2.2.2=$($tbOld.Length) chars" ($hadOpen -and $tbNow.Length -gt 100 -and $tbNow -ceq $tbOld)
 
     # U03 Repeated toggles: the panel, aria-pressed, the accent state and the saved state agree every time.
     $r = J "$P const b = E('tb-ai'); const out = []; for (let i = 0; i < 8; i++) { b.click(); await pause(150); const v = !E('ai-panel').classList.contains('hidden'); out.push([v, b.getAttribute('aria-pressed') === String(v), b.classList.contains('active') === v, settings.aiOpen === v]); } return JSON.stringify([out.every(x => x[1] && x[2] && x[3]), out.every((x, i) => i === 0 || x[0] !== out[i - 1][0]), out.map(x => x[0] ? 1 : 0).join('')])"
@@ -471,7 +475,7 @@ try {
     # D11 Vault: a search excerpt can't be a target; a tab opened from the Vault survives a Vault root change.
     $hv = Hash1 "$V\Projects\plan.md"
     Reply (Edit1 'ZQALPHA project plan' 'PWNED')
-    $r = J "$Q vaultSetRoot(V); await until(() => vault.state === 'ok' && vault.rows.length > 0); acCtxSetMode('vaultSearch'); E('ai-ctx-query').value = 'ZQALPHA'; await acCtxSearch(); await until(() => !acCtx.search.running); await ready(); await send('Edit the plan @r'); await idle(); await pause(400); const m = last(); return JSON.stringify([m.state, m.edits ? m.edits.items.length : -1, m.edits ? m.edits.refused.map(x => x.reason) : null, !!E('ai-log').querySelector('.ai-edit-refused'), acCtx.search.found.length])"
+    $r = J "$Q vaultSetRoot(V); await until(() => vault.state === 'ok' && vault.rows.length > 0); acCtxSetMode('auto'); /* v2.4.0 Stage 2: searched before typing, then asked in the message itself */ await acCtxSearch('ZQALPHA'); await until(() => !acCtx.search.running); const i = E('ai-input'); i.value = 'Edit the plan in my vault notes about ZQALPHA @r'; i.dispatchEvent(new Event('input')); await until(() => !acCtx.vtimer && !acCtx.search.running && acCtx.search.done && acCtxVaultFound().mine, 10000); await ready(); const nf = acCtx.search.found.length; await send(i.value); await idle(); await pause(400); const m = last(); return JSON.stringify([m.state, m.edits ? m.edits.items.length : -1, m.edits ? m.edits.refused.map(x => x.reason) : null, !!E('ai-log').querySelector('.ai-edit-refused'), nf])"
     T 'D11 A Vault search result (an excerpt): the change is refused; a search grants no write authority' "$r / disk=$((Hash1 "$V\Projects\plan.md") -eq $hv)" ($r -eq '["complete",0,["That is not a document attached to this message from an open tab or a chosen Vault file (Vault excerpts can''t be changed)."],true,1]' -and (Hash1 "$V\Projects\plan.md") -eq $hv)
     Reply (Edit1 'ZQALPHA project plan' 'ZQALPHA project plan, edited')
     $r = J "$Q await openPath(V + '\\Projects\\plan.md'); await pause(300); const d = D('plan.md'); setActiveTab(d.id); acCtxSetMode('document'); const m = await ask('Edit the plan'); const p = m.edits.items[0]; vaultSetRoot(V2); await until(() => vault.state === 'ok'); await pause(300); await press(p, 'ae-apply'); const out = [p.status, d.content.includes('project plan, edited'), d.dirty]; removeDoc(d.id); return JSON.stringify(out)"

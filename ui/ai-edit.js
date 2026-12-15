@@ -93,7 +93,8 @@ async function aeAutoApply(m) {
     if (m.edits.items.every((p) => p.intent)) await aeApplyAll(m, true);
     return;
   }
-  for (const p of m.edits.items) if (p.intent && p.status === 'pending') await aeApply(m, p, true);
+  // v2.4.0 Stage 4A: a change to the memory file is never applied without your review.
+  for (const p of m.edits.items) if (p.intent && !p.memory && p.status === 'pending') await aeApply(m, p, true);
 }
 
 function aeFindDoc(p) {
@@ -186,6 +187,7 @@ async function aeApply(m, p, auto) {
   aeSetText(doc, res.text);
   p.after = res.text;
   p.before = snap;
+  if (p.memory) return aeDone(m, p, 'applied', 'Applied to your memory file\u2019s tab, "' + tabTitle(doc) + '" (not saved). Save the tab to write it to the file; Undo puts it back.');
   aeDone(m, p, 'applied', (auto ? 'Applied automatically to "' : 'Applied to "') + tabTitle(doc) + '" (not saved). Undo with the button or Edit > Undo.');
 }
 
@@ -534,6 +536,8 @@ function aeCardEl(p, grouped) {
     det.appendChild(hk);
   }
   card.appendChild(det);
+  // v2.4.0 Stage 4A: review and saving are two steps.
+  if (p.memory && p.status === 'pending') card.appendChild(aeText('div', 'ai-note ai-mem-note', 'This changes your AI memory file. Apply puts the change in its tab only; nothing is written until you save that tab. Reject leaves the file as it is.'));
   if (p.note) card.appendChild(aeText('div', 'ai-note' + (p.status === 'failed' ? ' error' : ''), p.note));
   const acts = document.createElement('div');
   acts.className = 'ai-actions';
