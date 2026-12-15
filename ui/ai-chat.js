@@ -458,7 +458,10 @@ function acMessageEl(m, index, last) {
   body.className = 'ai-body';
   if (m.role === 'user') {
     body.classList.add('ai-plain');
-    body.textContent = m.text;
+    // v2.4.1: a message sent through a Keyword Alias shows what was typed; what was sent in its
+    // place is one click (or Enter) away.
+    const typed = typeof m.typedText === 'string' && m.typedText && m.typedText !== m.text ? m.typedText : '';
+    body.textContent = typed || m.text;
   } else if (m.text) {
     body.appendChild(acReplyFrag(m));
   } else if (m.streaming) {
@@ -467,6 +470,15 @@ function acMessageEl(m, index, last) {
     if (awProgressText(m)) body.firstChild.textContent = awProgressText(m);
   }
   box.appendChild(body);
+  if (m.role === 'user' && typeof m.typedText === 'string' && m.typedText && m.typedText !== m.text) {
+    const det = document.createElement('details');
+    det.className = 'ai-alias-sent';
+    const sum = document.createElement('summary');
+    sum.textContent = 'Sent with a Keyword Alias';
+    det.appendChild(sum);
+    det.appendChild(aeText('div', 'ai-alias-text', m.text));
+    box.appendChild(det);
+  }
   if (m.role === 'assistant' && m.streaming && m.text && awProgressText(m)) box.appendChild(aeText('div', 'ai-web-progress', awProgressText(m)));
   // Corrective 012: no visible list of attached sources under your message; they stay recorded
   // (m.sources) for the reply's [S1] citations, the preview, history and Regenerate.
@@ -612,6 +624,8 @@ function acForStore(conv) {
         // whenever it is used), and how many earlier messages went with a web search.
         if (m.prov && typeof m.prov === 'object') out.prov = m.prov;
         if (m.webSearch && m.role === 'user' && Number.isInteger(m.webHistory)) out.webHistory = Math.min(99, m.webHistory);
+        // v2.4.1: a message sent through a Keyword Alias keeps what was typed beside what was sent.
+        if (m.role === 'user' && typeof m.typedText === 'string' && m.typedText && m.typedText !== m.text) out.typedText = m.typedText;
         return out;
       }),
   };
@@ -680,16 +694,21 @@ async function aiSend() {
     return;
   }
   if (ctx === null) return;
-  const text = input.value;
-  if (!text.trim()) return;
+  const raw = input.value;
+  if (!raw.trim()) return;
   // v2.4.0: the context was resolved for this exact text (with Automatic, from it).
-  if (ctx.text !== undefined && ctx.text !== text) {
+  // v2.4.1: for the text as typed, under the same Keyword Aliases; what is sent is the message as
+  // expanded (ctx.text), once, here.
+  const aliasesNow = typeof akKey === 'function' ? akKey(aiChat.config && aiChat.config.aliases) : '';
+  if (ctx.raw !== raw || (ctx.aliasKey || '') !== aliasesNow) {
     const s = acEl('ai-status');
     s.textContent = 'The message changed while its context was checked. Press Send again.';
     s.hidden = false;
     acAnnounce(s.textContent);
     return;
   }
+  const text = ctx.text;
+  const typed = typeof ctx.typed === 'string' ? ctx.typed : null;
   input.value = '';
   const conv = aiChat.conv;
   const webOn = awTake() && web;
@@ -698,6 +717,7 @@ async function aiSend() {
   // the composer); the new one waits outside history (pending) until the backend admits it.
   acDropLocal(conv);
   const um = { id: acId(), role: 'user', text, at: Date.now(), state: 'complete', editIntent: intent || undefined, webSearch: webOn || undefined, pending: true };
+  if (typed !== null && typed !== text) um.typedText = typed; // v2.4.1: what was typed, shown with it
   conv.messages.push(um);
   acCtx.last = { convId: conv.id, msgId: um.id, items: ctx.items, scope: ctx.scope, prep: ctx.prep || '', comp: ctx.comp || null, removed: ctx.removed || [] };
   // Codex re-review 4: the draft (its choice, attachments and removals) lasts until the backend
@@ -705,12 +725,18 @@ async function aiSend() {
   // refusal is shown as before, the draft is kept, and the text comes back to the composer when
   // nothing newer was typed there meanwhile (and the same conversation is on screen).
   acStart(ctx.items, intent, webOn, ctx.scope, ctx.prep, ctx.draft, {
+    // Whenever it expanded (even to the same text), so the backend checks it as prepared.
+    typed,
+    aliasRev: typed === null ? null : ctx.aliasRev,
     onAdmit: () => {
       if (typeof acCtxAdmitted === 'function' && acCtx.draft && acCtx.draft.id === ctx.draft) acCtxAdmitted();
     },
     onRefuse: () => {
       if (aiChat.conv !== conv) return;
-      if (!input.value) input.value = text;
+      if (!input.value) input.value = raw; // v2.4.1: as typed, never the expansion
+      // v2.4.1: refused after expanding (the aliases may have changed): the next Send is checked
+      // against the settings as they are now.
+      if (typed !== null && typeof aiKeyRefresh === 'function') aiKeyRefresh();
       if (intent && typeof aeState !== 'undefined' && aeWriteOn()) {
         aeState.intent = true;
         aeSyncToggle();
@@ -780,7 +806,7 @@ function acStart(context, intent, web, scope, prep, draft, opts) {
   // Stage 4: with write access on, each attached tab carries its whole text (never with web search).
   const items = web ? context : aeAttachFull(context);
   const sc = scope && typeof scope === 'object' ? scope : { mode: 'none', doc: '' };
-  invoke('cmd_ai_chat_start', { conversationId: conv.id, turns, context: items && items.length ? items : null, editIntent: !!intent && !web, webSearch: !!web, scope: sc, prepared: prep || null, draft: draft || null, onEvent: channel }).then(
+  invoke('cmd_ai_chat_start', { conversationId: conv.id, turns, context: items && items.length ? items : null, editIntent: !!intent && !web, webSearch: !!web, scope: sc, prepared: prep || null, draft: draft || null, typed: o.typed || null, aliasRev: Number.isInteger(o.aliasRev) ? o.aliasRev : null, onEvent: channel }).then(
     (id) => {
       if (aiChat.req && aiChat.req.token === token) {
         aiChat.req.requestId = id;

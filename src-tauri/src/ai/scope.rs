@@ -157,6 +157,9 @@ pub struct PrepFor<'a> {
     pub comp: &'a context::Composition,
     /// v2.4.0 Stage 3: the memory file as read for it (association, identity, content hash), or "".
     pub memory: &'a str,
+    /// v2.4.1: an expanded message (Keyword Aliases): its exact text as sent, or "" for a message
+    /// sent as typed. A handle prepared for one is admitted only with the same expansion.
+    pub alias: &'a str,
 }
 
 fn prep_mac(f: &PrepFor, at: u64) -> Option<String> {
@@ -167,7 +170,7 @@ fn prep_mac(f: &PrepFor, at: u64) -> Option<String> {
     let auto = if f.scope.auto { "1" } else { "0" };
     let medit = if f.scope.memory_edit { "1" } else { "0" };
     let wmem = if f.scope.web_memory { "1" } else { "0" };
-    Some(mac128(k, &["prep5", f.window, f.conv, f.draft, &policy, &f.scope.mode, &f.scope.doc, auto, medit, wmem, &f.scope.memory_confirmed, f.memory, f.provider, f.model, &comp, &at]))
+    Some(mac128(k, &["prep6", f.window, f.conv, f.draft, f.alias, &policy, &f.scope.mode, &f.scope.doc, auto, medit, wmem, &f.scope.memory_confirmed, f.memory, f.provider, f.model, &comp, &at]))
 }
 
 /// A composer draft id as the page makes them: short, ASCII letters, digits, '-' and '_'.
@@ -849,7 +852,7 @@ mod tests {
                 let comp = |items: &[ItemIn]| context::compose(items, 65536).read_only();
                 let s = sc("document", "doc1");
                 let shown = comp(&[it("PREVIEWED text")]);
-                let f = |c: &'static str, m: &'static str, sc: &'static Scope, co: &'static context::Composition| PrepFor { window: "main", conv: c, draft: "d1", policy: 7, scope: sc, provider: "openai", model: m, comp: co, memory: "" };
+                let f = |c: &'static str, m: &'static str, sc: &'static Scope, co: &'static context::Composition| PrepFor { window: "main", conv: c, draft: "d1", policy: 7, scope: sc, provider: "openai", model: m, comp: co, memory: "", alias: "" };
                 let s: &'static Scope = Box::leak(Box::new(s));
                 let shown: &'static context::Composition = Box::leak(Box::new(shown));
                 let now = 1_800_000_000_000u64;
@@ -875,7 +878,7 @@ mod tests {
                 let moved = h.replacen(&now.to_string(), &(now + 5).to_string(), 1);
                 assert!(prep_check(Some(&moved), &f("c1", "m1", s, shown), now + 10).is_err(), "the time is sealed too");
                 // v2.4.0 Stage 1: another draft or another settings revision is not the one prepared.
-                let g = |draft: &'static str, policy: u64| PrepFor { window: "main", conv: "c1", draft, policy, scope: s, provider: "openai", model: "m1", comp: shown, memory: "" };
+                let g = |draft: &'static str, policy: u64| PrepFor { window: "main", conv: "c1", draft, policy, scope: s, provider: "openai", model: "m1", comp: shown, memory: "", alias: "" };
                 assert!(prep_check(Some(&h), &g("d1", 7), now).is_ok());
                 assert!(prep_check(Some(&h), &g("d2", 7), now).is_err());
                 assert!(prep_check(Some(&h), &g("d1", 8), now).is_err());

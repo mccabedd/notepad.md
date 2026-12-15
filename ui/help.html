@@ -720,6 +720,15 @@ tags: []
           <li>Requests go only to the provider you chose, under that provider's terms and prices.</li>
           <li>Conversations are kept in <code>ai-history.json</code> in the app's data folder for as long as <strong>Delete history after</strong> says, or not at all with <strong>Keep conversation history</strong> off.</li>
         </ul>
+        <h3 id="ai-aliases" tabindex="-1">Keyword Aliases</h3>
+        <ul>
+          <li>A Keyword Alias is a word of your own that stands for an instruction you use often. Set them up in Settings &gt; AI Assistant &gt; <strong>Keyword Aliases</strong>: turn on <strong>Add Alias</strong>, press <strong>Add alias</strong>, and enter a keyword and its instruction. There are none until you add them. Turning <strong>Add Alias</strong> off keeps your aliases; messages are then sent as typed.</li>
+          <li>When a message starts with one of your keywords, that word is replaced by its instruction, once, before the message is sent; the rest of the message is sent exactly as you typed it. Spaces or line breaks before the keyword are fine; capitals don't matter. A keyword elsewhere in the message, in quotes, or with punctuation attached (<em>tldr:</em>) is left as it is.</li>
+          <li>Examples you might create (none of these exist until you add them): keyword <code>tldr</code> with the instruction <em>Summarize the following in three bullet points:</em>, so <em>tldr the meeting notes</em> is sent as <em>Summarize the following in three bullet points: the meeting notes</em>; or keyword <code>/fix</code> with <em>Correct the spelling and grammar of the selected text. Change nothing else.</em></li>
+          <li>Automatic context, Vault search, memory and the size shown above the message box are all worked out from the message as it will be sent. If you change your aliases while a message is being prepared, nothing is sent: check the message and press Send again.</li>
+          <li>Your message appears in the conversation as you typed it; <strong>Sent with a Keyword Alias</strong> under it shows what was sent. Regenerate sends the same text again and doesn't look your aliases up again. A message that wasn't sent comes back to the message box as you typed it.</li>
+          <li>An alias only adds text. It can't turn on Web search, allow edits, or approve sending or changing your memory file: those are still decided as for any message. Keywords are one word of up to 64 characters, each instruction up to 4 KB, up to 128 aliases. They are kept with the AI Assistant's settings on this PC and are not part of exported settings.</li>
+        </ul>
         <h3 id="ai-edits" tabindex="-1">Changes to your documents</h3>
         <ul>
           <li>With <strong>Allow edits</strong> on, press the <strong>Edit</strong> button (the pencil, above the message box) before sending to ask for a change to an attached tab, or for a new note.</li>

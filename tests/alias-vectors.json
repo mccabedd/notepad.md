@@ -1,0 +1,1875 @@
+{
+ "_note": "Shared by src-tauri/src/ai/alias.rs tests and tests/check-alias.js (v2.4.1 Keyword Aliases). Example aliases are test data only. Sections: resolve (lists used as given, even malformed), validate (save), sanitize (read from the settings file).",
+ "resolve": [
+  {
+   "name": "standalone keyword",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "tldr",
+   "effective": "Summarize the following in three bullet points:"
+  },
+  {
+   "name": "keyword then text",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "tldr my notes here",
+   "effective": "Summarize the following in three bullet points: my notes here"
+  },
+  {
+   "name": "case-insensitive",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "TLDR my notes",
+   "effective": "Summarize the following in three bullet points: my notes"
+  },
+  {
+   "name": "mixed case",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "TlDr x",
+   "effective": "Summarize the following in three bullet points: x"
+  },
+  {
+   "name": "leading whitespace kept",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "  \n tldr x",
+   "effective": "  \n Summarize the following in three bullet points: x"
+  },
+  {
+   "name": "newline after keyword kept",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "tldr\nfirst line\n\nsecond",
+   "effective": "Summarize the following in three bullet points:\nfirst line\n\nsecond"
+  },
+  {
+   "name": "internal whitespace kept",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "tldr   a  b\t c",
+   "effective": "Summarize the following in three bullet points:   a  b\t c"
+  },
+  {
+   "name": "trailing whitespace kept",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "tldr x  ",
+   "effective": "Summarize the following in three bullet points: x  "
+  },
+  {
+   "name": "keyword with punctuation",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "/fix teh text",
+   "effective": "Correct the spelling and grammar, keeping my wording: teh text"
+  },
+  {
+   "name": "non-ASCII keyword case fold",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "übersetz Guten Tag",
+   "effective": "Translate into English: Guten Tag"
+  },
+  {
+   "name": "Greek final sigma fold",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "σοφος x",
+   "effective": "Greek keyword. x"
+  },
+  {
+   "name": "Greek upper-case input",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "ΣΟΦΟΣ x",
+   "effective": "Greek keyword. x"
+  },
+  {
+   "name": "Greek final-sigma input",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "σοφος x",
+   "effective": "Greek keyword. x"
+  },
+  {
+   "name": "multi-line instruction",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "multi rest",
+   "effective": "Line one.\nLine two. rest"
+  },
+  {
+   "name": "only first word replaced",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "tldr tldr",
+   "effective": "Summarize the following in three bullet points: tldr"
+  },
+  {
+   "name": "keyword not first",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "please tldr this",
+   "effective": null
+  },
+  {
+   "name": "trailing punctuation no match",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "tldr, my notes",
+   "effective": null
+  },
+  {
+   "name": "leading punctuation no match",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "(tldr) x",
+   "effective": null
+  },
+  {
+   "name": "double-quoted no match",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "\"tldr\" x",
+   "effective": null
+  },
+  {
+   "name": "single-quoted no match",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "'tldr' x",
+   "effective": null
+  },
+  {
+   "name": "prefix of word no match",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "tldrs x",
+   "effective": null
+  },
+  {
+   "name": "partial keyword no match",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "tld x",
+   "effective": null
+  },
+  {
+   "name": "disabled",
+   "aliases": {
+    "enabled": false,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "tldr x",
+   "effective": null
+  },
+  {
+   "name": "no aliases",
+   "aliases": {
+    "enabled": true,
+    "items": []
+   },
+   "text": "tldr x",
+   "effective": null
+  },
+  {
+   "name": "empty text",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "",
+   "effective": null
+  },
+  {
+   "name": "whitespace only",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "   \n ",
+   "effective": null
+  },
+  {
+   "name": "no-break space delimits",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "tldr x",
+   "effective": "Summarize the following in three bullet points: x"
+  },
+  {
+   "name": "ideographic space delimits",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "tldr　x",
+   "effective": "Summarize the following in three bullet points:　x"
+  },
+  {
+   "name": "zero-width space does not delimit",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "tldr​x",
+   "effective": null
+  },
+  {
+   "name": "BOM delimits",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "text": "﻿tldr x",
+   "effective": "﻿Summarize the following in three bullet points: x"
+  },
+  {
+   "name": "quoted straight double, quoted keyword in list",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize:"
+     },
+     {
+      "keyword": "\"tldr\"",
+      "instruction": "WRONG straight"
+     },
+     {
+      "keyword": "“tldr”",
+      "instruction": "WRONG curly"
+     },
+     {
+      "keyword": "'tldr",
+      "instruction": "WRONG single"
+     },
+     {
+      "keyword": "‘tldr’",
+      "instruction": "WRONG curly single"
+     },
+     {
+      "keyword": "«tldr»",
+      "instruction": "WRONG guillemet"
+     },
+     {
+      "keyword": "`tldr`",
+      "instruction": "WRONG backtick"
+     },
+     {
+      "keyword": "„tldr“",
+      "instruction": "WRONG low"
+     }
+    ]
+   },
+   "text": "\"tldr\" these notes",
+   "effective": null
+  },
+  {
+   "name": "quoted curly double",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize:"
+     },
+     {
+      "keyword": "\"tldr\"",
+      "instruction": "WRONG straight"
+     },
+     {
+      "keyword": "“tldr”",
+      "instruction": "WRONG curly"
+     },
+     {
+      "keyword": "'tldr",
+      "instruction": "WRONG single"
+     },
+     {
+      "keyword": "‘tldr’",
+      "instruction": "WRONG curly single"
+     },
+     {
+      "keyword": "«tldr»",
+      "instruction": "WRONG guillemet"
+     },
+     {
+      "keyword": "`tldr`",
+      "instruction": "WRONG backtick"
+     },
+     {
+      "keyword": "„tldr“",
+      "instruction": "WRONG low"
+     }
+    ]
+   },
+   "text": "“tldr” these notes",
+   "effective": null
+  },
+  {
+   "name": "quoted straight single",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize:"
+     },
+     {
+      "keyword": "\"tldr\"",
+      "instruction": "WRONG straight"
+     },
+     {
+      "keyword": "“tldr”",
+      "instruction": "WRONG curly"
+     },
+     {
+      "keyword": "'tldr",
+      "instruction": "WRONG single"
+     },
+     {
+      "keyword": "‘tldr’",
+      "instruction": "WRONG curly single"
+     },
+     {
+      "keyword": "«tldr»",
+      "instruction": "WRONG guillemet"
+     },
+     {
+      "keyword": "`tldr`",
+      "instruction": "WRONG backtick"
+     },
+     {
+      "keyword": "„tldr“",
+      "instruction": "WRONG low"
+     }
+    ]
+   },
+   "text": "'tldr these notes",
+   "effective": null
+  },
+  {
+   "name": "quoted curly single",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize:"
+     },
+     {
+      "keyword": "\"tldr\"",
+      "instruction": "WRONG straight"
+     },
+     {
+      "keyword": "“tldr”",
+      "instruction": "WRONG curly"
+     },
+     {
+      "keyword": "'tldr",
+      "instruction": "WRONG single"
+     },
+     {
+      "keyword": "‘tldr’",
+      "instruction": "WRONG curly single"
+     },
+     {
+      "keyword": "«tldr»",
+      "instruction": "WRONG guillemet"
+     },
+     {
+      "keyword": "`tldr`",
+      "instruction": "WRONG backtick"
+     },
+     {
+      "keyword": "„tldr“",
+      "instruction": "WRONG low"
+     }
+    ]
+   },
+   "text": "‘tldr’ these notes",
+   "effective": null
+  },
+  {
+   "name": "quoted guillemets",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize:"
+     },
+     {
+      "keyword": "\"tldr\"",
+      "instruction": "WRONG straight"
+     },
+     {
+      "keyword": "“tldr”",
+      "instruction": "WRONG curly"
+     },
+     {
+      "keyword": "'tldr",
+      "instruction": "WRONG single"
+     },
+     {
+      "keyword": "‘tldr’",
+      "instruction": "WRONG curly single"
+     },
+     {
+      "keyword": "«tldr»",
+      "instruction": "WRONG guillemet"
+     },
+     {
+      "keyword": "`tldr`",
+      "instruction": "WRONG backtick"
+     },
+     {
+      "keyword": "„tldr“",
+      "instruction": "WRONG low"
+     }
+    ]
+   },
+   "text": "«tldr» x",
+   "effective": null
+  },
+  {
+   "name": "quoted backtick",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize:"
+     },
+     {
+      "keyword": "\"tldr\"",
+      "instruction": "WRONG straight"
+     },
+     {
+      "keyword": "“tldr”",
+      "instruction": "WRONG curly"
+     },
+     {
+      "keyword": "'tldr",
+      "instruction": "WRONG single"
+     },
+     {
+      "keyword": "‘tldr’",
+      "instruction": "WRONG curly single"
+     },
+     {
+      "keyword": "«tldr»",
+      "instruction": "WRONG guillemet"
+     },
+     {
+      "keyword": "`tldr`",
+      "instruction": "WRONG backtick"
+     },
+     {
+      "keyword": "„tldr“",
+      "instruction": "WRONG low"
+     }
+    ]
+   },
+   "text": "`tldr` x",
+   "effective": null
+  },
+  {
+   "name": "quoted low-9",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize:"
+     },
+     {
+      "keyword": "\"tldr\"",
+      "instruction": "WRONG straight"
+     },
+     {
+      "keyword": "“tldr”",
+      "instruction": "WRONG curly"
+     },
+     {
+      "keyword": "'tldr",
+      "instruction": "WRONG single"
+     },
+     {
+      "keyword": "‘tldr’",
+      "instruction": "WRONG curly single"
+     },
+     {
+      "keyword": "«tldr»",
+      "instruction": "WRONG guillemet"
+     },
+     {
+      "keyword": "`tldr`",
+      "instruction": "WRONG backtick"
+     },
+     {
+      "keyword": "„tldr“",
+      "instruction": "WRONG low"
+     }
+    ]
+   },
+   "text": "„tldr“ x",
+   "effective": null
+  },
+  {
+   "name": "quoted after leading whitespace",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize:"
+     },
+     {
+      "keyword": "\"tldr\"",
+      "instruction": "WRONG straight"
+     },
+     {
+      "keyword": "“tldr”",
+      "instruction": "WRONG curly"
+     },
+     {
+      "keyword": "'tldr",
+      "instruction": "WRONG single"
+     },
+     {
+      "keyword": "‘tldr’",
+      "instruction": "WRONG curly single"
+     },
+     {
+      "keyword": "«tldr»",
+      "instruction": "WRONG guillemet"
+     },
+     {
+      "keyword": "`tldr`",
+      "instruction": "WRONG backtick"
+     },
+     {
+      "keyword": "„tldr“",
+      "instruction": "WRONG low"
+     }
+    ]
+   },
+   "text": "  \"tldr\" x",
+   "effective": null
+  },
+  {
+   "name": "closing quote only first",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize:"
+     },
+     {
+      "keyword": "\"tldr\"",
+      "instruction": "WRONG straight"
+     },
+     {
+      "keyword": "“tldr”",
+      "instruction": "WRONG curly"
+     },
+     {
+      "keyword": "'tldr",
+      "instruction": "WRONG single"
+     },
+     {
+      "keyword": "‘tldr’",
+      "instruction": "WRONG curly single"
+     },
+     {
+      "keyword": "«tldr»",
+      "instruction": "WRONG guillemet"
+     },
+     {
+      "keyword": "`tldr`",
+      "instruction": "WRONG backtick"
+     },
+     {
+      "keyword": "„tldr“",
+      "instruction": "WRONG low"
+     }
+    ]
+   },
+   "text": "”tldr x",
+   "effective": null
+  },
+  {
+   "name": "bare quote mark",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize:"
+     },
+     {
+      "keyword": "\"tldr\"",
+      "instruction": "WRONG straight"
+     },
+     {
+      "keyword": "“tldr”",
+      "instruction": "WRONG curly"
+     },
+     {
+      "keyword": "'tldr",
+      "instruction": "WRONG single"
+     },
+     {
+      "keyword": "‘tldr’",
+      "instruction": "WRONG curly single"
+     },
+     {
+      "keyword": "«tldr»",
+      "instruction": "WRONG guillemet"
+     },
+     {
+      "keyword": "`tldr`",
+      "instruction": "WRONG backtick"
+     },
+     {
+      "keyword": "„tldr“",
+      "instruction": "WRONG low"
+     }
+    ]
+   },
+   "text": "\" tldr",
+   "effective": null
+  },
+  {
+   "name": "unquoted still expands beside quoted keywords",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize:"
+     },
+     {
+      "keyword": "\"tldr\"",
+      "instruction": "WRONG straight"
+     },
+     {
+      "keyword": "“tldr”",
+      "instruction": "WRONG curly"
+     },
+     {
+      "keyword": "'tldr",
+      "instruction": "WRONG single"
+     },
+     {
+      "keyword": "‘tldr’",
+      "instruction": "WRONG curly single"
+     },
+     {
+      "keyword": "«tldr»",
+      "instruction": "WRONG guillemet"
+     },
+     {
+      "keyword": "`tldr`",
+      "instruction": "WRONG backtick"
+     },
+     {
+      "keyword": "„tldr“",
+      "instruction": "WRONG low"
+     }
+    ]
+   },
+   "text": "tldr x",
+   "effective": "Summarize: x"
+  },
+  {
+   "name": "trailing quote is part of the word (no match)",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize:"
+     },
+     {
+      "keyword": "\"tldr\"",
+      "instruction": "WRONG straight"
+     },
+     {
+      "keyword": "“tldr”",
+      "instruction": "WRONG curly"
+     },
+     {
+      "keyword": "'tldr",
+      "instruction": "WRONG single"
+     },
+     {
+      "keyword": "‘tldr’",
+      "instruction": "WRONG curly single"
+     },
+     {
+      "keyword": "«tldr»",
+      "instruction": "WRONG guillemet"
+     },
+     {
+      "keyword": "`tldr`",
+      "instruction": "WRONG backtick"
+     },
+     {
+      "keyword": "„tldr“",
+      "instruction": "WRONG low"
+     }
+    ]
+   },
+   "text": "tldr\" x",
+   "effective": null
+  },
+  {
+   "name": "keyword with inner apostrophe expands",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "don't",
+      "instruction": "Do not:"
+     }
+    ]
+   },
+   "text": "don't x",
+   "effective": "Do not: x"
+  }
+ ],
+ "validate": [
+  {
+   "name": "empty list",
+   "aliases": {
+    "enabled": true,
+    "items": []
+   },
+   "ok": true
+  },
+  {
+   "name": "example list",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize the following in three bullet points:"
+     },
+     {
+      "keyword": "/fix",
+      "instruction": "Correct the spelling and grammar, keeping my wording:"
+     },
+     {
+      "keyword": "Übersetz",
+      "instruction": "Translate into English:"
+     },
+     {
+      "keyword": "multi",
+      "instruction": "Line one.\nLine two."
+     },
+     {
+      "keyword": "ΣΟΦΟΣ",
+      "instruction": "Greek keyword."
+     }
+    ]
+   },
+   "ok": true
+  },
+  {
+   "name": "empty keyword",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "",
+      "instruction": "x"
+     }
+    ]
+   },
+   "ok": false
+  },
+  {
+   "name": "empty instruction",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "k",
+      "instruction": "  \n"
+     }
+    ]
+   },
+   "ok": false
+  },
+  {
+   "name": "space in keyword",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "a b",
+      "instruction": "x"
+     }
+    ]
+   },
+   "ok": false
+  },
+  {
+   "name": "tab in keyword",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "a\tb",
+      "instruction": "x"
+     }
+    ]
+   },
+   "ok": false
+  },
+  {
+   "name": "NBSP in keyword",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "a b",
+      "instruction": "x"
+     }
+    ]
+   },
+   "ok": false
+  },
+  {
+   "name": "control in keyword",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "a\u0001",
+      "instruction": "x"
+     }
+    ]
+   },
+   "ok": false
+  },
+  {
+   "name": "duplicate by case",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "Key",
+      "instruction": "x"
+     },
+     {
+      "keyword": "kEY",
+      "instruction": "y"
+     }
+    ]
+   },
+   "ok": false
+  },
+  {
+   "name": "64-char keyword",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+      "instruction": "x"
+     }
+    ]
+   },
+   "ok": true
+  },
+  {
+   "name": "65-char keyword",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+      "instruction": "x"
+     }
+    ]
+   },
+   "ok": false
+  },
+  {
+   "name": "4096-byte instruction",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "k",
+      "instruction": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     }
+    ]
+   },
+   "ok": true
+  },
+  {
+   "name": "4097-byte instruction",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "k",
+      "instruction": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     }
+    ]
+   },
+   "ok": false
+  },
+  {
+   "name": "NUL in instruction",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "k",
+      "instruction": "a\u0000b"
+     }
+    ]
+   },
+   "ok": false
+  },
+  {
+   "name": "newline and tab in instruction",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "k",
+      "instruction": "a\n\tb"
+     }
+    ]
+   },
+   "ok": true
+  },
+  {
+   "name": "disabled list still validated",
+   "aliases": {
+    "enabled": false,
+    "items": [
+     {
+      "keyword": "a b",
+      "instruction": "x"
+     }
+    ]
+   },
+   "ok": false
+  },
+  {
+   "name": "keyword \"\\\"tldr\\\"\"",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "\"tldr\"",
+      "instruction": "x"
+     }
+    ]
+   },
+   "ok": false
+  },
+  {
+   "name": "keyword \"\\u201ctldr\"",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "“tldr",
+      "instruction": "x"
+     }
+    ]
+   },
+   "ok": false
+  },
+  {
+   "name": "keyword \"\\u201dtldr\"",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "”tldr",
+      "instruction": "x"
+     }
+    ]
+   },
+   "ok": false
+  },
+  {
+   "name": "keyword \"'tldr\"",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "'tldr",
+      "instruction": "x"
+     }
+    ]
+   },
+   "ok": false
+  },
+  {
+   "name": "keyword \"\\u2018x\"",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "‘x",
+      "instruction": "x"
+     }
+    ]
+   },
+   "ok": false
+  },
+  {
+   "name": "keyword \"\\u2019x\"",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "’x",
+      "instruction": "x"
+     }
+    ]
+   },
+   "ok": false
+  },
+  {
+   "name": "keyword \"`x\"",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "`x",
+      "instruction": "x"
+     }
+    ]
+   },
+   "ok": false
+  },
+  {
+   "name": "keyword \"\\u00abx\"",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "«x",
+      "instruction": "x"
+     }
+    ]
+   },
+   "ok": false
+  },
+  {
+   "name": "keyword \"\\u2039x\"",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "‹x",
+      "instruction": "x"
+     }
+    ]
+   },
+   "ok": false
+  },
+  {
+   "name": "keyword \"\\u201ex\"",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "„x",
+      "instruction": "x"
+     }
+    ]
+   },
+   "ok": false
+  },
+  {
+   "name": "keyword \"don't\"",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "don't",
+      "instruction": "x"
+     }
+    ]
+   },
+   "ok": true
+  },
+  {
+   "name": "keyword \"tldr\\u201d\"",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr”",
+      "instruction": "x"
+     }
+    ]
+   },
+   "ok": true
+  },
+  {
+   "name": "keyword \"tl\\\"dr\"",
+   "aliases": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tl\"dr",
+      "instruction": "x"
+     }
+    ]
+   },
+   "ok": true
+  }
+ ],
+ "sanitize": [
+  {
+   "name": "quoted keywords in a hand-edited file are left out",
+   "saved": {
+    "enabled": true,
+    "items": [
+     {
+      "keyword": "tldr",
+      "instruction": "Summarize:"
+     },
+     {
+      "keyword": "\"tldr\"",
+      "instruction": "WRONG straight"
+     },
+     {
+      "keyword": "“tldr”",
+      "instruction": "WRONG curly"
+     },
+     {
+      "keyword": "'tldr",
+      "instruction": "WRONG single"
+     },
+     {
+      "keyword": "‘tldr’",
+      "instruction": "WRONG curly single"
+     },
+     {
+      "keyword": "«tldr»",
+      "instruction": "WRONG guillemet"
+     },
+     {
+      "keyword": "`tldr`",
+      "instruction": "WRONG backtick"
+     },
+     {
+      "keyword": "„tldr“",
+      "instruction": "WRONG low"
+     },
+     {
+      "keyword": "don't",
+      "instruction": "Do not:"
+     }
+    ]
+   },
+   "enabled": true,
+   "kept": [
+    "tldr",
+    "don't"
+   ]
+  },
+  {
+   "name": "other bad entries left out, switch kept",
+   "saved": {
+    "enabled": false,
+    "items": [
+     {
+      "keyword": "ok",
+      "instruction": "Fine."
+     },
+     {
+      "keyword": "two words",
+      "instruction": "x"
+     },
+     {
+      "keyword": "OK",
+      "instruction": "dup"
+     },
+     {
+      "keyword": "’s",
+      "instruction": "x"
+     }
+    ]
+   },
+   "enabled": false,
+   "kept": [
+    "ok"
+   ]
+  }
+ ]
+}

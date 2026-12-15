@@ -49,6 +49,7 @@ Built with [Tauri](https://tauri.app) (Rust backend + the OS's built-in WebView2
 - **Web search** for OpenAI and Anthropic models that support it, with the context None, Current document or selected text only. Google Gemini and OpenAI-compatible endpoints are chat only.
 - **Usage, cost and API balances** are notepad.md's own estimates for its requests on this PC. An entered API balance is information only: it never blocks a request and isn't the provider's actual balance. Unknown costs are shown as unknown, never as $0.
 - **Memory** (optional, off by default): a Markdown file you choose about yourself, whose Core section and best-matching sections go with your messages. notepad.md never changes it on its own; changes you ask for are proposed for review and written only when you save the tab. It isn't sent with a web search unless you allow one excerpt for that message.
+- **Keyword Aliases** (optional, off by default): words of your own that stand for instructions you use often. A message that starts with one is sent with that word replaced by its instruction; it is shown as you typed it, with what was sent one click away. An alias only adds text: it can't turn on Web search, allow edits or approve memory.
 - **Shared balance** (optional): several PCs using the same provider account can share one estimated balance through a folder you choose, such as a synced folder. Records hold only an amount, a time and random IDs.
 - Full details are in **About > Help > AI Assistant**.
 
@@ -204,6 +205,7 @@ cargo run
 ## Tests
 
 - Rust unit tests (encoding, saving, registration in a throwaway registry key, updater checks): `cd src-tauri` then `cargo test`.
+- Keyword Aliases: `node tests\check-alias.js` checks the page's rules against the same cases as the Rust tests (`tests\alias-vectors.json`).
 - App tests drive the real exe through WebView2's DevTools port: `powershell -ExecutionPolicy Bypass -File tests\run-all.ps1` (build the release exe first). They work in `%TEMP%\notepadmd-tests` (or `NOTEPADMD_TEST_DIR`) with their own session, WebView2 profile and registry key, so your real settings, documents and file associations are never touched. `tests\bench.ps1 -Exe <path>` measures startup, typing, rendering and saving.
 - On GitHub, every push is built and checked on a clean Windows machine (vendored-file hashes, JavaScript syntax, Clippy, Rust tests, `cargo audit`), and the built `.exe` is kept with its SHA-256 (`.github/workflows/ci.yml`; the app suites can be started from the Actions tab). `tests\check-vendor.ps1` checks the vendored libraries locally.
 - `tests\test-security.ps1` throws a corpus of known HTML attacks (script injection, parser tricks, hostile links, DOM clobbering) at the preview, and checks the editable preview's round trip, HTML export and BBCode.

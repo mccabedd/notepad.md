@@ -27,6 +27,7 @@ const AI_FIELDS = {
   maxOutputTokens: { input: 'ai-max-tokens', err: 'ai-max-tokens-err' },
   customInstructions: { input: 'ai-instructions', err: 'ai-instructions-err' },
   rates: { input: 'ai-rate-in', err: 'ai-rates-err' },
+  aliases: { input: 'ai-alias-list', err: 'ai-aliases-err' },
 };
 
 const AI_KEY_TEXT = {
@@ -93,6 +94,7 @@ function aiSyncForm() {
   aiEl('ai-instructions').value = c.customInstructions;
   aiSyncMemory();
   aiSyncRates();
+  aiSyncAliases();
   if (p) {
     const pr = c.profiles[p];
     const compat = p === 'compatible';
@@ -202,6 +204,99 @@ function aiSyncTimer() {
   }
 }
 
+/* ---------- v2.4.1: Keyword Aliases ---------- */
+
+/** The aliases as the rows say (rows with neither a keyword nor an instruction are left out). */
+function aiAliasRows() {
+  const out = [];
+  for (const row of aiEl('ai-alias-list').querySelectorAll('.ai-alias-row')) {
+    const keyword = row.querySelector('.ai-alias-kw').value;
+    const instruction = row.querySelector('.ai-alias-in').value;
+    if (keyword || instruction) out.push({ keyword, instruction });
+  }
+  return out;
+}
+
+let aiAliasSeq = 0;
+function aiAliasRow(it) {
+  const n = ++aiAliasSeq;
+  const row = document.createElement('div');
+  row.className = 'ai-alias-row';
+  const kw = document.createElement('input');
+  kw.type = 'text';
+  kw.className = 'ai-alias-kw';
+  kw.id = 'ai-alias-kw-' + n;
+  kw.maxLength = 64;
+  kw.spellcheck = false;
+  kw.autocomplete = 'off';
+  kw.placeholder = 'Keyword';
+  kw.setAttribute('aria-label', 'Keyword');
+  kw.value = it.keyword || '';
+  const ins = document.createElement('textarea');
+  ins.className = 'ai-alias-in';
+  ins.id = 'ai-alias-in-' + n;
+  ins.rows = 1;
+  ins.spellcheck = true;
+  ins.placeholder = 'Instruction';
+  ins.value = it.instruction || '';
+  const rm = document.createElement('button');
+  rm.type = 'button';
+  rm.className = 'ai-alias-rm';
+  rm.textContent = 'Remove';
+  const label = () => {
+    const k = kw.value.trim();
+    ins.setAttribute('aria-label', k ? `Instruction for ${k}` : 'Instruction');
+    rm.setAttribute('aria-label', k ? `Remove the alias ${k}` : 'Remove this alias');
+  };
+  label();
+  kw.addEventListener('input', label);
+  for (const el of [kw, ins]) el.addEventListener('change', () => aiSave());
+  kw.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      aiSave();
+    }
+  });
+  rm.addEventListener('click', () => {
+    const rows = [...aiEl('ai-alias-list').querySelectorAll('.ai-alias-row')];
+    const at = rows.indexOf(row);
+    row.remove();
+    const left = aiEl('ai-alias-list').querySelectorAll('.ai-alias-row');
+    (left[Math.min(at, left.length - 1)] ? left[Math.min(at, left.length - 1)].querySelector('.ai-alias-kw') : aiEl('ai-alias-add')).focus();
+    aiSave();
+  });
+  row.append(kw, ins, rm);
+  return row;
+}
+
+/** Shows the saved aliases, unless the rows already say the same (what is being typed, and any
+ *  rows not yet filled in, are kept) or a refused change is still being corrected there. */
+function aiSyncAliases() {
+  const a = (ai.view && ai.view.config.aliases) || { enabled: false, items: [] };
+  aiEl('ai-alias-on').checked = !!a.enabled;
+  if (ai.aliasPending) return;
+  const items = Array.isArray(a.items) ? a.items : [];
+  if (JSON.stringify(aiAliasRows()) === JSON.stringify(items.map((x) => ({ keyword: x.keyword, instruction: x.instruction })))) return;
+  const list = aiEl('ai-alias-list');
+  list.replaceChildren(...items.map(aiAliasRow));
+}
+
+/** A refused list stays as typed, with the first problem's field marked (the message says it). */
+function aiAliasMark(errors) {
+  const list = aiEl('ai-alias-list');
+  for (const el of list.querySelectorAll('[aria-invalid]')) el.removeAttribute('aria-invalid');
+  const bad = !!(errors && errors.aliases);
+  ai.aliasPending = bad;
+  if (!bad || typeof akValidate !== 'function') return;
+  const rows = [...list.querySelectorAll('.ai-alias-row')].filter((r) => r.querySelector('.ai-alias-kw').value || r.querySelector('.ai-alias-in').value);
+  const v = akValidate(aiAliasRows());
+  const row = v && rows[Math.min(v.index, rows.length - 1)];
+  if (!row) return;
+  const el = row.querySelector(v.field === 'keyword' ? '.ai-alias-kw' : '.ai-alias-in');
+  el.setAttribute('aria-invalid', 'true');
+  el.setAttribute('aria-describedby', 'ai-aliases-err');
+}
+
 function aiReadForm() {
   const c = ai.view.config;
   const p = aiProfile();
@@ -221,6 +316,8 @@ function aiReadForm() {
     customInstructions: aiEl('ai-instructions').value,
     // Only on or off: the file is set with Choose file… / Create file… (cmd_ai_memory_pick).
     memory: { ...(c.memory || {}), enabled: aiEl('ai-memory-on').checked },
+    // v2.4.1: the switch and the rows (rows left wholly blank are not aliases yet).
+    aliases: { enabled: aiEl('ai-alias-on').checked, items: aiAliasRows() },
   };
   if (p === 'compatible') next.profiles.compatible.baseUrl = aiEl('ai-baseurl').value.trim();
   return next;
@@ -243,8 +340,10 @@ async function aiSave(next) {
   ai.view = res.view;
   aiChatSync(ai.view.config, ai.view.search);
   const typed = { baseUrl: aiEl('ai-baseurl').value, maxOutputTokens: aiEl('ai-max-tokens').value, customInstructions: aiEl('ai-instructions').value };
+  ai.aliasPending = !!(res.errors && res.errors.aliases); // the refused rows stay as typed
   aiSyncForm();
   aiShowErrors(res.errors);
+  aiAliasMark(res.errors);
   // Fields with errors keep their typed text, so it can be corrected.
   for (const k of Object.keys(res.errors || {})) {
     const name = aiFieldName(k);
@@ -1023,7 +1122,9 @@ async function refreshAiPage() {
   aiStatus('');
   ai.sharedRefreshed = false;
   aiSharedErr('');
+  ai.aliasPending = false; // reopened or reset: the saved aliases are shown
   aiSyncForm();
+  aiAliasMark(null);
   aiUsageLoad();
   aiMemoryStatus();
   await aiLoadModels();
@@ -1044,7 +1145,9 @@ async function resetAi() {
   aiEl('ai-key').value = '';
   aiShowErrors(null);
   aiStatus('');
+  ai.aliasPending = false; // reopened or reset: the saved aliases are shown
   aiSyncForm();
+  aiAliasMark(null);
 }
 
 function wireAi() {
@@ -1060,6 +1163,12 @@ function wireAi() {
     await aiSave();
     aiMemoryStatus();
     aiMemoryChanged();
+  });
+  aiEl('ai-alias-on').addEventListener('change', () => aiSave());
+  aiEl('ai-alias-add').addEventListener('click', () => {
+    const row = aiAliasRow({});
+    aiEl('ai-alias-list').appendChild(row);
+    row.querySelector('.ai-alias-kw').focus();
   });
   aiEl('ai-memory-pick').addEventListener('click', () => aiMemoryPick(false));
   aiEl('ai-memory-create').addEventListener('click', () => aiMemoryPick(true));

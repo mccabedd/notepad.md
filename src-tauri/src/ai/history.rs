@@ -84,6 +84,11 @@ pub struct Message {
     /// A web search message: how many earlier messages went with it (at most 99).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_history: Option<u32>,
+    /// v2.4.1: a user message sent with a Keyword Alias: what was typed. `text` stays what was
+    /// sent (the expansion), which every replay, comparison and Regenerate uses. Present only
+    /// when the two differ; an older record has none and is read exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed_text: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,7 +290,8 @@ pub fn auto_title(c: &Conversation) -> String {
     match first {
         Some(m) => {
             // Markdown marks say nothing in a title: those at the start of lines, and emphasis and code marks.
-            let plain: String = m.text.lines().map(|l| l.trim_start_matches(['#', '>', '-', '*', ' '])).collect::<Vec<_>>().join(" ").replace(['*', '`'], "");
+            // v2.4.1: what was typed, for a message sent through a Keyword Alias.
+            let plain: String = m.typed_text.as_deref().unwrap_or(&m.text).lines().map(|l| l.trim_start_matches(['#', '>', '-', '*', ' '])).collect::<Vec<_>>().join(" ").replace(['*', '`'], "");
             let t = clean_title(&plain, AUTO_TITLE_CHARS);
             if t.is_empty() {
                 "New conversation".into()
@@ -362,6 +368,12 @@ pub fn sanitize(mut c: Conversation) -> Result<Conversation, &'static str> {
         }
         if let Some(n) = &mut m.web_history {
             *n = (*n).min(99);
+        }
+        if let Some(t) = &mut m.typed_text {
+            cut_chars(t, MAX_MESSAGE_CHARS);
+        }
+        if m.role != Role::User || m.typed_text.as_deref().is_some_and(|t| t.is_empty() || t == m.text) {
+            m.typed_text = None;
         }
         out.push(m);
     }
@@ -441,8 +453,22 @@ pub fn to_markdown(c: &Conversation) -> String {
                 _ => out.push_str("## Assistant\n\n"),
             },
         }
-        out.push_str(m.text.trim_end());
-        out.push('\n');
+        match m.typed_text.as_deref() {
+            // v2.4.1: what was typed, then what was sent in its place.
+            Some(t) if m.role == Role::User => {
+                out.push_str(t.trim_end());
+                out.push_str("\n\n_Sent with a Keyword Alias as:_\n\n");
+                for l in m.text.trim_end().lines() {
+                    out.push_str(if l.is_empty() { ">" } else { "> " });
+                    out.push_str(l);
+                    out.push('\n');
+                }
+            }
+            _ => {
+                out.push_str(m.text.trim_end());
+                out.push('\n');
+            }
+        }
         if !m.sources.is_empty() {
             let names: Vec<String> = m
                 .sources
@@ -512,7 +538,7 @@ impl Hist {
         let q = query.trim().to_lowercase();
         Ok(s.conversations
             .iter()
-            .filter(|c| q.is_empty() || c.title.to_lowercase().contains(&q) || c.messages.iter().any(|m| m.text.to_lowercase().contains(&q)))
+            .filter(|c| q.is_empty() || c.title.to_lowercase().contains(&q) || c.messages.iter().any(|m| m.text.to_lowercase().contains(&q) || m.typed_text.as_deref().is_some_and(|t| t.to_lowercase().contains(&q))))
             .map(|c| Summary {
                 id: c.id.clone(),
                 title: c.title.clone(),
@@ -659,7 +685,32 @@ mod tests {
     }
 
     fn msg(id: &str, role: Role, text: &str) -> Message {
-        Message { id: id.into(), role, text: text.into(), at: now_ms(), state: "complete".into(), error: None, model: None, finish: None, sources: vec![], web_search: false, web: vec![], refused: None, web_outcome: None, web_searches: None, prov: None, web_history: None }
+        Message { id: id.into(), role, text: text.into(), at: now_ms(), state: "complete".into(), error: None, model: None, finish: None, sources: vec![], web_search: false, web: vec![], refused: None, web_outcome: None, web_searches: None, prov: None, web_history: None, typed_text: None }
+    }
+
+    /// v2.4.1: what was typed is kept beside the text sent, only on a user message and only when
+    /// it differs; an older record without it reads as before.
+    #[test]
+    fn typed_text_is_kept_only_where_it_means_something() {
+        let mut c = conv("c-typed", now_ms(), "x");
+        let mut u = msg("u1", Role::User, "Summarize: notes");
+        u.typed_text = Some("tldr notes".into());
+        let mut same = msg("u2", Role::User, "plain");
+        same.typed_text = Some("plain".into());
+        let mut a = msg("a1", Role::Assistant, "reply");
+        a.typed_text = Some("tldr".into());
+        let mut big = msg("u3", Role::User, "Expanded");
+        big.typed_text = Some("é".repeat(MAX_MESSAGE_CHARS + 3));
+        c.messages = vec![u, same, a, big];
+        let got = sanitize(c).unwrap();
+        assert_eq!(got.messages[0].typed_text.as_deref(), Some("tldr notes"));
+        assert_eq!(got.messages[0].text, "Summarize: notes");
+        assert_eq!(got.messages[1].typed_text, None);
+        assert_eq!(got.messages[2].typed_text, None);
+        assert_eq!(got.messages[3].typed_text.as_ref().unwrap().chars().count(), MAX_MESSAGE_CHARS);
+        let old: Message = serde_json::from_str(r#"{"id":"m1","role":"user","text":"t","at":1,"state":"complete"}"#).unwrap();
+        assert_eq!(old.typed_text, None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("typedText"));
     }
 
     fn conv(id: &str, updated: u64, first: &str) -> Conversation {
@@ -879,6 +930,12 @@ mod tests {
         let md = to_markdown(&c);
         assert!(md.starts_with("# Trip — 東京\n\n## You\n\nQuestion **bold**\n\n## Assistant (gpt-x)\n\nreply\n\n"));
         assert!(md.contains("## Assistant\n\nhalf an ans\n\n_(incomplete)_\n"));
+        // v2.4.1: an aliased message: typed, then sent; the title is made from what was typed.
+        let mut a = conv("ka", 1, "Summarize this in three bullets:\n\nnotes");
+        a.messages[0].typed_text = Some("tldr notes".into());
+        let md = to_markdown(&a);
+        assert!(md.contains("## You\n\ntldr notes\n\n_Sent with a Keyword Alias as:_\n\n> Summarize this in three bullets:\n>\n> notes\n\n## Assistant"), "{md}");
+        assert_eq!(auto_title(&a), "tldr notes");
     }
 
     /// v2.3.0 Stage 2 (006): a web outcome is kept only on a web reply and only when known; an

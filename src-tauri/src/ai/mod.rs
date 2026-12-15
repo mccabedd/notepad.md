@@ -10,6 +10,7 @@
 //! - No lock is held during a network request. A result is applied only if the profile's settings
 //!   (endpoint, key) are still the ones it was sent with.
 
+pub mod alias;
 pub mod chat;
 pub mod context;
 pub mod edit;
@@ -125,6 +126,9 @@ pub struct Config {
     pub rates: Vec<usage::UserRate>,
     /// v2.4.0 Stage 3: the memory file (metadata only; off by default, also for older files).
     pub memory: memory::MemoryConfig,
+    /// v2.4.1: Keyword Aliases (off and empty by default, also for older files). Read from the
+    /// file leniently (alias::from_saved), so a malformed entry can't cost the other settings.
+    pub aliases: alias::Aliases,
 }
 
 impl Default for Config {
@@ -144,6 +148,7 @@ impl Default for Config {
             history_retention_days: 0,
             rates: Vec::new(),
             memory: memory::MemoryConfig::default(),
+            aliases: alias::Aliases::default(),
         }
     }
 }
@@ -209,14 +214,29 @@ fn config_path() -> Result<PathBuf, String> {
     crate::instance::data_dir().map(|d| d.join("ai-config.json")).ok_or_else(|| "The app's data folder isn't available.".to_string())
 }
 
+/// The largest settings file read (and written). v2.4.1: raised from 256 KiB so the alias limits
+/// (alias::MAX_TOTAL_BYTES, escaping included) always fit with every other setting.
+const CONFIG_MAX_BYTES: u64 = 1024 * 1024;
+
 fn load() -> Config {
     let Ok(path) = config_path() else { return Config::default() };
-    let ok = std::fs::metadata(&path).map(|m| m.is_file() && m.len() <= 256 * 1024).unwrap_or(false);
+    let ok = std::fs::metadata(&path).map(|m| m.is_file() && m.len() <= CONFIG_MAX_BYTES).unwrap_or(false);
     if !ok {
         return Config::default();
     }
-    match std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Config>(&b).ok()) {
-        Some(c) if c.version == CONFIG_VERSION => sanitize(c),
+    std::fs::read(&path).ok().map(|b| parse_saved(&b)).unwrap_or_default()
+}
+
+/// The settings file's bytes as settings. The aliases are read apart from the rest, entry by
+/// entry (v2.4.1), so malformed alias data never resets the other settings.
+fn parse_saved(b: &[u8]) -> Config {
+    let Ok(serde_json::Value::Object(mut o)) = serde_json::from_slice::<serde_json::Value>(b) else { return Config::default() };
+    let aliases = o.remove("aliases");
+    match serde_json::from_value::<Config>(serde_json::Value::Object(o)) {
+        Ok(mut c) if c.version == CONFIG_VERSION => {
+            c.aliases = alias::from_saved(aliases);
+            sanitize(c)
+        }
         // Unreadable or from a newer version: the safe defaults (off).
         _ => Config::default(),
     }
@@ -234,6 +254,7 @@ fn sanitize(mut c: Config) -> Config {
             "maxOutputTokens" => c.max_output_tokens = d.max_output_tokens,
             "historyRetentionDays" => c.history_retention_days = d.history_retention_days,
             "rates" => c.rates.clear(),
+            "aliases" => c.aliases = alias::Aliases::default(),
             f => {
                 if let Some(p) = profile_field(f) {
                     let pr = c.profiles.get_mut(p);
@@ -263,6 +284,10 @@ fn save(c: &Config) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|_| "The AI settings couldn't be saved.".to_string())?;
     }
     let json = serde_json::to_vec_pretty(c).map_err(|_| "The AI settings couldn't be saved.".to_string())?;
+    // Never written larger than it can be read back (that would reset every setting).
+    if json.len() as u64 > CONFIG_MAX_BYTES {
+        return Err("The AI settings are too large to save.".into());
+    }
     crate::fileio::save_file(&path, &json).map_err(|_| "The AI settings couldn't be saved.".to_string())
 }
 
@@ -310,6 +335,9 @@ pub fn field_errors(c: &Config) -> Vec<(&'static str, &'static str)> {
     }
     if let Some(m) = usage::rate_errors(&c.rates) {
         e.push(("rates", m));
+    }
+    if let Some(m) = alias::validate(&c.aliases) {
+        e.push(("aliases", m));
     }
     e
 }
@@ -738,6 +766,8 @@ pub fn cmd_ai_set(window: tauri::WebviewWindow, config: Config, revision: u64) -
             "maxOutputTokens" => next.max_output_tokens = old.max_output_tokens,
             "historyRetentionDays" => next.history_retention_days = old.history_retention_days,
             "rates" => next.rates = old.rates.clone(),
+            // v2.4.1: the whole list is checked first; with any problem, none of it is replaced.
+            "aliases" => next.aliases = old.aliases.clone(),
             f => {
                 if let Some(p) = profile_field(f) {
                     let (o, n) = (old.profiles.get(p).clone(), next.profiles.get_mut(p));
@@ -1284,16 +1314,33 @@ pub fn cmd_ai_context_prepare(
     draft: Option<String>,
     draft_chars: Option<u64>,
     web: Option<bool>,
+    typed: Option<String>,
 ) -> Result<context::Composition, String> {
     main_only(&window)?;
     let c = require_enabled()?;
     let policy = state().revision.load(Ordering::SeqCst);
     check_items(&items)?;
+    // v2.4.1: a message the page expanded (Keyword Aliases) is prepared for its expansion under
+    // the saved aliases, which also gives its length; with no expansion now, it is stale.
+    let expanded = match typed.as_deref() {
+        Some(t) if t.len() <= MAX_CHAT_TEXT_IN => Some(alias::resolve(t, &c.aliases).ok_or(alias::STALE)?),
+        Some(_) => return Err("The message is too long to send.".into()),
+        None => None,
+    };
+    let draft_chars = match &expanded {
+        Some(e) => Some(e.chars().count() as u64),
+        None => draft_chars,
+    };
     // `web` only plans the budget as a web search request would (its tool reserve, its fixed
     // system text); the preview itself is the one it always was.
     let web = web == Some(true);
     // v2.4.0 Stage 3: the memory item is not a source the scope names; it is composed after them.
     let (items, mem) = memory::split(items)?;
+    if let (Some(e), Some(m)) = (&expanded, &mem) {
+        if m.text != *e {
+            return Err(alias::STALE.into());
+        }
+    }
     if let Some(s) = &scope {
         scope::check(s, &items, false)?;
         // v2.4.0 Stage 4A: shown in the preview as at Send.
@@ -1330,10 +1377,12 @@ pub fn cmd_ai_context_prepare(
     if let (Some(s), Some(conv), Some(p)) = (&scope, conversation_id.as_deref(), Provider::from_id(&c.provider)) {
         // An attachment is sealed only for a named draft (Codex re-review 3): Send requires one.
         // An attachment of the memory file the user hasn't allowed for this message is not sealed.
-        if (!items.is_empty() || mem.is_some()) && !draft.is_empty() && conversation_id_is_valid(conv) && !a.needs_confirm && a.web_hold.is_empty() {
+        // v2.4.1 (Codex review 1): so is every message the page expanded, attachment or not: the
+        // seal binds this expansion, the settings revision and the draft, and Send requires it.
+        if (!items.is_empty() || mem.is_some() || expanded.is_some()) && !draft.is_empty() && conversation_id_is_valid(conv) && !a.needs_confirm && a.web_hold.is_empty() {
             let model = c.profiles.get(p).model.clone();
             let canon = comp.read_only();
-            let f = scope::PrepFor { window: window.label(), conv, draft: &draft, policy, scope: s, provider: p.id(), model: &model, comp: &canon, memory: &a.stamp };
+            let f = scope::PrepFor { window: window.label(), conv, draft: &draft, policy, scope: s, provider: p.id(), model: &model, comp: &canon, memory: &a.stamp, alias: expanded.as_deref().unwrap_or("") };
             // One request per draft (Codex re-review 4): a consumed draft gets no new seal, and the
             // check and the seal happen under the ledger's lock, so no seal postdates consumption.
             let key = scope::draft_key(window.label(), conv, &draft);
@@ -1455,6 +1504,8 @@ pub fn cmd_ai_chat_start(
     scope: Option<scope::Scope>,
     prepared: Option<String>,
     draft: Option<String>,
+    typed: Option<String>,
+    alias_rev: Option<u64>,
     on_event: tauri::ipc::Channel<serde_json::Value>,
 ) -> Result<u64, serde_json::Value> {
     // Errors are text, except a refusal for an unknown price: an object naming the exact provider
@@ -1508,6 +1559,17 @@ pub fn cmd_ai_chat_start(
     }
     scope::check(&scope, &items, web)?;
     let last_user = turns.last().filter(|t| t.role == chat::Role::User).ok_or("There is no message to send.")?.text.clone();
+    // v2.4.1: a message the page expanded (Keyword Aliases) is admitted only under the settings
+    // revision it was expanded with, and only when the saved aliases expand what was typed to
+    // exactly the text sent. Checked once, here; nothing is expanded again. The alias supplies
+    // text only: web search, write access and memory are decided as for any message.
+    if let Some(t) = &typed {
+        if t.len() > MAX_CHAT_TEXT_IN || alias_rev != Some(policy) {
+            return Err(alias::STALE.into());
+        }
+        alias::check(t, &last_user, &c.aliases)?;
+    }
+    let expanded = if typed.is_some() { last_user.as_str() } else { "" };
     if mem.as_ref().is_some_and(|m| m.text != last_user) {
         return Err(scope::PREP_STALE.into());
     }
@@ -1562,14 +1624,18 @@ pub fn cmd_ai_chat_start(
     // settings revision, context, provider and model, compared in the read-only form the model
     // reads; checked before anything is sent. None attaches nothing and needs no preparation.
     let attached = !items.is_empty() || mem.is_some();
-    if attached {
+    // v2.4.1 (Codex review 1): an expanded message needs its prepared grant even with nothing
+    // attached (alias only, or a memory request with no excerpt to send), and consumes it.
+    let sealed = attached || typed.is_some();
+    if sealed {
         // Codex re-review 3: an attachment is granted to one named draft, for one request.
         if draft.is_empty() {
             return Err(scope::PREP_STALE.into());
         }
         let canon = comp.clone().read_only();
-        let f = scope::PrepFor { window: window.label(), conv: &conversation_id, draft: &draft, policy, scope: &scope, provider: p.id(), model: &model, comp: &canon, memory: &a.stamp };
-        scope::prep_check(prepared.as_deref(), &f, history::now_ms())?;
+        let f = scope::PrepFor { window: window.label(), conv: &conversation_id, draft: &draft, policy, scope: &scope, provider: p.id(), model: &model, comp: &canon, memory: &a.stamp, alias: expanded };
+        // With nothing attached, the only grant is the alias's: its refusal says so.
+        scope::prep_check(prepared.as_deref(), &f, history::now_ms()).map_err(|e| if attached { e } else { alias::STALE.to_string() })?;
     }
     let comp = if write { comp } else { comp.read_only() };
     // REF-20: what this message and its reply could be derived from. A web search request sends
@@ -1647,7 +1713,7 @@ pub fn cmd_ai_chat_start(
     // Codex re-review 4: what is consumed is the draft (window, conversation, draft id), not the
     // seal, so a second seal prepared for the same draft is refused like the same seal twice.
     let spend_key = scope::draft_key(window.label(), &conversation_id, &draft);
-    let spend = if attached { Some(spend_key.as_str()) } else { None };
+    let spend = if sealed { Some(spend_key.as_str()) } else { None };
     let id = {
         let mut chats = lock(&state().chats);
         let mut preps = lock(&state().preps);
@@ -2375,6 +2441,40 @@ mod tests {
             assert_eq!(c.provider, "gemini");
             assert_eq!(c.max_output_tokens, DEFAULT_OUTPUT_TOKENS);
             assert!(!c.write_enabled && c.approval_required, "missing fields take the safe defaults");
+        });
+    }
+
+    /// v2.4.1: Keyword Aliases are off and empty in an older file; malformed alias data loses only
+    /// the entries that are malformed, never another setting; the largest valid list saves and
+    /// loads back whole.
+    #[test]
+    fn keyword_aliases_load_save_and_sanitize() {
+        secrets::tests::with_data_dir(|d| {
+            let p = d.join("ai-config.json");
+            std::fs::write(&p, r#"{"version":1,"enabled":true,"provider":"gemini"}"#).unwrap();
+            let c = load();
+            assert!(c.enabled && c.aliases == alias::Aliases::default());
+            std::fs::write(&p, r#"{"version":1,"enabled":true,"provider":"gemini","customInstructions":"Be brief.","aliases":{"enabled":true,"items":[{"keyword":"ok","instruction":"Fine."},{"keyword":"bad word","instruction":"x"},7]}}"#).unwrap();
+            let c = load();
+            assert!(c.enabled);
+            assert_eq!(c.provider, "gemini");
+            assert_eq!(c.custom_instructions, "Be brief.");
+            assert!(c.aliases.enabled);
+            assert_eq!(c.aliases.items.len(), 1);
+            std::fs::write(&p, r#"{"version":1,"enabled":true,"provider":"gemini","aliases":"garbage"}"#).unwrap();
+            let c = load();
+            assert!(c.enabled && c.aliases == alias::Aliases::default());
+            // The largest list the limits allow, every character escaped: written and read back.
+            let inst = "\"\n".repeat(alias::MAX_TOTAL_BYTES / alias::MAX_ALIASES / 2);
+            let items = (0..alias::MAX_ALIASES).map(|n| alias::Alias { keyword: format!("{}{n}", "ä".repeat(60)), instruction: inst.clone() }).collect();
+            let big = Config { enabled: true, custom_instructions: "\"".repeat(MAX_INSTRUCTIONS), aliases: alias::Aliases { enabled: true, items }, ..Config::default() };
+            assert!(field_errors(&big).is_empty());
+            save(&big).unwrap();
+            assert_eq!(load(), big);
+            // A list over the limits is refused as a whole by the settings check.
+            let mut over = big.clone();
+            over.aliases.items[1].keyword = over.aliases.items[0].keyword.to_uppercase();
+            assert!(field_errors(&over).iter().any(|(f, _)| *f == "aliases"));
         });
     }
 

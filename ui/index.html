@@ -529,6 +529,12 @@
             <div class="row ghs-row"><span></span><span class="btns"><button id="ai-memory-pick">Choose file…</button><button id="ai-memory-create">Create file…</button><button id="ai-memory-open" disabled>Open</button><button id="ai-memory-reload" disabled>Reload</button><button id="ai-memory-clear" disabled>Forget file</button></span></div>
             <p class="note" id="ai-memory-status" role="status" aria-live="polite"></p>
             <p class="note" id="ai-memory-warning">What memory sends goes to your AI provider. Keep passwords, keys and other secrets out of the file. Only the saved file is read: save your changes first. The file stays where it is; notepad.md never changes it on its own. To change it, ask from its own tab (“remember that …”, “remove … from my memory file”) with Allow edits on: the change is proposed for your review, Apply puts it in the tab, and only saving the tab writes it.</p>
+            <h4 class="ai-usage-title" id="ai-alias-title">Keyword Aliases</h4>
+            <div class="row ghs-row"><span><b>Add Alias</b><span class="ghs-desc">When a message starts with one of your keywords, that word is replaced by its instruction before the message is sent. The rest of the message stays as you typed it. Off: messages are sent as typed; your aliases are kept.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-alias-on" aria-describedby="ai-alias-desc" /></div>
+            <div class="ai-alias-list" id="ai-alias-list" role="group" aria-labelledby="ai-alias-title"></div>
+            <div class="row ghs-row"><span></span><span class="btns"><button id="ai-alias-add">Add alias</button></span></div>
+            <p class="note error" id="ai-aliases-err" role="alert" hidden></p>
+            <p class="note" id="ai-alias-desc">A keyword is one word, matched without regard to capitals, and only as the first word of a message. An alias only adds text: it cannot turn on Web search, allow edits, or change your memory file. Aliases stay on this PC and are not part of exported settings.</p>
             <div class="row ghs-row"><label for="ai-max-tokens">Response limit (tokens)</label><input type="number" id="ai-max-tokens" min="256" max="65536" step="1" /></div>
             <p class="note error" id="ai-max-tokens-err" role="alert" hidden></p>
             <div class="row ghs-row"><span><b>Keep conversation history</b><span class="ghs-desc">Saved on this PC only.</span></span><input type="checkbox" role="switch" class="ghs-switch" id="ai-history" /></div>
@@ -663,7 +669,7 @@
       </div>
       <div class="about-body">
         <img src="app-icon.png" alt="" width="64" height="64" />
-        <div class="about-name">notepad.md <span id="about-version">v2.4.0</span></div>
+        <div class="about-name">notepad.md <span id="about-version">v2.4.1</span></div>
         <a href="https://github.com/mccabedd/notepad.md" id="about-link">https://github.com/mccabedd/notepad.md</a>
         <div>Created by David McCabe</div>
         <div class="about-buttons">
@@ -723,6 +729,7 @@
   <script src="translate.js"></script>
   <script src="vault.js"></script>
   <script src="ghsync.js"></script>
+  <script src="ai-alias.js"></script>
   <script src="ai-settings.js"></script>
   <script src="ai-chat.js"></script>
   <script src="ai-context.js"></script>

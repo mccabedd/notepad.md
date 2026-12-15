@@ -4119,6 +4119,17 @@ body.ai-grip-dragging, body.ai-grip-dragging * { cursor: ns-resize !important; u
 .ai-balance-note[hidden] { display: none; }
 .ai-cost { font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh); color: var(--fg-muted); margin-top: 4px; }
 .ai-usage-title { margin: 14px 0 4px; font-size: 13px; }
+/* v2.4.1 Keyword Aliases: a narrow keyword, a wide instruction, Remove. */
+.ai-alias-list { display: flex; flex-direction: column; gap: 6px; margin: 4px 0; }
+.ai-alias-list:empty { display: none; }
+.ai-alias-row { display: grid; grid-template-columns: 9em minmax(0, 1fr) auto; gap: 6px; align-items: start; }
+.ai-alias-row .ai-alias-kw, .ai-alias-row .ai-alias-in { width: 100%; min-width: 0; box-sizing: border-box; }
+.ai-alias-row .ai-alias-in { resize: vertical; min-height: 1.9em; font: inherit; }
+.ai-alias-row [aria-invalid='true'] { border-color: var(--danger); outline: 1px solid var(--danger); }
+.ai-alias-sent { font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh); color: var(--fg-muted); margin-top: 3px; max-width: 100%; }
+.ai-alias-sent > summary { cursor: pointer; color: var(--accent); }
+.ai-alias-sent > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ai-alias-text { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 3px; padding-left: 8px; border-left: 2px solid var(--border); }
 .ai-usage { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; margin: 4px 0 6px; font-size: 12px; }
 .ai-usage dt { font-weight: 600; }
 .ai-usage dd { margin: 0; overflow-wrap: anywhere; }

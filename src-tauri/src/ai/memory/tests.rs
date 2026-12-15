@@ -664,8 +664,8 @@ fn memory_edit_grant_is_sealed_with_buffer_and_disk() {
             comp.edit_base = edit::memory_edit_base(&comp, &b).unwrap();
             (comp, b)
         };
-        let seal = |comp: &context::Composition, now: u64| scope::prep_seal(&PrepFor { window: "main", conv: "c1", draft: "d1", policy: 1, scope: &s, provider: "openai", model: "m", comp: &comp.clone().read_only(), memory: "" }, now);
-        let check = |h: &str, comp: &context::Composition, now: u64| scope::prep_check(Some(h), &PrepFor { window: "main", conv: "c1", draft: "d1", policy: 1, scope: &s, provider: "openai", model: "m", comp: &comp.clone().read_only(), memory: "" }, now);
+        let seal = |comp: &context::Composition, now: u64| scope::prep_seal(&PrepFor { window: "main", conv: "c1", draft: "d1", policy: 1, scope: &s, provider: "openai", model: "m", comp: &comp.clone().read_only(), memory: "", alias: "" }, now);
+        let check = |h: &str, comp: &context::Composition, now: u64| scope::prep_check(Some(h), &PrepFor { window: "main", conv: "c1", draft: "d1", policy: 1, scope: &s, provider: "openai", model: "m", comp: &comp.clone().read_only(), memory: "", alias: "" }, now);
         let now = 1_900_000_000_000u64;
 
         let (p0, b) = prepared(shown);
@@ -825,10 +825,10 @@ fn web_memory_seal_binds_the_opt_in() {
         let on = Scope { web_memory: true, memory_confirmed: "t".into(), ..sc("document", "doc1", "") };
         let off = Scope { web_memory: false, ..on.clone() };
         let f = |s: &Scope| -> String {
-            scope::prep_seal(&PrepFor { window: "main", conv: "c1", draft: "d1", policy: 1, scope: s, provider: "openai", model: "m", comp: &comp, memory: "stamp" }, 1_000)
+            scope::prep_seal(&PrepFor { window: "main", conv: "c1", draft: "d1", policy: 1, scope: s, provider: "openai", model: "m", comp: &comp, memory: "stamp", alias: "" }, 1_000)
         };
         let h = f(&on);
-        let check = |s: &Scope, mem: &str| scope::prep_check(Some(&h), &PrepFor { window: "main", conv: "c1", draft: "d1", policy: 1, scope: s, provider: "openai", model: "m", comp: &comp, memory: mem }, 2_000);
+        let check = |s: &Scope, mem: &str| scope::prep_check(Some(&h), &PrepFor { window: "main", conv: "c1", draft: "d1", policy: 1, scope: s, provider: "openai", model: "m", comp: &comp, memory: mem, alias: "" }, 2_000);
         assert!(check(&on, "stamp").is_ok());
         assert_eq!(check(&off, "stamp").unwrap_err(), scope::PREP_STALE, "opt-in flipped");
         assert_eq!(check(&Scope { memory_confirmed: "u".into(), ..on.clone() }, "stamp").unwrap_err(), scope::PREP_STALE, "another consent");

@@ -117,6 +117,8 @@ function acCtxCompKey(c) {
 
 const AC_CTX_BASES = ['auto', 'none', 'selection'];
 const AC_CTX_CHANGED = 'The attached context changed since it was shown. Check it, then press Send again.';
+const AC_ALIAS_OVER = "This message is too long for the model's limit once its keyword is expanded. Nothing was sent. Shorten the message or the alias's instruction.";
+const AC_ALIAS_UNPREPARED = 'The message could not be prepared. Nothing was sent.';
 const AC_CTX_OVER = "This message and its attached context are too long for the model's limit. Nothing was sent. Remove an attachment or shorten the message.";
 
 // Clause boundaries: a negation never reaches past one.
@@ -403,9 +405,27 @@ function acIntent(text, env) {
   return { mode: 'none', why: negated ? 'negated' : 'general' };
 }
 
-function acCtxDraftText() {
+/** What was typed in the message box, as it is. */
+function acCtxTypedText() {
   const i = typeof acEl === 'function' ? acEl('ai-input') : null;
   return i ? i.value : '';
+}
+
+/** v2.4.1: the message as it would be sent now. With a Keyword Alias, the typed message with its
+ *  first word replaced by the alias's instruction (expanded once, here). `raw`: as typed;
+ *  `text`: as sent; `typed`: the typed text when it expanded (else null); `key`: the aliases it
+ *  was expanded under ('' when none can expand), to which pending results are bound. */
+function acAlias() {
+  const raw = acCtxTypedText();
+  const a = typeof aiChat !== 'undefined' && aiChat.config ? aiChat.config.aliases : null;
+  const eff = typeof akResolve === 'function' ? akResolve(raw, a) : null;
+  return { raw, text: eff === null ? raw : eff, typed: eff === null ? null : raw, key: typeof akKey === 'function' ? akKey(a) : '' };
+}
+
+/** The message as it is sent (v2.4.1: expanded): what context, Vault search, memory and the
+ *  budget are worked out from. */
+function acCtxDraftText() {
+  return acAlias().text;
 }
 
 function acCtxHasTurns() {
@@ -459,7 +479,9 @@ function acCtxDropSearch() {
 /** Codex re-review 4: the message's request, as Vault results are bound to it (spacing and case
  *  aside). */
 function acCtxAsk() {
-  return acCtxDraftText().trim();
+  // v2.4.1: an expanded message's results are bound to the aliases it was expanded under, too.
+  const al = acAlias();
+  return (al.typed === null ? '' : 'alias\u0000' + al.key + '\u0000') + al.text.trim();
 }
 
 /** The Vault results usable now: found for this draft, in this Vault folder, for the exact
@@ -854,22 +876,27 @@ async function acCtxPrepare() {
   acCtxAutoSearch(res);
   const at = acCtxFor();
   const sent = acCtxPrepItems(items, scope);
-  const key = acCtxKey({ items: sent, scope, at, draft: draft.id });
+  // v2.4.1: prepared for the message as typed and the aliases it expands under (both bound).
+  const al = acAlias();
+  const key = acCtxKey({ items: sent, scope, at, draft: draft.id, typed: al.typed, akey: al.key });
   let comp = null;
   let problem = '';
   if (items.length) {
     // v2.4.0: bound to this draft; its length says whether it fits the model's limit (CTX-09).
-    const draftChars = [...acCtxDraftText()].length;
+    const draftChars = [...al.text].length;
     const web = typeof awEffective === 'function' && awEffective();
     try {
-      comp = await invoke('cmd_ai_context_prepare', { items: sent, scope, conversationId: at.conv || null, draft: draft.id, draftChars, web });
+      comp = await invoke('cmd_ai_context_prepare', { items: sent, scope, conversationId: at.conv || null, draft: draft.id, draftChars, web, typed: al.typed });
     } catch (e) {
       problem = typeof e === 'string' ? e : 'The context could not be prepared.';
     }
     if (seq !== acCtx.seq) return false; // a newer one is on its way
     // Checked again after the preparation: another conversation, provider, model or draft, or
     // other items (an edit, another tab, a closed one, another selection) make it stale.
-    if (acCtx.draft !== draft || acCtxKey(acCtxFor()) !== acCtxKey(at) || acCtxKey(acCtxPrepItems(acCtxItems().items, scope)) !== acCtxKey(sent)) {
+    // v2.4.1: so do another typed message or other aliases, for an expanded one (or one that
+    // expands now).
+    const now = acAlias();
+    if (acCtx.draft !== draft || acCtxKey(acCtxFor()) !== acCtxKey(at) || acCtxKey(acCtxPrepItems(acCtxItems().items, scope)) !== acCtxKey(sent) || now.typed !== al.typed || (al.typed !== null && now.key !== al.key)) {
       acCtxSchedule();
       return false;
     }
@@ -893,6 +920,26 @@ function acCtxSchedule() {
   acCtx.timer = setTimeout(acCtxPrepare, AC_CTX_PREVIEW_MS);
 }
 
+/** v2.4.1 (Codex review 1): an expanded message with nothing attached (an alias alone, or memory
+ *  with no excerpt to send) is still prepared by the backend, which seals this exact expansion to
+ *  this draft and the settings revision; Send carries the seal and admission consumes it. Resolves
+ *  to { prep } or { error } (nothing is sent). */
+async function acAliasPrep(scope, draft, al) {
+  const conv = acCtxFor().conv;
+  const web = typeof awEffective === 'function' && awEffective();
+  let c = null;
+  try {
+    c = await invoke('cmd_ai_context_prepare', { items: [], scope, conversationId: conv || null, draft: draft.id, draftChars: [...al.text].length, web, typed: al.typed });
+  } catch (e) {
+    return { error: typeof e === 'string' && e ? e : AC_ALIAS_UNPREPARED };
+  }
+  const now = acAlias();
+  if (acCtx.draft !== draft || acCtxFor().conv !== conv || now.raw !== al.raw || now.key !== al.key) return { error: AC_CTX_CHANGED };
+  if (c.over) return { error: AC_ALIAS_OVER };
+  if (!c.prep) return { error: AC_ALIAS_UNPREPARED };
+  return { prep: c.prep };
+}
+
 /**
  * The context to send with a message: exactly what the preview shows. With an attachment it is
  * prepared again now and sent only when that reproduces the composition already shown for this
@@ -908,16 +955,28 @@ async function acCtxForSend() {
     return null;
   };
   const draft = acCtxDraft();
-  const text = acCtxDraftText();
+  // v2.4.1: `text` is the message as sent (expanded), `raw` as typed; `typed` and `aliasRev` go to
+  // the backend for an expanded message, which admits it only under the same aliases.
+  const al = acAlias();
+  const text = al.text;
+  const alias = { raw: al.raw, typed: al.typed, aliasKey: al.key, aliasRev: typeof ai !== 'undefined' && ai.view ? ai.view.revision : null };
   const r = acCtxItems();
   if (r.blocked) {
     await acCtxPrepare();
     return hold(r.note);
   }
   const removed = [...draft.removed];
-  if (!r.items.length) return { items: [], scope: r.scope, prep: '', draft: draft.id, text, removed };
+  // v2.4.1: with nothing attached, an expanded message goes only with its own prepared grant.
+  const bare = async () => {
+    if (al.typed === null) return { items: [], scope: r.scope, prep: '', draft: draft.id, text, removed, ...alias };
+    const g = await acAliasPrep(r.scope, draft, al);
+    return g.error ? hold(g.error) : { items: [], scope: r.scope, prep: g.prep, draft: draft.id, text, removed, ...alias };
+  };
+  if (!r.items.length) return bare();
   const was = draft.presented;
   if (!(await acCtxPrepare()) || acCtx.draft !== draft) return hold(AC_CTX_CHANGED);
+  const now = acAlias();
+  if (now.raw !== al.raw || now.key !== al.key) return hold(AC_CTX_CHANGED);
   const c = acCtx.comp;
   if (!c) return hold(acCtx.note || 'The context could not be prepared. Nothing was sent.');
   if (c.over) return hold(AC_CTX_OVER);
@@ -927,7 +986,7 @@ async function acCtxForSend() {
   // (the backend says why), until it is changed or the user unticks the excerpt.
   if (c.webMemoryHold) return hold(c.webMemoryHold);
   if (r.scope.webMemory && !c.sources.some((x) => x.kind === 'memory')) return hold(AC_CTX_CHANGED);
-  if (!c.sources.length && r.items.every((x) => x.kind === 'memory')) return { items: [], scope: r.scope, prep: '', draft: draft.id, text, removed };
+  if (!c.sources.length && r.items.every((x) => x.kind === 'memory')) return bare();
   // v2.4.0 Stage 3: the memory file as an attachment goes only with consent for this message.
   // Codex Stage 3 finding 2: the backend asks again (a new token) whenever the consent given no
   // longer names this draft, this memory file association and these files.
@@ -936,7 +995,7 @@ async function acCtxForSend() {
   // message that depends on Vault results waits when none of them is in the composition.
   if (acCtxVaultDependent(r.res) && !c.sources.some((x) => x.kind === 'vault')) return hold(AC_CTX_VAULT_GONE);
   if (acCtxCompKey(c) !== was) return hold(AC_CTX_CHANGED);
-  return { items: acCtx.shownItems, scope: acCtx.shownScope, prep: acCtx.prep, comp: c, draft: draft.id, text, removed };
+  return { items: acCtx.shownItems, scope: acCtx.shownScope, prep: acCtx.prep, comp: c, draft: draft.id, text, removed, ...alias };
 }
 
 /* ---------- the preview ---------- */
@@ -1696,4 +1755,13 @@ function acCtxSync(config) {
   const mk = [!!m.enabled, m.path || '', m.assoc || ''].join('\u001f');
   if (acCtx.memKey !== undefined && acCtx.memKey !== mk && acCtx.draft) acCtx.draft.memoryOk = '';
   acCtx.memKey = mk;
+  // v2.4.1: other aliases may change what the message says: the preview is worked out again.
+  const ak = typeof akKey === 'function' ? akKey(config.aliases) : '';
+  // Consent given for this draft's memory is asked for again (it was given for what the message
+  // said under the old aliases).
+  if (acCtx.aliasKey !== undefined && acCtx.aliasKey !== ak) {
+    if (acCtx.draft) acCtx.draft.memoryOk = '';
+    acCtxSchedule();
+  }
+  acCtx.aliasKey = ak;
 }
