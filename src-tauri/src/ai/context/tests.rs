@@ -560,9 +560,12 @@ fn a_file_name_is_looked_up_by_name() {
     let c = compose(&[ItemIn { kind: "vault".into(), reference: r.found[0].reference.clone(), ..Default::default() }], 64 * 1024);
     assert_eq!(c.sources.len(), 1, "{c:?}");
     assert!(render(&c, "n0").contains("Spring planting list"));
-    // The body-only decoy is what a content search would find.
+    // v2.4.2 (NMD-241-05): a content search ranks names too; the body-only mention comes after
+    // the notes the name asks for.
     let r = search(&t.0, "budget.md", &hid, &[], 51);
-    assert_eq!(r.found.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["costs.md"], "{r:?}");
+    let names: Vec<&str> = r.found.iter().map(|f| f.name.as_str()).collect();
+    let at = |n: &str| names.iter().position(|x| *x == n).unwrap_or(usize::MAX);
+    assert!(at("costs.md") != usize::MAX && at("budget.md") < at("costs.md") && at("BUDGET.MD") < at("costs.md"), "{r:?}");
     let r = search_in(&t.0, "nothing.md", true, &hid, &[], 52);
     assert_eq!((r.outcome.as_str(), r.found.len()), ("none", 0), "{r:?}");
     // Only a similar name: no exact match, nothing to send.
@@ -615,4 +618,100 @@ fn read_errors_leave_an_ai_search_partial_or_incomplete() {
     assert!(render(&c, "n0").contains("from an incomplete Vault search"));
     let r = run("take-error=Locked", "two", 65);
     assert_eq!((r.outcome.as_str(), r.read_errors, r.found.len(), r.matched), ("unreadable", 1, 0, 1), "{r:?}");
+}
+
+/// v2.4.2 (NMD-241-05): a match in a table row is shown with the table's header and separator
+/// and the whole row as written; escaped pipes stay in their cell.
+#[test]
+fn table_excerpts_keep_the_header_and_the_whole_row() {
+    let mut text = String::from("# Bundles\n\nIntro.\n\n| Release | Firmware | Notes |\n|---|---|---|\n");
+    for i in 0..30 {
+        text.push_str(&format!("| 6.{i}.0 | 2.{i} | old |\n"));
+    }
+    text.push_str("| 7.3.0.41978 | 3.1.3.2929 | a \\| b |\n");
+    for i in 0..30 {
+        text.push_str(&format!("| 8.{i}.0 | 4.{i} | newer |\n"));
+    }
+    text.push_str("\nAfter the table.\n");
+    let row = text.lines().position(|l| l.contains("41978")).unwrap() + 1;
+    let (e, cut) = excerpt(&text, &[row]);
+    assert!(cut);
+    assert!(e.contains("| Release | Firmware | Notes |\n|---|---|---|"), "{e}");
+    assert!(e.contains("| 7.3.0.41978 | 3.1.3.2929 | a \\| b |"), "{e}");
+    assert!(!e.contains("6.29.0") && !e.contains("8.0.0"), "no neighbouring rows: {e}");
+    // A match in the header: the header and the first rows.
+    let (e, _) = excerpt(&text, &[5]);
+    assert!(e.contains("| Release |") && e.contains("| 6.0.0 |") && !e.contains("8.0.0"), "{e}");
+}
+
+fn tab(id: &str, label: &str, text: &str) -> ItemIn {
+    ItemIn { reference: id.into(), ..editor(label, text) }
+}
+
+/// v2.4.2 (NMD-241-03/04): every tab sent is scanned; the decisive one is found wherever it is,
+/// at most MAX_SOURCES go, as excerpts with no write authority, and the framing states coverage.
+#[test]
+fn open_tabs_are_scanned_and_coverage_is_stated() {
+    let mut items: Vec<ItemIn> = (1..=20).map(|i| tab(&format!("doc{i}"), &format!("Notes {i}.md"), &format!("meeting notes {i}\nnothing here\n"))).collect();
+    items[16] = ItemIn { full: Some("x".into()), ..tab("doc17", "Setup.md", "intro\n\nEdit the Windows registry key HKLM\\Software\\App to set the path.\n\nmore") };
+    for i in 0..10 {
+        items[i].text.push_str("registry mentioned once\n");
+    }
+    let (sent, cov) = scan_tabs(&items, "Windows registry settings", 20);
+    assert_eq!(sent.len(), MAX_SOURCES);
+    assert_eq!(sent[0].reference, "doc17", "{:?}", sent.iter().map(|s| &s.reference).collect::<Vec<_>>());
+    assert!(sent.iter().all(|s| s.part == "excerpt" && s.full.is_none() && s.sel.is_none()));
+    assert_eq!((cov.eligible, cov.examined, cov.matched, cov.sent, cov.complete), (20, 20, 11, 8, true));
+    let c = compose(&sent, MAX_CONTEXT_BYTES);
+    let c = Composition { coverage: Some(cov), ..c };
+    let r = render(&c, "n0");
+    assert!(r.contains("Open tabs searched for \"Windows registry settings\": all 20 open tabs were examined; 11 match, the best 8 attached as excerpts."), "{r}");
+    assert!(r.contains("| Setup.md | document excerpt>>>"), "{r}");
+    // A clipped tab or tabs not sent: the scan is partial, and says so.
+    items[3].clipped = true;
+    let (_, cov) = scan_tabs(&items[..18], "Windows registry settings", 20);
+    assert!(!cov.complete && cov.examined == 17 && cov.eligible == 20);
+    assert!(cov.sentence().contains("only 17 of 20 open tabs could be examined in full, so other tabs may also match"), "{}", cov.sentence());
+    // No tab matches: nothing is attached, and the framing still says what was searched.
+    let (sent, cov) = scan_tabs(&items, "zebra", 20);
+    assert!(sent.is_empty() && cov.matched == 0);
+    let c = Composition { coverage: Some(cov), ..compose(&sent, MAX_CONTEXT_BYTES) };
+    assert!(has_block(&c) && render(&c, "n0").contains("none of them match"), "{}", render(&c, "n0"));
+}
+
+/// v2.4.2 (NMD-241-05): the AI Vault search ranks the note the question names first: exact
+/// versions, phrases, titles and table rows over incidental repetition; a decoy version and a
+/// hidden copy stay out.
+#[test]
+fn vault_search_ranks_the_decisive_note_first() {
+    let _g = SEARCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let t = Tmp::new("ranked");
+    let table = "# Sleepware & Firmware Bundles\n\n| Sleepware | Recorder firmware | Notes |\n|---|---|---|\n| 7.2.0.40001 | 3.0.9 | |\n| 7.3.0.41978 | 3.1.3.2929 | current |\n| 7.4.0.43000 | 3.2.0 | beta |\n";
+    t.file("Reference/Sleepware & Firmware Bundles.md", table);
+    t.file("Notes/decoy.md", &"Sleepware 7.30 firmware release planning\n".repeat(30));
+    t.file("Notes/chatter.md", &"Sleepware firmware sleepware firmware\n".repeat(40));
+    t.file("Notes/title only.md", "# Firmware\n\nGeneral notes.");
+    t.file("Notes/Firmware Bundles old.md", "nothing about versions");
+    for i in 0..6 {
+        t.file(&format!("Notes/mention {i}.md"), "firmware mentioned once, and Sleepware too");
+    }
+    t.file("Private/bundles.md", "Sleepware 7.3.0.41978 firmware 3.1.3.2929");
+    let hid = vec![t.s("Private")];
+    for (n, q) in ["Sleepware 7.3 firmware", "7.3 firmware", "41978 firmware", "\"41978\"", "\"7.3.0.41978\"", "Firmware Bundles"].iter().enumerate() {
+        let r = search(&t.0, q, &hid, &[], 60 + n as u64);
+        let names: Vec<&str> = r.found.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names.first().copied(), Some("Sleepware & Firmware Bundles.md"), "{q}: {names:?}");
+        assert!(!names.contains(&"bundles.md"), "{q}: hidden copy: {names:?}");
+        if q.contains("7.3") {
+            assert!(!names.contains(&"decoy.md"), "{q}: 7.30 is not 7.3: {names:?}");
+        }
+        let top = &r.found[0].text;
+        assert!(top.contains("| Sleepware | Recorder firmware | Notes |") && top.contains("|---|---|---|"), "{q}: {top}");
+        if !q.contains("Bundles") {
+            assert!(top.contains("| 7.3.0.41978 | 3.1.3.2929 | current |"), "{q}: {top}");
+        }
+        let c = compose(&[ItemIn { kind: "vault".into(), reference: r.found[0].reference.clone(), ..Default::default() }], MAX_CONTEXT_BYTES);
+        let cov = c.coverage.clone().expect("coverage");
+        assert!(cov.complete && cov.kind == "vault" && cov.sent == 1, "{cov:?}");
+    }
 }

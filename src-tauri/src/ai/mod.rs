@@ -19,6 +19,7 @@ pub mod history;
 pub mod memory;
 pub mod models;
 pub mod providers;
+pub mod relevance;
 pub mod scope;
 pub mod search;
 pub mod secrets;
@@ -1274,8 +1275,8 @@ fn system_text(c: &Config, web: bool, write: bool, sources: bool, marked: bool, 
 /// 4A finding 1: the preview plans them as admission does).
 fn fixed_chars(c: &Config, comp: &context::Composition, web: bool, write: bool, earlier_web: bool, mem_edit: bool) -> usize {
     let marked = comp.sources.iter().any(|s| s.selection == "marked");
-    let block = if comp.sources.is_empty() { 0 } else { context::render(comp, &context::nonce()).chars().count() };
-    system_text(c, web, write, !comp.sources.is_empty(), marked, earlier_web).chars().count() + mem_rules(mem_edit).chars().count() + block
+    let block = if !context::has_block(comp) { 0 } else { context::render(comp, &context::nonce()).chars().count() };
+    system_text(c, web, write, context::has_block(comp), marked, earlier_web).chars().count() + mem_rules(mem_edit).chars().count() + block
 }
 
 /// v2.4.0 Stage 4A: the rules added to the system text of a request with a memory edit grant.
@@ -1675,8 +1676,8 @@ pub fn cmd_ai_chat_start(
     // v2.4.0 Stage 1 (CTX-09): one plan with the preview's. The system text and instructions, the
     // rendered context, the message being sent and the tool reserve come first; earlier turns get
     // the rest (no floor). Fixed parts beyond the budget are refused here, before transport.
-    let block_chars = if comp.sources.is_empty() { 0 } else { block.chars().count() };
-    let planned = system_text(&c, web, write, !comp.sources.is_empty(), marked, web_history > 0).chars().count() + mem_rules.chars().count() + block_chars;
+    let block_chars = if !context::has_block(&comp) { 0 } else { block.chars().count() };
+    let planned = system_text(&c, web, write, context::has_block(&comp), marked, web_history > 0).chars().count() + mem_rules.chars().count() + block_chars;
     let history_tokens = chat::plan(budget, planned, chat::last_user_chars(&turns), tool.is_some())?;
     let (prepared_turns, omitted) = chat::prepare_turns(&turns, history_tokens);
     turns = prepared_turns;
@@ -1685,12 +1686,12 @@ pub fn cmd_ai_chat_start(
         return Err("There is no message to send.".into());
     }
     let web_history = web_history.min(turns.len() - 1);
-    if !comp.sources.is_empty() {
+    if context::has_block(&comp) {
         if let Some(last) = turns.last_mut() {
             last.text = format!("{block}{}", last.text);
         }
     }
-    let system = system_text(&c, web, write, !comp.sources.is_empty(), marked, web_history > 0) + mem_rules;
+    let system = system_text(&c, web, write, context::has_block(&comp), marked, web_history > 0) + mem_rules;
     let sources = source_meta(&comp, &cite_tag);
     let skipped = serde_json::to_value(&comp.skipped).unwrap_or_default();
     let request = chat::ChatRequest { provider: p, endpoint: ep, model: model.clone(), system, turns, max_tokens, web_search: tool };

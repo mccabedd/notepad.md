@@ -14,13 +14,14 @@
  * source, such as "_" for "*"). Everything outside that stretch keeps its bytes: front matter,
  * reference definitions, other blocks, line endings (the editor gets a minimal change).
  *
- * Protected blocks (in notes v2.1.5 made read-only: HTML, tables, code, nested lists and quotes,
+ * Protected blocks (in notes v2.1.5 made read-only: HTML, code, nested lists and quotes,
  * inline HTML; in every note: control characters) cannot be edited in the preview; double-click or
  * the context menu's "Edit in Source" goes to them in the editor. Wiki links are atoms that carry
  * their exact source text. Anything unexpected is refused (fail safe): an edit that cannot be
  * matched to the source exactly is not written, and a note without a block map (over PB_MAX_CHARS,
  * or not mappable) has a read-only preview with Edit Source. Nothing is ever written back by
- * converting the whole preview to Markdown.
+ * converting the whole preview to Markdown. Tables (v2.4.2) are edited cell by cell, each cell a
+ * splice of its own source span; a table that cannot be mapped that way is protected.
  * Loaded before renderer.js; only touches renderer globals inside functions. */
 
 const PB_MAX_CHARS = 1024 * 1024; // bigger notes: read-only preview (the pristine copy doubles the DOM)
@@ -150,6 +151,17 @@ function pbStart(doc, att, strict) {
   const t0 = performance.now();
   for (const b of att.blocks) {
     b.prot = pbProtectReason(b, doc.content, strict);
+    // v2.4.2 (01): a table whose every cell maps to its source span is edited cell by cell; one that
+    // does not map is protected (never rewritten as converted Markdown). A note with the stricter
+    // protection set (v2.1.5) keeps its tables protected, as before.
+    if (!b.prot && b.toks[0] && b.toks[0].type === 'table' && !b.merged) {
+      const m = pbTableMap(b, doc.content);
+      if (m) {
+        b.table = m.table;
+        b.cells = m.cells;
+        pbMarkCells(b);
+      } else b.prot = 'its table cells could not be matched to the source';
+    }
     if (b.prot) pbMarkProtected(b);
   }
   // Nodes the app added after rendering (the empty paragraph after a closing table or code block):
@@ -332,6 +344,14 @@ function pbCompute(doc) {
   if (hi < 0) return { none: true };
   const range = pb.blocks.slice(lo, hi + 1);
   const nodes = order.filter((e) => range.includes(e[1])).map((e) => e[0]);
+  // v2.4.2 (01): an edit inside a mapped table is a splice of one cell's source span. A structural
+  // change (rows, columns, alignment, a deleted table) goes through the block path below.
+  const cellTable = range.find((b) => b.cells);
+  if (cellTable) {
+    const r = range.length === 1 ? pbCellCompute(doc, cellTable, nodes) : null;
+    if (r) return r;
+    if (range.length > 1 && preview.contains(cellTable.table)) return { refused: 'the change spans a table and other text', at: cellTable.start };
+  }
   // T_old: the range as Markdown when it was rendered (or last written).
   const parts = range.filter((b) => !b.virtual || b.md);
   const tOld = range.length === 1 ? pbBlockMd(range[0]) : parts.map(pbBlockMd).filter((s) => s !== '').join('\n\n');
@@ -643,6 +663,175 @@ function pbSync(doc) {
   return r.text;
 }
 
+/* ---------- v2.4.2 (01): table cells edited in place ----------
+ * Each header and body cell of a table is mapped to the exact source span of its text (between its
+ * pipes, without the padding). The table itself is not editable and each cell is its own editing
+ * host, so the browser cannot merge cells or touch the pipes, separator row or padding. An edit is
+ * mapped into that one span (pbMapEdit, as for a block), a new pipe is escaped, and the table is
+ * parsed again before anything is written: the same shape and every other cell unchanged, or it is
+ * refused and the preview shows the source again. */
+
+const PB_MAX_CELLS = 4000;
+
+/** The cell spans of one source row (offsets in the line), as marked splits it, or []. */
+function pbRowCells(line) {
+  const pipes = [];
+  let bs = 0;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '|' && bs % 2 === 0) pipes.push(i);
+    bs = ch === '\\' ? bs + 1 : 0;
+  }
+  const bounds = [-1, ...pipes, line.length];
+  const segs = [];
+  for (let k = 0; k + 1 < bounds.length; k++) segs.push([bounds[k] + 1, bounds[k + 1]]);
+  if (segs.length && !line.slice(segs[0][0], segs[0][1]).trim()) segs.shift();
+  if (segs.length && !line.slice(segs[segs.length - 1][0], segs[segs.length - 1][1]).trim()) segs.pop();
+  return segs;
+}
+
+/** Maps every rendered cell of a table block to its source span, or null (the table stays protected). */
+function pbTableMap(b, content) {
+  const tok = b.toks[0];
+  if (b.merged || !tok || tok.type !== 'table' || pbHasHtml(tok) || !Array.isArray(tok.header)) return null;
+  const els = b.nodes.filter((n) => n.nodeType === 1);
+  if (els.length !== 1 || els[0].tagName !== 'TABLE' || b.nodes.some((n) => n.nodeType === 3 && n.data.trim())) return null;
+  const table = els[0];
+  const raw = content.slice(b.start, b.end);
+  const lines = [];
+  for (let i = 0; i <= raw.length; ) {
+    let j = raw.indexOf('\n', i);
+    if (j < 0) j = raw.length;
+    if (raw.slice(i, j).trim()) lines.push([i, j]);
+    i = j + 1;
+  }
+  const want = [tok.header, ...tok.rows];
+  const n = tok.header.length;
+  const rows = [...table.rows];
+  if (lines.length !== want.length + 1 || rows.length !== want.length || want.length * n > PB_MAX_CELLS) return null;
+  const cells = [];
+  for (let r = 0; r < want.length; r++) {
+    const [ls, le] = lines[r === 0 ? 0 : r + 1];
+    const line = raw.slice(ls, le);
+    const segs = pbRowCells(line);
+    const tds = [...rows[r].cells];
+    if (segs.length !== n || want[r].length !== n || tds.length !== n) return null;
+    for (let c = 0; c < n; c++) {
+      const [a, z] = segs[c];
+      let s = a;
+      let e = z;
+      while (s < e && /\s/.test(line[s])) s++;
+      while (e > s && /\s/.test(line[e - 1])) e--;
+      if (s === e) s = e = Math.min(a + 1, z);
+      if (line.slice(s, e).replace(/\\\|/g, '|') !== want[r][c].text) return null;
+      cells.push({ el: tds[c], s: b.start + ls + s, e: b.start + ls + e, md: null, align: tds[c].getAttribute('align') || '' });
+    }
+  }
+  return { table, cells };
+}
+
+// The cells stay part of the preview's one editing area (not editing hosts of their own), so a
+// selection can still run across cells and out of the table; a change to more than one cell is
+// refused by pbCellCompute.
+function pbMarkCells(b) {
+  b.table.classList.add('np-cells');
+  for (const c of b.cells) {
+    c.el.classList.add('np-cell');
+    c.md = pbMarkdownOf([...c.el.childNodes]);
+  }
+}
+
+/** The mapped cell holding node n, or null. */
+function pbCellOf(n) {
+  const el = n && (n.nodeType === 1 ? n : n.parentElement);
+  const cell = el && el.closest ? el.closest('td.np-cell, th.np-cell') : null;
+  return cell && preview.contains(cell) && pb ? cell : null;
+}
+
+/** Escapes each pipe that would end the cell (one not already escaped). */
+function pbEscapePipes(s) {
+  let out = '';
+  let bs = 0;
+  for (const ch of s) {
+    if (ch === '|' && bs % 2 === 0) out += '\\';
+    out += ch;
+    bs = ch === '\\' ? bs + 1 : 0;
+  }
+  return out;
+}
+
+/** The new table source parses as the same table with only cell ci changed: its token, or null. */
+function pbSameTable(src, b, ci) {
+  let toks;
+  try {
+    toks = marked_.lexer(src).filter((t) => t.type !== 'space');
+  } catch (e) {
+    return null;
+  }
+  const old = b.toks[0];
+  const t = toks[0];
+  if (toks.length !== 1 || t.type !== 'table' || t.header.length !== old.header.length || t.rows.length !== old.rows.length) return null;
+  if (JSON.stringify(t.align) !== JSON.stringify(old.align)) return null;
+  const a = [old.header, ...old.rows].flat();
+  const z = [t.header, ...t.rows].flat();
+  if (a.length !== z.length) return null;
+  for (let k = 0; k < a.length; k++) if (k !== ci && a[k].text !== z[k].text) return null;
+  return t;
+}
+
+/**
+ * An edit in a mapped table: { text, apply } for one cell, { none }, { refused }, or null when the
+ * table's structure changed (the block path handles that).
+ */
+function pbCellCompute(doc, b, nodes) {
+  const els = nodes.filter((n) => n.nodeType === 1);
+  if (els.length !== 1 || els[0] !== b.table || nodes.some((n) => n.nodeType === 3 && n.data.trim())) return null;
+  const now = [...b.table.rows].flatMap((r) => [...r.cells]);
+  if (now.length !== b.cells.length || now.some((el, i) => el !== b.cells[i].el || (el.getAttribute('align') || '') !== b.cells[i].align)) return null;
+  const changed = [];
+  for (const c of b.cells) {
+    let md = pbMarkdownOf([...c.el.childNodes]);
+    if (md.includes(' ') && !c.md.includes(' ')) md = md.replace(/ /g, ' ');
+    if (md !== c.md) changed.push([c, md]);
+  }
+  if (!changed.length) return { none: true };
+  if (changed.length > 1) return { refused: 'more than one table cell changed at once', at: b.start };
+  const [c, tNew] = changed[0];
+  if (/[\r\n]/.test(tNew)) return { refused: 'a table cell holds a single line', at: c.s };
+  const R = doc.content.slice(c.s, c.e);
+  const m = R ? pbMapEdit(R, c.md, tNew) : { a0: 0, b0: 0, mid: tNew };
+  if (!m) return { refused: 'the change could not be matched to the source exactly', at: c.s };
+  const cellNew = pbEscapePipes(R.slice(0, m.a0) + m.mid + R.slice(m.b0));
+  if (/[\r\n]/.test(cellNew)) return { refused: 'a table cell holds a single line', at: c.s };
+  const text = doc.content.slice(0, c.s) + cellNew + doc.content.slice(c.e);
+  const delta = cellNew.length - R.length;
+  const tok = pbSameTable(text.slice(b.start, b.end + delta), b, b.cells.indexOf(c));
+  if (!tok) return { refused: 'the change would alter the table structure', at: c.s };
+  return { text, apply: () => pbAfterCell(b, c, tNew, delta, text, tok) };
+}
+
+function pbAfterCell(b, c, md, delta, text, tok) {
+  const i = b.cells.indexOf(c);
+  c.e += delta;
+  c.md = md;
+  for (let k = i + 1; k < b.cells.length; k++) {
+    b.cells[k].s += delta;
+    b.cells[k].e += delta;
+  }
+  b.end += delta;
+  b.toks = [tok];
+  b.md = null;
+  b.pristine = b.nodes.map((n) => n.cloneNode(true));
+  const j = pb.blocks.indexOf(b);
+  for (let k = j + 1; k < pb.blocks.length; k++) {
+    pb.blocks[k].start += delta;
+    pb.blocks[k].end += delta;
+  }
+  pb.content = text;
+  pbStats.splices++;
+  pbStats.cells = (pbStats.cells || 0) + 1;
+}
+
 /* ---------- undo, caret, protected blocks ---------- */
 
 /** Where the caret is: { block index, text offset in it }, or null. */
@@ -745,6 +934,38 @@ function pbWire() {
       if (!cb || !cb.matches || !cb.matches('input[type="checkbox"]') || !preview.contains(cb)) return;
       cb.toggleAttribute('checked', cb.checked);
       pbTouch(cb);
+    },
+    true
+  );
+  // v2.4.2 (01): a mapped table cell takes one line of plain text. Paste goes in as text (several
+  // lines are refused); drag and drop, and line breaks, never reach the cell.
+  preview.addEventListener(
+    'paste',
+    (e) => {
+      if (!pbCellOf(e.target) || !e.clipboardData) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const t = (e.clipboardData.getData('text/plain') || '').replace(/\r?\n$/, '');
+      if (/[\r\n]/.test(t)) {
+        flashFindStatus('Not pasted: a table cell holds a single line. Use Edit in Source to paste several lines.', 6000);
+        return;
+      }
+      if (t) document.execCommand('insertText', false, t);
+    },
+    true
+  );
+  preview.addEventListener(
+    'beforeinput',
+    (e) => {
+      if (!pbCellOf(e.target)) return;
+      if (['insertParagraph', 'insertLineBreak', 'insertFromDrop', 'deleteByDrag', 'insertFromPasteAsQuotation'].includes(e.inputType)) e.preventDefault();
+    },
+    true
+  );
+  preview.addEventListener(
+    'drop',
+    (e) => {
+      if (pbCellOf(e.target)) e.preventDefault();
     },
     true
   );

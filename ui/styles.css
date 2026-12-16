@@ -3637,6 +3637,15 @@ body.vault-dragging.vault-drop-no * {
   outline-offset: 2px;
   cursor: default;
 }
+/* v2.4.2 (06): the selection held for the assistant while the focus is in the chat box. */
+::highlight(nmd-held) {
+  background-color: var(--selection);
+}
+/* v2.4.2 (01): a table edited cell by cell; each cell is its own editing host. */
+.preview table.np-cells .np-cell:focus {
+  outline: 1px solid color-mix(in srgb, var(--accent, #4a7dff) 60%, transparent);
+  outline-offset: -1px;
+}
 .preview .wikilink-live[contenteditable="false"] {
   cursor: pointer;
 }
@@ -4120,10 +4129,21 @@ body.ai-grip-dragging, body.ai-grip-dragging * { cursor: ns-resize !important; u
 .ai-cost { font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh); color: var(--fg-muted); margin-top: 4px; }
 .ai-usage-title { margin: 14px 0 4px; font-size: 13px; }
 /* v2.4.1 Keyword Aliases: a narrow keyword, a wide instruction, Remove. */
-.ai-alias-list { display: flex; flex-direction: column; gap: 6px; margin: 4px 0; }
+.ai-alias-list { display: flex; flex-direction: column; gap: 6px; margin: 4px 0; container-type: inline-size; min-width: 0; }
 .ai-alias-list:empty { display: none; }
-.ai-alias-row { display: grid; grid-template-columns: 9em minmax(0, 1fr) auto; gap: 6px; align-items: start; }
+/* v2.4.2 (NMD-241-11): every track may shrink (the keyword from 9em down to 5em, the instruction
+   to nothing, Remove to its own width), and where the three cannot fit side by side the row stacks:
+   keyword and Remove on the first line, the instruction under them at full width. DOM order (and
+   so keyboard order) is unchanged. */
+.ai-alias-row { display: grid; grid-template-columns: minmax(5em, 9em) minmax(0, 1fr) auto; gap: 6px; align-items: start; min-width: 0; }
 .ai-alias-row .ai-alias-kw, .ai-alias-row .ai-alias-in { width: 100%; min-width: 0; box-sizing: border-box; }
+.ai-alias-row .ai-alias-rm { white-space: nowrap; }
+@container (max-width: 24em) {
+  .ai-alias-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .ai-alias-row .ai-alias-kw { grid-column: 1; grid-row: 1; }
+  .ai-alias-row .ai-alias-rm { grid-column: 2; grid-row: 1; }
+  .ai-alias-row .ai-alias-in { grid-column: 1 / -1; grid-row: 2; }
+}
 .ai-alias-row .ai-alias-in { resize: vertical; min-height: 1.9em; font: inherit; }
 .ai-alias-row [aria-invalid='true'] { border-color: var(--danger); outline: 1px solid var(--danger); }
 .ai-alias-sent { font-size: var(--ai-meta-fs); line-height: var(--ai-meta-lh); color: var(--fg-muted); margin-top: 3px; max-width: 100%; }

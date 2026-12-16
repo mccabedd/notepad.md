@@ -336,7 +336,7 @@ try {
 
     # ================= Context from the effective text =================
     Mock-Reset
-    $r = J "$Q await fresh(); await typeMsg('sumdoc'); const x = acCtxRes(); const s = sum(); await enter(); return JSON.stringify([x.mode, /^Automatic: Sending/.test(s), nm()])"
+    $r = J "$Q await fresh(); await typeMsg('sumdoc'); const x = acCtxRes(); const s = sum(); await enter(); return JSON.stringify([x.mode, /^Automatic: \d+ sources? ready to send/.test(s), nm()])"
     T 'KA-11 Automatic context reads the expansion: an alias asking for the document attaches it' "$r doc=$(Body-Has 'ZQDOCB')" ($r -eq '["document",true,2]' -and (Body-Has 'ZQDOCB') -and @(Posts).Count -eq 1)
     Mock-Reset
     $r = J "$Q await fresh(); await typeMsg('findb'); const x = acCtxRes(); const k = acCtxAsk ? String(acCtxAsk()) : ''; await enter(); return JSON.stringify([x.mode, nm(), /Vault/.test(st()), k.startsWith('alias' + String.fromCharCode(0))])"

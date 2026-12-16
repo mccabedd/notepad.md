@@ -340,6 +340,21 @@ pub struct Proposal {
     /// v2.4.0 Stage 4A: a change to the memory file, bound to the grant it was made under;
     /// Apply checks the binding again (memory::edit_bound) and never applies it automatically.
     pub mem: Option<MemBind>,
+    /// v2.4.2 (NMD-241-10): where its block is in the reply (only for display).
+    pub block: Option<Fence>,
+}
+
+/// v2.4.2 (NMD-241-10): an accepted block's place in the finished reply, so the page can show the
+/// panel in place of exactly that block: its fence lines (0-based, the reply split at "\n"), the
+/// opening line as written and the reply's line count. The page checks all of it against the reply
+/// it shows and otherwise renders the reply whole. Display only: Apply never reads it.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Fence {
+    pub start: usize,
+    pub end: usize,
+    pub head: String,
+    pub lines: usize,
 }
 
 /// v2.3.0 Stage 3 corrective (011): the group a reply's proposals form when there are two or more.
@@ -372,6 +387,9 @@ pub struct Shown {
     /// v2.4.0 Stage 4A: a change to the memory file (the page explains Apply, then Save).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub memory: bool,
+    /// v2.4.2 (NMD-241-10): see `Fence`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block: Option<Fence>,
 }
 
 /// A block that was not accepted, and why (shown under the reply).
@@ -395,6 +413,7 @@ impl Proposal {
             intent: self.intent,
             group: self.group.as_ref().map(|g| g.id.clone()).unwrap_or_default(),
             memory: self.mem.is_some(),
+            block: self.block.clone(),
         }
     }
 }
@@ -407,6 +426,11 @@ struct Block {
     lines: Vec<String>,
     /// False: the reply ended inside it.
     closed: bool,
+    /// v2.4.2 (NMD-241-10): its opening and closing fence lines (0-based, split at "\n") and the
+    /// opening line as written: what lets the page hide exactly this block behind its panel.
+    at: usize,
+    end: usize,
+    head: String,
 }
 
 /// The fenced blocks whose language starts with "nmd-" (closing fence: the same character, at least
@@ -458,7 +482,7 @@ fn blocks(reply: &str) -> Vec<Block> {
         let closed = j < lines.len();
         if lang.starts_with("nmd-") {
             // An unclosed block is incomplete: it is refused, not guessed at.
-            out.push(Block { lang: lang.to_string(), arg: arg.to_string(), lines: body, closed });
+            out.push(Block { lang: lang.to_string(), arg: arg.to_string(), lines: body, closed, at: i, end: j, head: l.to_string() });
         }
         i = j + 1;
     }
@@ -705,6 +729,7 @@ pub fn parse_in(reply: &str, targets: &[Target], conversation: &str, intent: boo
     let mut out = Vec::new();
     let mut refused = Vec::new();
     let all = blocks(reply);
+    let n_lines = reply.split('\n').count();
     // v2.4.0 Stage 4A: under a memory edit grant the memory file is the only target, changed only
     // by FIND / REPLACE WITH blocks; a reply can't create notes or name another file.
     let memory_mode = memory || targets.iter().any(|t| t.mem.is_some());
@@ -718,6 +743,7 @@ pub fn parse_in(reply: &str, targets: &[Target], conversation: &str, intent: boo
         }
     }
     for b in all {
+        let fence = Some(Fence { start: b.at, end: b.end, head: b.head.clone(), lines: n_lines });
         let arg = b.arg.split_whitespace().next().unwrap_or("").to_string();
         let label = match b.lang.as_str() {
             "nmd-new" => "new note".to_string(),
@@ -765,6 +791,7 @@ pub fn parse_in(reply: &str, targets: &[Target], conversation: &str, intent: boo
                     after: text,
                     hunks,
                     intent,
+                    block: fence,
                 });
             }
             "nmd-edit" | "nmd-replace" => {
@@ -809,6 +836,7 @@ pub fn parse_in(reply: &str, targets: &[Target], conversation: &str, intent: boo
                         intent,
                         group: None,
                         mem: t.mem.clone(),
+                        block: fence,
                     }),
                     Err(reason) => refused.push(Refused { label, reason }),
                 }

@@ -337,7 +337,9 @@ try {
     $r = J "$PC await toInput(); await acCtxPrepare(); acCtx.open = true; acCtxRender(); await pause(200); const s = acCtx.comp && acCtx.comp.sources[0]; const m = document.querySelector('mark.ai-ctx-sel'); return JSON.stringify([acCtx.sel && acCtx.sel.text, s && s.selection, s && s.selLines, m ? m.textContent : null])"
     T 'C03 Focus moved to the chat box: the selection is kept and marked in the preview of what is sent (line 3)' $r ($r -eq '["salary table and home address","marked","line 3","salary table and home address"]')
     Mock-Reset
-    $r = J "$PC await newChat(); await webOff(); await setMode('document'); await selEd('salary table and home address'); await toInput(); const m = await ask('Explain the marked part @hello', false); return m.state"
+    # v2.4.2 (NMD-241-09): New Chat forgets the remembered selection, so the same range given back
+    # by the editor is not a new selection; a fresh selection (after a caret, as a click makes) is.
+    $r = J "$PC await newChat(); await webOff(); await setMode('document'); await unselEd(); await selEd('salary table and home address'); await toInput(); const m = await ask('Explain the marked part @hello', false); return m.state"
     $b = Last-Body
     T 'C04 Current document with a selection: the whole document is sent once, the selection marked in it (not duplicated)' "$r sel=$(Count $b.Raw 'salary table and home address') start=$(Count $b.Raw '<<<SELECTION START') end=$(Count $b.Raw '<<<SELECTION END') tail=$($b.Raw.Contains('ZQDOCB'))" ($r -eq 'complete' -and (Count $b.Raw 'salary table and home address') -eq 1 -and (Count $b.Raw '<<<SELECTION START') -eq 1 -and (Count $b.Raw '<<<SELECTION END') -eq 1 -and $b.Raw.Contains('ZQDOCB'))
     Mock-Reset
@@ -360,6 +362,10 @@ try {
     $o = $r | ConvertFrom-Json
     T 'C09 Preview mode: a unique selection is placed exactly (document offsets)' $r ($o[0] -eq $true -and $o[2] -eq 'home address' -and $o[3] -eq $true -and $o[4] -match '^\[\d+,\d+\]$')
     T 'C09 Preview mode: a selection that occurs twice is not marked, and the preview says why' $r ($o[1] -eq $true -and $o[5] -eq 'ZQTWICE' -and $o[6] -eq -1 -and $o[7] -eq $false -and $o[8] -match 'placed exactly' -and $o[9] -eq '')
+    # v2.4.2 (NMD-241-06): a unique Preview selection stays visible (a passive highlight) while the
+    # assistant's input has focus, and is cleared when the selection is cleared.
+    $r = J "$PC setLayoutMode('preview-only'); await pause(700); const w = document.createTreeWalker(preview, NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode()) && !n.data.includes('home address')); const i = n.data.indexOf('home address'); preview.focus(); const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + 12); getSelection().removeAllRanges(); getSelection().addRange(r); await pause(700); await toInput(); await pause(200); const h = CSS.highlights.get('nmd-held'); const a = [!!h, h ? [...h][0].toString() : '', document.activeElement === E('ai-input')]; acCtxClearSel(); await pause(100); return JSON.stringify([...a, CSS.highlights.has('nmd-held')])"
+    T 'C09b Preview mode: the selection held for the assistant stays highlighted while you type; cleared with it' $r ($r -eq '[true,"home address",true,false]')
     $r = J "$PC setLayoutMode('split-ep'); await pause(700); const i = await selEd('ZQDOCB tail'); const it = acCtxItems().items[0]; await toInput(); await acCtxPrepare(); const s = acCtx.comp.sources[0]; return JSON.stringify([JSON.stringify(it.sel) === JSON.stringify([i, i + 11]), s.selection, s.selLines])"
     T 'C10 Split mode: an editor selection maps to its exact position (line 7)' $r ($r -eq '[true,"marked","line 7"]')
     $r = J "$PC setLayoutMode('$layout0'); await pause(500); acCtxSetMode('selection'); await pause(300); const a = [acCtx.mode, acCtx.selOnly, acCtxPickKey(), acCtxScopeMode()]; await selOnly(false); await setMode('none'); openSettings(); showSettingsTab('ai'); await pause(300); const o = [...E('ai-context').options].map(x => x.value + '=' + x.text).join('|'); closeSettings(); await pause(200); return JSON.stringify([...a, o])"

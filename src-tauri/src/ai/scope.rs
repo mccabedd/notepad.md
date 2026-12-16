@@ -39,6 +39,8 @@ pub const WEB_TURNS: usize = 16;
 /// And at most this much of their text (UTF-8 bytes).
 pub const WEB_TEXT_BYTES: usize = 8 * 1024;
 const MAX_TABS: usize = 16;
+/// v2.4.2: open tabs an Open Tabs question may scan (the most items a request may carry).
+pub const MAX_SCAN_TABS: usize = 64;
 
 /// v2.4.0 Stage 1: `mixed` is an explicitly authorized combination (CTX-07): editor documents
 /// (distinct tabs), at most one selection-bearing current-document source, and Vault sources,
@@ -68,6 +70,12 @@ pub struct Scope {
     /// relevant memory excerpt to go with it. The excerpt goes only with the consent the preview
     /// offered for it (memory_confirmed: web_memory_key). Never without a web search.
     pub web_memory: bool,
+    /// v2.4.2 (NMD-241-03): Open Tabs with a question: what to look for. Every open tab the page
+    /// could send is scanned and only the best matches go, as excerpts.
+    pub query: String,
+    /// v2.4.2: tabs open in the window when it was prepared (the scan is complete only when every
+    /// one of them was sent in full).
+    pub open: usize,
 }
 
 pub fn web_allowed(mode: &str) -> bool {
@@ -99,7 +107,8 @@ pub fn check(scope: &Scope, items: &[ItemIn], web: bool) -> Result<(), String> {
         }
         "tabs" => {
             let mut seen = std::collections::HashSet::new();
-            items.len() <= MAX_TABS && items.iter().all(|i| editor(i, "document") && i.sel.is_none() && context::is_tab_id(&i.reference) && seen.insert(i.reference.clone()))
+            let max = if scope.query.is_empty() { MAX_TABS } else { MAX_SCAN_TABS };
+            items.len() <= max && scope.query.len() <= context::MAX_QUERY_CHARS * 4 && items.iter().all(|i| editor(i, "document") && i.sel.is_none() && context::is_tab_id(&i.reference) && seen.insert(i.reference.clone()))
         }
         "mixed" => mixed_ok(scope, items),
         _ => items.len() <= context::MAX_SOURCES && items.iter().all(|i| i.kind == "vault"),
@@ -430,7 +439,7 @@ pub fn own_class(scope: &Scope, comp: &context::Composition) -> Class {
     let sources: Vec<&context::Prepared> = comp.sources.iter().filter(|s| !(scope.web_memory && s.kind == "memory")).collect();
     let editor = sources.iter().all(|s| s.kind == "editor" && !s.memory);
     match (scope.mode.as_str(), sources.as_slice()) {
-        (_, []) => Class::None,
+        (_, []) if comp.coverage.is_none() => Class::None,
         ("document", [s]) if editor => Class::Doc(doc_key(&s.fid, &s.reference)),
         ("selection", [s]) if editor => {
             let d = doc_key(&s.fid, &s.reference);

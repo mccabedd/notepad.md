@@ -28,6 +28,11 @@
 
 const AC_CTX_PREVIEW_MS = 250;
 const AC_CTX_MAX_CHARS = 32768; // per editor snapshot sent for preparing (more than a source can hold)
+// v2.4.2 (NMD-241-03): an Open Tabs question scans every open tab's current text (up to these
+// limits; past them the scan is partial and the framing says so); only the best matches go.
+const AC_CTX_SCAN_TABS = 64;
+const AC_CTX_SCAN_CHARS = 1048576;
+const AC_CTX_SCAN_TOTAL = 8388608;
 const AC_CTX_MAX_TABS = 16;
 const AC_CTX_MAX_FILES = 8;
 const AC_CTX_LIMIT = 64 * 1024;
@@ -129,12 +134,16 @@ const AC_I_NEG = /\b(?:don't|dont|do not|doesn't|does not|never|without|no need 
 const AC_I_ACT = /\b(?:summari[sz]e|summary|tl;?dr|explain|review|proof ?read|re-?write|rephrase|reword|paraphrase|translate|check|fix|correct|improve|edit|shorten|condense|expand|elaborate|analy[sz]e|critique|outline|extract|list|find|quote|compare|read|look|go over|go through|tell me|describe|simplify|clarify|continue|finish|polish|tighten|reformat|format|grade|assess|evaluate|use|using|search|answer|mean|means|say|says|said|make|turn|convert|cut|trim|split|count)\b/;
 const AC_I_WH = /^(?:what|what's|whats|who|whom|whose|when|where|why|which|how many|how much|is|are|does|do|did|can|could|would|will|should)\b/;
 // Questions about the app, not about a document, unless the document is linked by a preposition.
-const AC_I_HELP = /\bhow (?:do|can|could|would|should) (?:i|you|we)\b|\bhow to\b|\bis there a way\b|\bshortcut\b|\bkeyboard\b|\bmenu\b|\bsettings?\b|\bthe app\b/;
+const AC_I_HELP = /\bhow (?:do|can|could|would|should) (?:i|you|we)\b|\bhow to\b|\bis there a way\b|\bshortcut\b|\bkeyboard\b|\bmenu\b|\bthe app\b/;
+// v2.4.2 (NMD-241-02): "settings" alone is a weak marker: a search or containment question about
+// a named scope ("which open documents mention registry settings") is not a question about the app.
+const AC_I_HELP_WEAK = /\bsettings?\b/;
+const AC_I_CONTAIN = /\b(?:contains?|containing|mention(?:s|ed|ing)?|search(?:es|ing)?|find|look(?:ing)? for|which of|refer(?:s|ring)? to|info(?:rmation)? (?:about|on|regarding)|anything|everything)\b/;
 const AC_I_LINK = /\b(?:in|from|of|on|about|based on|according to|within|across|inside|throughout|regarding|using|with)\s+$/;
 const AC_I_REFS = [
   ['sel', /\b(?:(?:the |my |this |that )?(?:selected|highlighted|marked) (?:text|part|bit|lines?|paragraphs?|passage|section|words?|sentences?)|(?:the|my|this|current) selection|what i(?:'ve| have)? (?:just )?(?:selected|highlighted|marked)|(?:the )?(?:text|part|bit|passage|lines?|paragraph) (?:that )?i(?:'ve| have)? (?:just )?(?:selected|highlighted|marked))\b/g],
   ['doc', /\b(?:(?:this|the current|the active|my current|the open|this open|current|active) (?:document|doc|note|file|page|draft|text|tab|article|essay|chapter|post|piece)|(?:the|my) (?:document|doc|note|draft|essay|article|chapter)|what i(?:'m| am) (?:writing|editing|working on)|(?:the )?(?:whole|entire|full) (?:document|doc|note|file|text|draft))\b/g],
-  ['tabs', /\b(?:(?:my |the |all |all my |all the |all of my |all of the )?(?:open|opened) (?:tabs|documents|docs|files|notes)|(?:all|every|each)(?: of)?(?: my| the)? tabs?|(?:my|the) other tabs?|across (?:my |the |all )?tabs)\b/g],
+  ['tabs', /\b(?:(?:my |the |all |all my |all the |all of my |all of the )?(?:(?:currently|presently) )?(?:open|opened) (?:(?:document|doc|note|file|editor) )?(?:tabs|documents|docs|files|notes)|(?:documents|docs|files|notes|tabs) (?:that are |i have |i've got )?(?:currently |presently )?open\b|(?:all|every|each)(?: of)?(?: my| the)? tabs?|(?:my|the) other tabs?|across (?:my |the |all )?tabs)\b/g],
   ['vault', /\b(?:(?:my|the|our) vault|vault|(?:my|our|all my|all of my) (?:notes|knowledge base|notebooks?|archive|journal)|(?:the|my) notes (?:folder|library))\b/g],
 ];
 // "this", "it"... on their own (not "this week"), as what an action is about.
@@ -242,18 +251,28 @@ function acINorm(text) {
  * name. Conversational scaffolding is taken off conservatively (articles, "notes about"). When
  * nothing useful is left, or there are two candidates, it asks instead of guessing.
  */
-const AC_VQ_HOLDER = String.raw`(?:(?:my|the|our|all(?: of)? my)\s+(?:vault|notes?|knowledge base|notebooks?|archive|journal)(?:\s+(?:folder|library))?|vault)`;
-const AC_VQ_CUE = new RegExp(String.raw`\b(?:about|regarding|concerning|mentioning|mentions?|that mentions?|related to|to do with|named|called|titled|tagged|containing|that contains?|with the (?:words?|phrases?|names?|terms?))\s+`, 'iu');
+// v2.4.2 (NMD-241-02/08): one query extraction for the Vault and for open tabs: where to look
+// is either one (only one of them is ever named in a message that is searched).
+const AC_VQ_TABS = String.raw`(?:(?:my|the|all|all(?: of)? (?:my|the))\s+)?(?:(?:currently|presently)\s+)?(?:open|opened)\s+(?:(?:document|doc|note|file|editor)\s+)?(?:tabs|documents|docs|files|notes)|(?:all|every|each)(?:\s+of)?(?:\s+(?:my|the))?\s+tabs?|(?:my|the)\s+other\s+tabs?`;
+const AC_VQ_HOLDER = String.raw`(?:(?:my|the|our|all(?: of)? my)\s+(?:vault|notes?|knowledge base|notebooks?|archive|journal)(?:\s+(?:folder|library))?|vault|${AC_VQ_TABS})`;
+const AC_VQ_CUE = new RegExp(String.raw`\b(?:about|regarding|concerning|mentioning|mentions?|that mentions?|related to|to do with|named|called|titled|tagged|containing|that contains?|contains?|with the (?:words?|phrases?|names?|terms?))\s+`, 'iu');
 const AC_VQ_SOFT = new RegExp(String.raw`\b(?:(?:search|searching|look|looking|find|check|scan|dig|hunt|grep)(?:\s+(?:in|through|across|inside|within))?(?:\s+${AC_VQ_HOLDER})?\s+for|${AC_VQ_HOLDER}(?:\s+(?:notes?|files?|entries))?\s+(?:for|on))\s+`, 'iu');
 const AC_VQ_TAIL = new RegExp(String.raw`\s*,?\s*\b(?:in|from|across|within|inside|throughout|through|using|of|according to)\s+${AC_VQ_HOLDER}\b[\s\S]*$`, 'iu');
 const AC_VQ_LEAD = /^(?:(?:the|a|an|my|our|your|any|some|all|every|each|of|these|those)\s+)+/iu;
-const AC_VQ_FILLER = /^(?:(?:the|a|an|my|our|any|all|some|every)\s+)?(?:notes?|files?|documents?|docs|entries|entry|pages?|anything|everything|something|stuff|things|info(?:rmation)?|mentions?|references?|text|whatever)\s+(?:about|on|regarding|for|mentioning|that mentions?|with|of|related to|concerning|named|called|titled|containing|that contains?)\s+/iu;
+const AC_VQ_FILLER = /^(?:(?:the|a|an|my|our|any|all|some|every)\s+)?(?:notes?|files?|documents?|docs|entries|entry|pages?|anything|everything|something|stuff|things|info(?:rmation)?|mentions?|references?|text|whatever)\s+(?:about|on|regarding|for|mentioning|that mentions?|with|of|related to|concerning|named|called|titled|containing|that contains?)\s+|^(?:anything|everything|something|any(?:\s+info(?:rmation)?)?|info(?:rmation)?)\s+(?=\S)/iu;
 const AC_VQ_EMPTY = /^(?:it|this|that|these|those|them|they|anything|everything|something|nothing|stuff|things?|notes?|files?|info(?:rmation)?|me|us|you|here|there|vault|what|which|who|how|why|when|where|now|today)$/iu;
 const AC_VQ_STOP = new Set(['i', "i'm", "i've", "i'd", "i'll", 'vault', 'my', 'the', 'what', 'who', 'when', 'where', 'why', 'how', 'which', 'please', 'can', 'could', 'would', 'should', 'did', 'do', 'does', 'is', 'are', 'search', 'find', 'check', 'look', 'tell', 'show', 'list', 'summarize', 'summarise', 'notes', 'note', 'ok', 'okay', 'thanks', 'hi', 'hello', 'and', 'or', 'but', 'in', 'on', 'for', 'about']);
 const AC_VQ_ASK = 'What should I look for in your Vault? Name a word or a short phrase (in quotes for an exact one), a #tag, or a property such as status:done.';
 const AC_VQ_TWO = 'Your message names more than one thing to look for. A Vault search looks for one phrase at a time: put the one you mean in quotes.';
 const AC_VQ_LONG = 'That is too long to look for as one phrase in your Vault. Name a word or a short phrase (in quotes for an exact one).';
 const AC_VQ_MAX_WORDS = 6;
+const AC_VQ_FILE = /^[^"\n]*[^\s."\\/]\.(?:md|markdown|mdown|mkd|txt)$/iu;
+
+/** A query as shown to the user: one quoted phrase without its quotes. */
+function acVqShow(q) {
+  const m = /^"((?:[^"\\]|\\.)*)"$/.exec(String(q || ''));
+  return m ? m[1].replace(/\\(.)/g, '$1') : String(q || '');
+}
 
 function acVqTrim(s) {
   return String(s || '')
@@ -269,25 +288,34 @@ function acVaultQuery(text) {
     if (u.length > 1) return { note: AC_VQ_TWO };
     return u.length ? { query: as(list[0]) } : null;
   };
+  // v2.4.2 (NMD-241-08): quote spans are parsed once and protected: clauses, cues and follow-up
+  // instructions are found in the text outside them, so a quoted file name or version with a
+  // period ("7.3.0.41978", "Bundles.md") is never split or compared against a cut-off part.
   const quoted = [];
-  for (const m of raw.matchAll(/"([^"\n]+)"|“([^”\n]+)”|«([^»\n]+)»|`([^`\n]+)`|(?:^|[\s(])'([^'\n]{1,200})'(?=[\s.,!?;:)]|$)|(?:^|[\s(])‘([^’\n]{1,200})’(?=[\s.,!?;:)]|$)/gu)) {
-    const q = acVqTrim(m.slice(1).find((x) => x !== undefined));
+  const spans = [];
+  const masked = raw.replace(/"([^"\n]+)"|“([^”\n]+)”|«([^»\n]+)»|`([^`\n]+)`|(^|[\s(])'([^'\n]{1,200})'(?=[\s.,!?;:)]|$)|(^|[\s(])‘([^’\n]{1,200})’(?=[\s.,!?;:)]|$)/gu, (m, a, b, c, d, lead1, e, lead2, f) => {
+    const inner = [a, b, c, d, e, f].find((x) => x !== undefined);
+    const q = acVqTrim(inner);
     if (q) quoted.push(q);
-  }
+    spans.push(q || '');
+    return (lead1 || lead2 || '') + '\uE000' + (spans.length - 1) + '\uE001';
+  });
+  const unmask = (s) => s.replace(/\uE000(\d+)\uE001/g, (_, i) => '"' + spans[+i] + '"');
   // The object of the request, in each clause that asks it: two different ones ("search for the
   // budget. Actually, search for budget 2025 instead.") are asked about, never guessed. Worked
   // out before any candidate (filter, quoted phrase, tag, file name) is taken, so a later clause
   // that redirects the search always holds it (Codex Stage 2 review 1, rounds 1-2).
   const objs = [];
   for (const re of [AC_VQ_CUE, AC_VQ_SOFT]) {
-    for (const cue of raw.matchAll(new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g'))) {
-      let obj = raw.slice(cue.index + cue[0].length);
-      obj = obj.split(/[.?!;\n]|,\s*(?:and|then|but|so)\b|\s+@\S|\s+(?:and then|and (?:summari[sz]e|tell|list|explain|give|show|write|draft|compare|make)|so (?:that|i)|because)\b/iu)[0];
-      obj = obj.replace(AC_VQ_TAIL, '');
+    for (const cue of masked.matchAll(new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g'))) {
+      let obj = masked.slice(cue.index + cue[0].length);
+      // A sentence ends at a period followed by a space (or the end): "7.3" and "notes.md" stay whole.
+      obj = obj.split(/[.?!](?=\s|$)|[;\n]|,\s*(?:and|then|but|so)\b|\s+@\S|\s+(?:and then|and (?:summari[sz]e|tell|list|explain|give|show|write|draft|compare|make|identify|find|answer|say|describe)|so (?:that|i)|because)\b/iu)[0];
+      obj = unmask(obj.replace(AC_VQ_TAIL, ''));
       for (let k = 0; k < 3; k++) obj = acVqTrim(obj.replace(AC_VQ_FILLER, '').replace(AC_VQ_LEAD, ''));
       obj = obj.replace(/\s+(?:please|pls|for me|again|too|as well|there|in there|in it|instead)$/iu, '');
       // "garden notes": the notes are where to look, not words in them.
-      obj = acVqTrim(obj.replace(/\s+(?:notes?|files?|entries|pages?|documents?|docs?)$/iu, ''));
+      obj = acVqTrim(obj.replace(/\s+(?:notes?|files?|entries|pages?|documents?|docs?)$/iu, '').replace(/\s+related$/iu, ''));
       if (AC_VQ_EMPTY.test(obj)) obj = '';
       if (obj && !objs.some((o) => o.at === cue.index)) objs.push({ at: cue.index, obj });
     }
@@ -313,11 +341,13 @@ function acVaultQuery(text) {
     if (free.length > 1) return { note: AC_VQ_TWO };
     return { query: (filters.join(' ') + (free.length ? ' "' + free[0].replace(/["\\]/g, '\\$&') + '"' : '')).slice(0, 500) };
   }
-  // A quoted phrase is literal: quoted again for the Vault's parser when it holds a colon, so
-  // "status:done" is looked for as text, never read as a property filter.
-  const lit = (s) => (s.includes(':') ? '"' + s.replace(/["\\]/g, '\\$&') + '"' : s);
+  // A quoted phrase is literal: v2.4.2 sends it quoted, so the search matches it exactly (and
+  // "status:done" is looked for as text, never read as a property filter). A quoted complete
+  // file name is looked up by name (NMD-241-08).
+  const lit = (s) => '"' + s.replace(/["\\]/g, '\\$&') + '"';
   const pick = (r, ok) => (r && r.query !== undefined && !ok ? { note: AC_VQ_TWO } : r);
   const q = pick(one(quoted, lit), within(quoted[0]));
+  if (q && q.query !== undefined && AC_VQ_FILE.test(quoted[0]) && !/[*?<>|]/.test(quoted[0])) return { query: quoted[0].split(/[\\/]/).pop(), byName: true };
   if (q) return q;
   const tags = [...raw.matchAll(/(?:^|[\s(,])(#[\p{L}\p{N}_][\p{L}\p{N}_/\-]*)/gu)].map((m) => m[1]).filter((t) => /\p{L}/u.test(t));
   const t = pick(one(tags, (s) => s), within(tags[0]));
@@ -362,7 +392,7 @@ function acIntent(text, env) {
   for (const raw of t.split(AC_I_SPLIT)) {
     const c = (raw || '').replace(AC_I_NOTNEG, ' ').trim();
     if (!c) continue;
-    const help = AC_I_HELP.test(c);
+    const help = AC_I_HELP.test(c) || (AC_I_HELP_WEAK.test(c) && !AC_I_CONTAIN.test(c));
     const act = AC_I_ACT.test(c);
     const wh = AC_I_WH.test(c);
     const selAt = []; // where each selection mention in this clause ends
@@ -385,7 +415,15 @@ function acIntent(text, env) {
   }
   if (pos.sel && !env.sel) return { mode: 'selection', blocked: true, why: 'selection-missing', note: 'This message asks about selected text, and no text is selected in the current document. Select it, or choose a context.' };
   if (pos.tabs && pos.vault) return { mode: 'none', blocked: true, why: 'ambiguous', note: 'This message names both your open tabs and your Vault. Choose one context for it.' };
-  if (pos.tabs) return { mode: 'tabs', why: 'tabs' };
+  if (pos.tabs) {
+    // v2.4.2 (NMD-241-02): a search or containment question about the open tabs searches all of
+    // them (same query extraction as the Vault); any other request about them is as before.
+    if (AC_I_CONTAIN.test(t)) {
+      const q = acVaultQuery(text);
+      if (q.query && !q.byName) return { mode: 'tabs', why: 'tabs', query: q.query };
+    }
+    return { mode: 'tabs', why: 'tabs' };
+  }
   const ed = pos.sel ? (pos.doc ? 'document' : 'selection') : pos.doc ? 'document' : '';
   if (ed && !env.doc) return { mode: ed, blocked: true, why: 'no-document', note: 'No document is open.' };
   if (pos.vault) {
@@ -528,7 +566,54 @@ function acCtxAdmitted() {
 /** Another conversation is shown (or a new one): the draft's grants end. */
 function acCtxConvChanged() {
   if (typeof aiChat === 'undefined' || !aiChat.on) return;
-  acCtxDraft();
+  acCtxAbandonDraft();
+}
+
+/** v2.4.2 (NMD-241-09): the draft being written is abandoned (New Chat, another conversation from
+ *  history). Every derived state goes at once, before anything is worked out again: a preparation
+ *  or search still on its way is invalidated (its result, error or seal is dropped when it comes),
+ *  the timers are cancelled, and the composition shown, its seal, removals, chosen files, memory
+ *  consent, the Vault search, notes and the remembered selection are reset; the picker goes back
+ *  to Settings' default. Provider, model, Custom Instructions, aliases, memory settings and the
+ *  Web preference are settings and stay. The message box is the caller's (New Chat clears it). */
+function acCtxAbandonDraft() {
+  acCtx.seq++;
+  clearTimeout(acCtx.timer);
+  acCtx.timer = 0;
+  acCtx.draft = acCtxNewDraft();
+  acCtxDropSearch();
+  acCtx.search.query = '';
+  acCtx.search.byName = false;
+  acCtx.search.auto = false;
+  acCtx.files = [];
+  acCtx.root = '';
+  acCtx.manual = false;
+  acCtx.open = false;
+  acCtx.stale = false;
+  acCtx.note = '';
+  acCtx.prep = '';
+  acCtx.prepAt = 0;
+  acCtx.shownScope = null;
+  acCtxClearSel();
+  acCtxApplyBase();
+  acCtxSchedule();
+  acCtxRender();
+}
+
+/** v2.4.2 (NMD-241-09): the message was typed in or replaced. What was shown for the old text no
+ *  longer stands: a preparation on its way is dropped and the composition, its seal and the send
+ *  eligibility it gave are set aside at once; the new text is worked out after the usual pause.
+ *  Choices made for this draft (the picker, removals, chosen files) stay, checked again. */
+function acCtxInputChanged() {
+  acCtx.seq++;
+  if (acCtx.comp || acCtx.shownKey) {
+    acCtx.comp = null;
+    acCtx.prep = '';
+    acCtx.shownKey = '';
+    acCtx.shownItems = [];
+    acCtx.stale = true;
+  }
+  if (acCtx.mode !== 'none') acCtxSchedule();
   acCtxRender();
 }
 
@@ -546,6 +631,12 @@ function acCtxRes() {
     r = mi ? acMemRes(mi) : acIntent(acCtxDraftText(), { sel: !!acCtxSelection(d), doc: !!d, turns: acCtxHasTurns() });
     r.auto = true;
     r.selOnly = r.mode === 'selection';
+  }
+  // v2.4.2 (NMD-241-03): Open tabs picked in the composer scans them as Automatic does when the
+  // message asks what they contain.
+  if (r.mode === 'tabs' && !r.auto && AC_I_CONTAIN.test(acINorm(acCtxDraftText()))) {
+    const q = acVaultQuery(acCtxDraftText());
+    if (q.query && !q.byName) r.query = q.query;
   }
   r.scopeMode = r.mode === 'document' && r.selOnly ? 'selection' : r.mode;
   return r;
@@ -621,6 +712,8 @@ function acCtxClearSel() {
   const d = typeof getActive === 'function' ? getActive() : null;
   if (d && editor.selectionEnd > editor.selectionStart) acCtx.heldAt[d.id] = editor.selectionStart + ':' + editor.selectionEnd;
   acCtx.sel = { doc: null, text: '', start: -1, end: -1, content: null };
+  acHeld = null;
+  acHeldPaint();
   // The editor keeps its (now hidden) selection: it is not read again until a new selection is
   // made in the document.
   acCtx.held = true;
@@ -665,6 +758,7 @@ function acCtxCapture() {
     const ok = en > st && content.slice(st, en) === text;
     acCtx.sel = { doc: d.id, text, start: ok ? st : -1, end: ok ? en : -1, content };
     acCtx.surface = 'editor';
+    acHeld = null;
   } else if ((inPreview || ps) && pvVisible) {
     acCtx.held = false;
     acCtx.heldAt = {};
@@ -672,7 +766,39 @@ function acCtxCapture() {
     const at = text ? acCtxPlace(content, text) : -1;
     acCtx.sel = { doc: d.id, text, start: at, end: at < 0 ? -1 : at + text.length, content };
     acCtx.surface = 'preview';
+    acHeld = ps && text ? { range: ps.getRangeAt(0).cloneRange(), doc: d.id, text, content } : null;
   }
+}
+
+/* v2.4.2 (NMD-241-06): the held selection stays visible while the focus is in the assistant.
+ * CodeMirror draws its own selection when it does not have the focus. The preview's selection is
+ * the page's, which the chat box takes over, so the range captured there is painted as a CSS
+ * highlight: no markup in the preview (nothing editable, copied or written back), never a grant
+ * (the capture above stays the only authority), shown only while that capture is still valid, its
+ * nodes are still in the preview (a new render drops it) and the preview is shown. */
+let acHeld = null;
+
+function acHeldPaint() {
+  if (typeof CSS === 'undefined' || !CSS.highlights || typeof Highlight === 'undefined') return;
+  const h = acHeld;
+  const d = h && typeof getActive === 'function' ? getActive() : null;
+  const a = document.activeElement;
+  const inPreview = a === preview || (a && preview.contains(a));
+  const ok =
+    !!d &&
+    h.doc === d.id &&
+    acCtx.surface === 'preview' &&
+    acCtx.sel.text === h.text &&
+    h.content === acCtxDocText(d) &&
+    !!acCtxSelection(d) &&
+    h.range.startContainer.isConnected &&
+    h.range.endContainer.isConnected &&
+    preview.contains(h.range.commonAncestorContainer) &&
+    (typeof layoutMode === 'undefined' || layoutMode !== 'edit-only') &&
+    !inPreview &&
+    !acCtxPreviewSel();
+  if (ok) CSS.highlights.set('nmd-held', new Highlight(h.range));
+  else CSS.highlights.delete('nmd-held');
 }
 
 /** The selection in the active document, while it is still valid: the same tab, text not blank,
@@ -711,6 +837,7 @@ function acCtxItems() {
   // v2.4.0 Stage 4B (WEB-01): with a web search, memory goes only when this draft asks for it.
   const webMem = !r.blocked && !res.memEdit && acCtxWebMemOn();
   r.scope = { mode: res.scopeMode, doc: d && ['document', 'selection', 'mixed'].includes(res.scopeMode) ? d.id : '', auto: !!res.auto, memoryConfirmed: acCtxDraft().memoryOk || '', memoryEdit: !!res.memEdit, webMemory: webMem };
+  if (r.scan) Object.assign(r.scope, r.scan);
   // v2.4.0 Stage 3: memory goes with the message (the backend picks the excerpts for its text),
   // unless No context is picked, it is a web search, it was left out of this draft, or the
   // message waits for something else.
@@ -778,7 +905,26 @@ function acCtxVaultWait(res, v) {
   const q = acCtx.search;
   if (!settings.vaultRoot) return 'This message asks about your Vault, and no Vault folder is open. Open one, or choose another context.';
   if (v.mine && (q.running || q.done)) return q.note;
-  return 'Searching your Vault for \u201c' + (res.query || q.query) + '\u201d\u2026';
+  return 'Searching your Vault for \u201c' + acVqShow(res.query || q.query) + '\u201d\u2026';
+}
+
+/** v2.4.2 (NMD-241-03): every open tab (current tab first) with its current text, for the
+ *  backend to rank; a tab cut to the limits is marked, so the scan reads as partial. Never with
+ *  write access to the whole text (aeAttachFull skips scan items). */
+function acCtxScanTabs(order, query) {
+  let room = AC_CTX_SCAN_TOTAL;
+  const items = [];
+  for (const x of order.slice(0, AC_CTX_SCAN_TABS)) {
+    const t = String(acCtxDocText(x) || '');
+    if (room <= 0 && t.length) break;
+    const it = acCtxEditorItem(x, 'document', '');
+    it.text = acCtxCut(t, Math.min(AC_CTX_SCAN_CHARS, room));
+    it.clipped = it.text.length < t.length;
+    it.scan = true;
+    room -= it.text.length;
+    items.push(it);
+  }
+  return { items, note: '', scan: { query: String(query).slice(0, 500), open: order.length } };
 }
 
 function acCtxItemsFor(res) {
@@ -791,6 +937,7 @@ function acCtxItemsFor(res) {
       return acCtxEditorFor(d, true);
     case 'tabs': {
       const order = d ? [d, ...docs.filter((x) => x !== d)] : docs.slice();
+      if (res.query) return acCtxScanTabs(order, res.query);
       const items = order.slice(0, AC_CTX_MAX_TABS).map((x) => acCtxEditorItem(x, 'document', acCtxDocText(x)));
       const more = order.length - items.length;
       return { items, note: more > 0 ? more + ' more tab' + (more === 1 ? ' is' : 's are') + ' not offered (only 8 sources fit).' : '' };
@@ -833,7 +980,7 @@ function acCtxItemsForScope(last) {
   const vault = last.items.filter((it) => it.kind === 'vault');
   let r;
   if (mode === 'document' || mode === 'selection') r = acCtxEditorFor(d, mode === 'selection');
-  else if (mode === 'tabs') r = acCtxItemsFor({ mode: 'tabs' });
+  else if (mode === 'tabs') r = acCtxItemsFor({ mode: 'tabs', query: last.scope && typeof last.scope.query === 'string' ? last.scope.query : '' });
   else if (mode === 'vaultFiles' || mode === 'vaultSearch') r = { items: vault };
   else if (mode === 'mixed') {
     const ed = last.items.find((it) => it.kind === 'editor');
@@ -851,7 +998,7 @@ function acCtxItemsForScope(last) {
   return {
     items,
     blocked: !!r.blocked,
-    scope: { mode, doc: d && ['document', 'selection', 'mixed'].includes(mode) ? d.id : '', auto: !!ls.auto, memoryConfirmed: typeof ls.memoryConfirmed === 'string' ? ls.memoryConfirmed : '', memoryEdit: !!ls.memoryEdit, webMemory: !!ls.webMemory },
+    scope: { mode, doc: d && ['document', 'selection', 'mixed'].includes(mode) ? d.id : '', auto: !!ls.auto, memoryConfirmed: typeof ls.memoryConfirmed === 'string' ? ls.memoryConfirmed : '', memoryEdit: !!ls.memoryEdit, webMemory: !!ls.webMemory, ...(r.scan || {}) },
   };
 }
 
@@ -902,6 +1049,7 @@ async function acCtxPrepare() {
     }
   }
   if (seq !== acCtx.seq) return false;
+  acCtx.stale = false;
   acCtx.comp = comp;
   acCtx.prep = (comp && comp.prep) || '';
   acCtx.prepAt = Date.now();
@@ -1008,7 +1156,7 @@ function acCtxTags(s) {
   const t = [];
   if (s.kind === 'memory') t.push('memory excerpt (saved file)');
   else if (s.kind === 'vault') t.push(s.part === 'excerpt' ? 'excerpt' : 'Vault file');
-  else t.push(s.part === 'selection' ? 'selected text only' : 'document');
+  else t.push(s.part === 'selection' ? 'selected text only' : s.part === 'excerpt' ? 'excerpt' : 'document');
   if (s.memory && s.kind !== 'memory') t.push('your memory file');
   if (s.partial) t.push('partial search: other notes may also match');
   if (s.hidden) t.push('hidden folder');
@@ -1017,6 +1165,16 @@ function acCtxTags(s) {
   if (s.selection === 'marked') t.push('selection marked (' + s.selLines + ')');
   if (s.selection === 'cut') t.push('selection not marked: it is in the part cut off');
   return t;
+}
+
+/** v2.4.2 (NMD-241-03/04): what an Open Tabs scan covered, as the preview states it. */
+function acCtxCoverage(c, lead) {
+  const v = c && c.coverage;
+  if (!v || v.kind !== 'tabs') return '';
+  const what = '\u201c' + acVqShow(v.query) + '\u201d';
+  if (!v.complete) return lead + v.examined + ' of ' + v.eligible + ' open tabs searched in full for ' + what + ': other tabs may also match';
+  if (!v.matched) return lead + 'No open tab matches ' + what + ' (' + v.eligible + ' searched); the assistant is told so.';
+  return lead + v.matched + ' of ' + v.eligible + ' open tabs match ' + what;
 }
 
 function acCtxRender() {
@@ -1060,12 +1218,17 @@ function acCtxRender() {
     sum.textContent = auto + res.note;
   } else if (mode === 'none' && !(c && c.sources.length)) {
     sum.textContent = auto + (res.why === 'follow-up' ? 'nothing from your documents is sent; the conversation so far is.' : res.auto ? 'nothing from your documents is sent.' : 'Nothing from your documents is sent.');
+  } else if (acCtx.stale && !c) {
+    sum.textContent = auto + 'checking what goes with this message\u2026';
   } else if (c && c.sources.length) {
     sum.textContent =
       auto +
-      'Sending ' + c.sources.length + ' source' + (c.sources.length === 1 ? '' : 's') + ' · ' + acCtxSize(c.bytes) + ' of ' + acCtxSize(c.limit) +
-      (c.skipped.length ? ' · ' + c.skipped.length + ' left out' : '') + (acCtx.note ? ' · ' + acCtx.note : '') +
+      c.sources.length + ' source' + (c.sources.length === 1 ? '' : 's') + ' ready to send · ' + acCtxSize(c.bytes) + ' of ' + acCtxSize(c.limit) +
+      (c.skipped.length ? ' · ' + c.skipped.length + ' left out' : '') + (acCtx.note ? ' · ' + acCtx.note : '') + acCtxCoverage(c, ' · ') +
       (c.over ? ' · Too long for the model with this message: remove an attachment or shorten it.' : '');
+  } else if (c && c.coverage && c.coverage.kind === 'tabs') {
+    // v2.4.2 (NMD-241-03): no open tab matches; what was searched still goes with the message.
+    sum.textContent = auto + acCtxCoverage(c, '').trim();
   } else {
     sum.textContent = auto + (acCtx.note || (c && c.skipped.length ? 'Nothing can be attached: see the details.' : 'Nothing is attached.'));
   }
@@ -1147,7 +1310,7 @@ function acCtxRender() {
     li.appendChild(head);
     const det = document.createElement('details');
     const ds = document.createElement('summary');
-    ds.textContent = 'Text sent';
+    ds.textContent = 'Text to send';
     const pre = document.createElement('pre');
     pre.className = 'ai-ctx-text';
     // Text only, never markup. A marked selection is shown highlighted where it is.
@@ -1370,7 +1533,7 @@ function acCtxAutoSearch(res) {
 
 /** What a finished search found, said for the composer (and the screen reader). */
 function acCtxOutcomeNote(r, query, byName) {
-  const what = '\u201c' + query + '\u201d';
+  const what = '\u201c' + acVqShow(query) + '\u201d';
   const n = (k, one, many) => k + ' ' + (k === 1 ? one : many);
   const hid = r.hiddenLeftOut ? ' Hidden items were left out.' : '';
   const limit = r.timedOut ? 'at the time limit' : 'at the search limits';
@@ -1691,6 +1854,7 @@ function acCtxWire() {
   // The selection is remembered as it changes, with where it is (the editor's is lost when the
   // chat box takes focus; the chat box's own selection never counts).
   document.addEventListener('selectionchange', () => {
+    acHeldPaint();
     const a = document.activeElement;
     if (!(acCtxInEditor(a) || a === preview || (a && preview.contains(a)) || acCtxPreviewSel())) return;
     acCtxCapture();
@@ -1712,8 +1876,11 @@ function acCtxWire() {
     if (acCtx.mode === 'document' || acCtx.mode === 'auto') acCtxSchedule();
   });
   acEl('ai-input').addEventListener('focus', () => acCtx.mode !== 'none' && acCtxPrepare());
+  // NMD-241-06: focus moving (to the chat box, back to the document, another view) repaints it.
+  document.addEventListener('focusin', acHeldPaint);
+  document.addEventListener('focusout', () => setTimeout(acHeldPaint, 0));
   // v2.4.0: with Automatic the message decides what is attached, and its length whether it fits.
-  acEl('ai-input').addEventListener('input', () => acCtx.mode !== 'none' && acCtxSchedule());
+  acEl('ai-input').addEventListener('input', acCtxInputChanged);
   const tabs = document.getElementById('tabbar');
   if (tabs) tabs.addEventListener('click', () => acCtx.mode !== 'none' && acCtxSchedule());
 }

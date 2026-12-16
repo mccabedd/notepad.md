@@ -65,7 +65,7 @@ function aeTakeIntent() {
 function aeAttachFull(items) {
   if (!items || !items.length || !aeWriteOn()) return items;
   return items.map((it) => {
-    if (it.kind !== 'editor') return it;
+    if (it.kind !== 'editor' || it.scan) return it;
     const d = docs.find((x) => x.id === it.ref);
     return d && typeof d.content === 'string' ? { ...it, full: d.content } : it;
   });

@@ -904,7 +904,13 @@ fn assemble_in(others: &[context::ItemIn], mem: Option<&context::ItemIn>, cfg: &
 fn compose_mem(others: &[context::ItemIn], mem: Option<&context::ItemIn>, cfg: &MemoryConfig, scope: &super::scope::Scope, draft: &str, web: Option<&str>, epoch: u64, limit: usize, fits: impl Fn(&context::Composition) -> bool) -> Result<Assembled, String> {
     let peer = web.unwrap_or("");
     let web = web.is_some();
+    // v2.4.2 (NMD-241-03): an Open Tabs question scans every tab sent; the best go as excerpts.
+    let scan = (scope.mode == "tabs" && !scope.query.is_empty()).then(|| context::scan_tabs(others, &scope.query, scope.open));
+    let others = scan.as_ref().map_or(others, |(items, _)| items.as_slice());
     let mut a = Assembled { comp: context::compose(others, limit), ..Default::default() };
+    if let Some((_, cov)) = scan {
+        a.comp.coverage = Some(cov);
+    }
     let alias = Alias::of(cfg);
     let mut aliased = Vec::new();
     let mut ids = Vec::new();

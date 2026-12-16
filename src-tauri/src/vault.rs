@@ -1650,6 +1650,9 @@ pub struct SearchHit {
     pub(crate) lines: Vec<LineHit>,
     /// All matching lines in the file.
     pub(crate) count: usize,
+    /// v2.4.2: the AI relevance score (`ai::relevance`), 0 for an ordinary search.
+    #[serde(skip)]
+    pub(crate) score: u64,
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -1937,7 +1940,22 @@ impl HiddenFolders {
 
 /// Walks `scope` (links not followed, hidden items skipped, folders in Explorer order) and reports
 /// matches through `emit` in batches. Stops as soon as `token` is set.
-pub fn search(v: &Vault, scope: &Path, query: &str, contents: bool, token: &AtomicBool, lim: Limits, hidden: &HiddenFolders, mut emit: impl FnMut(Vec<SearchHit>)) -> SearchDone {
+pub fn search(v: &Vault, scope: &Path, query: &str, contents: bool, token: &AtomicBool, lim: Limits, hidden: &HiddenFolders, emit: impl FnMut(Vec<SearchHit>)) -> SearchDone {
+    search_with(v, scope, query, contents, None, token, lim, hidden, emit)
+}
+
+/// The AI's ranked content search (v2.4.2, NMD-241-05): the same walk, reads and limits as
+/// `search`, with each readable text file scored by `rank` (its name and text) instead of matched
+/// as one phrase: Some((score, matching lines, lines to show)) is a hit.
+pub type Rank<'a> = &'a dyn Fn(&str, &str) -> Option<(u64, usize, Vec<usize>)>;
+
+#[allow(clippy::too_many_arguments)]
+pub fn search_ranked(v: &Vault, scope: &Path, rank: Rank, token: &AtomicBool, lim: Limits, hidden: &HiddenFolders, emit: impl FnMut(Vec<SearchHit>)) -> SearchDone {
+    search_with(v, scope, "", true, Some(rank), token, lim, hidden, emit)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search_with(v: &Vault, scope: &Path, query: &str, contents: bool, rank: Option<Rank>, token: &AtomicBool, lim: Limits, hidden: &HiddenFolders, mut emit: impl FnMut(Vec<SearchHit>)) -> SearchDone {
     let mut done = SearchDone {
         limit_list: lim.list,
         limit_file_bytes: lim.file_bytes,
@@ -1946,7 +1964,8 @@ pub fn search(v: &Vault, scope: &Path, query: &str, contents: bool, token: &Atom
         ..Default::default()
     };
     // The query is understood before anything is read: a bad one searches nothing.
-    let (q, filters) = match props::parse_query(query) {
+    let parsed = if rank.is_some() { Ok(props::Query::Plain(String::new())) } else { props::parse_query(query) };
+    let (q, filters) = match parsed {
         Ok(props::Query::Plain(s)) => (lower_chars(&s), None),
         Ok(props::Query::Props { filters, phrase }) => (phrase.as_deref().map(lower_chars).unwrap_or_default(), Some(filters)),
         Err(e) => {
@@ -1956,7 +1975,7 @@ pub fn search(v: &Vault, scope: &Path, query: &str, contents: bool, token: &Atom
         }
     };
     done.props = filters.is_some();
-    if q.is_empty() && filters.is_none() {
+    if q.is_empty() && filters.is_none() && rank.is_none() {
         return done;
     }
     let started = Instant::now();
@@ -2065,12 +2084,12 @@ pub fn search(v: &Vault, scope: &Path, query: &str, contents: bool, token: &Atom
                                                     for l in &mut lines {
                                                         l.line += body_line;
                                                     }
-                                                    batch.push(SearchHit { path: e.path, name: e.name, dir: false, link: false, lines, count });
+                                                    batch.push(SearchHit { path: e.path, name: e.name, dir: false, link: false, lines, count, score: 0 });
                                                     found += 1;
                                                 }
                                             }
                                         } else {
-                                            batch.push(SearchHit { path: e.path, name: e.name, dir: false, link: false, lines: vec![], count: 0 });
+                                            batch.push(SearchHit { path: e.path, name: e.name, dir: false, link: false, lines: vec![], count: 0, score: 0 });
                                             found += 1;
                                         }
                                     }
@@ -2093,7 +2112,7 @@ pub fn search(v: &Vault, scope: &Path, query: &str, contents: bool, token: &Atom
                 }
             } else if !contents {
                 if lower_chars(&e.name).windows(q.len()).any(|w| w == q.as_slice()) {
-                    batch.push(SearchHit { path: e.path, name: e.name, dir: e.dir, link: e.link, lines: vec![], count: 0 });
+                    batch.push(SearchHit { path: e.path, name: e.name, dir: e.dir, link: e.link, lines: vec![], count: 0, score: 0 });
                     found += 1;
                 }
             } else if !e.dir && !e.link && is_text_file(&e.name) {
@@ -2102,9 +2121,24 @@ pub fn search(v: &Vault, scope: &Path, query: &str, contents: bool, token: &Atom
                     continue;
                 }
                 done.searched += 1;
-                match search_file(Path::new(&e.path), &ekey, &q, lim.file_bytes, token) {
+                let res = match rank {
+                    Some(rank) => match read_text(Path::new(&e.path), &ekey, lim.file_bytes, token) {
+                        Ok(text) => match rank(&e.name, &text) {
+                            Some((score, count, lines)) => {
+                                let lines = lines.into_iter().map(|line| LineHit { line, col: 0, before: String::new(), hit: String::new(), after: String::new() }).collect();
+                                batch.push(SearchHit { path: e.path.clone(), name: e.name.clone(), dir: false, link: false, lines, count, score });
+                                found += 1;
+                                FileResult::NoMatch
+                            }
+                            None => FileResult::NoMatch,
+                        },
+                        Err(r) => r,
+                    },
+                    None => search_file(Path::new(&e.path), &ekey, &q, lim.file_bytes, token),
+                };
+                match res {
                     FileResult::Hits(lines, count) => {
-                        batch.push(SearchHit { path: e.path, name: e.name, dir: false, link: false, lines, count });
+                        batch.push(SearchHit { path: e.path, name: e.name, dir: false, link: false, lines, count, score: 0 });
                         found += 1;
                     }
                     FileResult::NoMatch => {}

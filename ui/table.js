@@ -34,6 +34,7 @@ function columnAlign(info, c) {
 
 function focusCell(cell, selectAll) {
   if (!cell) return;
+  // v2.4.2 (01): mapped cells stay inside the preview's editing area.
   preview.focus();
   const sel = window.getSelection();
   const r = document.createRange();
@@ -45,7 +46,22 @@ function focusCell(cell, selectAll) {
 }
 
 function tableChanged(focusOn) {
+  // v2.4.2 (01): a structural change to a cell-mapped table is written through the block path, then
+  // the preview is shown again from the new source (so every cell is mapped again) with the focus
+  // on the same row and column.
+  const table = focusOn && focusOn.closest('table');
+  const at = table && table.classList.contains('np-cells') ? [[...preview.querySelectorAll('table')].indexOf(table), focusOn.parentElement.rowIndex, focusOn.cellIndex] : null;
+  const anyMapped = !!preview.querySelector('table.np-cells');
   syncFromPreview();
+  const doc = getActive();
+  if (anyMapped && doc && pbActive(doc) && !preview.dataset.cut) {
+    renderPreview(doc);
+    if (at) {
+      const t = preview.querySelectorAll('table')[at[0]];
+      const row = t && t.rows[at[1]];
+      focusOn = row ? row.cells[Math.min(at[2], row.cells.length - 1)] : null;
+    } else focusOn = null;
+  }
   if (focusOn) focusCell(focusOn, false);
 }
 

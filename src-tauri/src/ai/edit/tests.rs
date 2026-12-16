@@ -830,3 +830,28 @@ fn a_stale_proposal_never_overwrites_the_intervening_edit() {
     assert!(apply(&id, now("doc7", d), false, true, None).is_err());
     clear();
 }
+
+/// v2.4.2 (NMD-241-10): each accepted block carries its exact fence lines; a refused block, an
+/// identical-looking block in a code sample and an ordinary code block carry nothing.
+#[test]
+fn accepted_blocks_name_their_fence_lines() {
+    let t = vec![target("S1", "doc3", DOC)];
+    let reply = format!(
+        "Intro [S1].\n\n````markdown\n```nmd-new Sample\nnot a proposal\n```\n````\n\n```nmd-new Plan\nfirst\n```\n\n```nmd-edit S9\n{FIND}\nx\n{WITH}\ny\n{END}\n```\n\n```nmd-edit S1\n{FIND}\nbeta line\n{WITH}\nB\n{END}\n```\nAfter.\n```rust\nfn main() {{}}\n```\n"
+    );
+    let (ps, refused) = parse(&reply, &t, "c", false);
+    let lines: Vec<&str> = reply.split('\n').collect();
+    assert_eq!(ps.len(), 2, "{refused:?}");
+    assert_eq!(refused.len(), 1);
+    for p in &ps {
+        let f = p.shown().block.expect("a fence");
+        assert_eq!(f.lines, lines.len());
+        assert_eq!(lines[f.start], f.head);
+        assert!(lines[f.end].trim() == "```");
+    }
+    let f0 = ps[0].block.clone().unwrap();
+    assert_eq!((f0.start, f0.end, f0.head.as_str()), (8, 10, "```nmd-new Plan"));
+    let f1 = ps[1].block.clone().unwrap();
+    assert_eq!(lines[f1.start], "```nmd-edit S1");
+    assert_eq!(lines[f1.end + 1], "After.");
+}

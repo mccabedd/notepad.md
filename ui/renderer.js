@@ -4551,7 +4551,17 @@ function wireDomEvents() {
     // v2.3.0 (008): a right-click on selected text (in a table cell, across cells, or anywhere else)
     // opens WebView2's own menu, with Cut, Copy, Paste and Select All, and keeps the selection.
     // The table menu stays for unselected text and the empty parts of a cell.
-    if (previewSelectionHit(e.clientX, e.clientY)) return;
+    if (previewSelectionHit(e.clientX, e.clientY)) {
+      // v2.4.2 (01): selected text in a mapped table cell gets the app's own editing menu, so each
+      // change goes through the cell write-back (one cell's source span) with the selection kept.
+      const sel = window.getSelection();
+      if (preview.getAttribute('contenteditable') === 'true' && sel.rangeCount && pbCellOf(sel.anchorNode) && pbCellOf(sel.anchorNode) === pbCellOf(sel.focusNode)) {
+        e.preventDefault();
+        const extra = typeof translateMenuItems === 'function' ? translateMenuItems() : [];
+        showContextMenu(e.clientX, e.clientY, [...standardEditItems('preview'), ...(extra.length ? ['sep', ...extra] : [])]);
+      }
+      return;
+    }
     const range = spell.previewRanges.find((r) => pointInRects(e.clientX, e.clientY, r.getClientRects()));
     if (!range) {
       // Right-click in a table of the editable Markdown preview: row/column commands.

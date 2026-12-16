@@ -525,7 +525,39 @@ function acMessageEl(m, index, last) {
 /** A reply as rendered: Vault [S1] buttons, or for a web search reply [W1] links to its pages. */
 function acReplyFrag(m) {
   if (m.webSearch) return awLinkCitations(acRender(m.streaming ? m.text : awMarkText(m.text, m.webMarks, m.web)), m.web);
-  return acLinkCitations(acRender(m.text), m.sources);
+  return acLinkCitations(acRender(acReplyShown(m)), m.sources);
+}
+
+/** v2.4.2 (NMD-241-10): the reply as shown. A block the backend accepted as a proposal is shown by
+ *  its panel below the reply, so exactly that block (its fence lines, as the backend found them in
+ *  this finished reply) is left out here; the stored reply keeps it (history, copy, export). Any
+ *  doubt (a reply still streaming, a web search reply, whose marks point into the whole text, a
+ *  refused block, a record without the block's place, lines that do not match) shows the reply
+ *  whole, as before. */
+function acReplyShown(m) {
+  const t = m.text;
+  if (m.streaming || !m.edits || !Array.isArray(m.edits.items) || typeof t !== 'string') return t;
+  try {
+    const lines = t.split('\n');
+    const drop = new Set();
+    for (const p of m.edits.items) {
+      const b = p.block;
+      if (!b) continue;
+      const head = (lines[b.start] || '').replace(/\r$/, '');
+      const ticks = (/^ {0,3}(`{3,})/.exec(head) || [])[1] || '';
+      const close = (lines[b.end] || '').replace(/\r$/, '');
+      const closes = ticks && new RegExp('^ {0,3}`{' + ticks.length + ',}\\s*$').test(close);
+      if (b.lines !== lines.length || head !== b.head || !/^ {0,3}`{3,}nmd-/.test(head) || !closes || !(b.end > b.start)) return t;
+      for (let k = b.start; k <= b.end; k++) {
+        if (drop.has(k)) return t;
+        drop.add(k);
+      }
+    }
+    if (!drop.size) return t;
+    return lines.filter((_, k) => !drop.has(k)).join('\n');
+  } catch (e) {
+    return t;
+  }
 }
 
 function acNearBottom(log) {
@@ -1045,6 +1077,9 @@ async function acCopy(id) {
 function aiNewConversation() {
   aiStop();
   aeForget(aiChat.conv);
+  // v2.4.2 (NMD-241-09): the message box is emptied first, so nothing is worked out from the
+  // abandoned text; the draft's context state is then reset (acCtxAbandonDraft).
+  acEl('ai-input').value = '';
   aiChat.conv = acNewConversation();
   if (typeof acCtxConvChanged === 'function') acCtxConvChanged();
   aiChat.notice = '';

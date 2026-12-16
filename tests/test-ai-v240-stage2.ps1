@@ -336,7 +336,8 @@ try {
     # ================= V: conversational Vault retrieval (VLT-01..08) =================
     Mock-Reset
     $r = J "$X await fresh(); await vask('What does my vault say about \u201ccafé crème\u201d? @hello'); const a = [acCtx.search.query, oc(), refs().length, awContextOk()]; await enter(); return JSON.stringify([...a, last().state])"
-    T 'V1 Unicode phrase in quotes: searched literally, attached, sent; Web paused with Vault context' "$r posts=$(@(Posts).Count)" ($r -eq '["café crème","hits",1,false,"complete"]' -and @(Posts).Count -eq 1 -and (Body-Has 'ZQCAFE') -and -not (Body-Has 'ZQVBUDGET'))
+    # v2.4.2 (NMD-241-05/08): a quoted phrase is sent quoted, so it is matched as a phrase.
+    T 'V1 Unicode phrase in quotes: searched literally, attached, sent; Web paused with Vault context' "$r posts=$(@(Posts).Count)" ($r -eq '["\"café crème\"","hits",1,false,"complete"]' -and @(Posts).Count -eq 1 -and (Body-Has 'ZQCAFE') -and -not (Body-Has 'ZQVBUDGET'))
     Mock-Reset
     $r = J "$X await fresh(); await vask('What do my notes say about Zoë Ødegård? @hello'); const a = [acCtx.search.query, oc(), refs().length]; await enter(); return JSON.stringify([...a, last().state])"
     T 'V2 A name (Unicode): the whole name is searched' "$r posts=$(@(Posts).Count)" ($r -eq '["Zoë Ødegård","hits",1,"complete"]' -and @(Posts).Count -eq 1 -and (Body-Has 'ZQZOE'))

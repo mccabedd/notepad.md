@@ -234,6 +234,14 @@
             read-only preview.
           </li>
           <li>
+            <strong>Table cells in the preview</strong>: typing in a cell changes only that cell's text in
+            the source; the pipes, spacing, alignment row and escaped pipes around it are kept exactly, and a
+            <code>|</code> you type is written as <code>\|</code>. A cell holds one line, so pasting several
+            lines is refused (use <strong>Edit in Source</strong>). Right-click selected text in a cell for
+            Cut, Copy, Paste and Translate; right-click elsewhere in a cell for the table menu. A table whose
+            cells can't be matched to the source exactly is edited in the source.
+          </li>
+          <li>
             <strong>Bold</strong> <kbd>Ctrl+B</kbd> and <strong>Italic</strong> <kbd>Ctrl+I</kbd> wrap the
             selection (in BBCode tabs as <code>[b]</code> / <code>[i]</code>); press again to remove. They
             work in the preview too.
@@ -714,6 +722,8 @@ tags: []
         <h3 id="ai-context" tabindex="-1">What is sent</h3>
         <ul>
           <li>Only your message, the earlier messages of the conversation and the context for that message. <strong>Automatic</strong> (the default) attaches only what the message names: the selected text, the current document, open tabs, or notes found in your Vault when you ask about it (for example <em>What do my notes say about “budget”?</em>). The search is local; if it is unclear what to look for, you are asked. A search that ran out of time sends only what it found, marked <em>partial</em>; <strong>Retry</strong> searches again and <strong>Stop</strong> ends it. To choose yourself, use the <strong>Context</strong> button (the paperclip) above the message box: <strong>Selected text</strong>, <strong>Current document</strong>, <strong>Open tabs</strong>, <strong>Vault files…</strong> or <strong>No context</strong>; the ✕ returns to Automatic. Unless it is <strong>None</strong>, the line above shows how much will be sent, and <strong>Show</strong> lists exactly what will be sent before you send it.</li>
+          <li>When a message asks about your open tabs, every open tab is searched (up to 64 tabs and 1 MB each), and the best-matching parts of up to 8 are sent. What is sent says how many tabs were examined and how many matched, so the assistant doesn't take a missing answer as proof that none of your tabs mention it. A Vault search ranks exact matches (for example a version number such as <em>7.3.0</em>) and files that contain all the words above partial ones, and a match in a table is sent with the table's header row.</li>
+          <li>Text you select in the preview stays highlighted while you type in the message box, so you can see what will be sent. The highlight goes when you edit, change the selection or view, switch tabs, close the panel or start a new chat.</li>
           <li>With <strong>Current document</strong>, text you select in it (in the editor or the preview) is marked inside the document that is sent, so it isn't sent twice. If the selection can't be placed exactly, or is in a part cut off to fit, <strong>Show</strong> says so. While there is a selection, <strong>Include selected text only</strong> sends just the selected text, not the rest of the document. If the selection goes, or the document changes or closes, nothing is sent until you select text again or clear the box.</li>
           <li>Type in the message box and press <kbd>Enter</kbd> or the round Send button; <kbd>Shift+Enter</kbd> starts a new line. While a reply is being written, the same button becomes Stop.</li>
           <li>To make the message box taller or shorter, drag the handle at its top-right corner, or focus the handle and use the arrow keys. Double-click the handle for the default size. The height is remembered, and is reduced for now when the window is too small to fit it.</li>
@@ -735,6 +745,7 @@ tags: []
           <li>Each change is shown with <strong>Apply</strong> and <strong>Reject</strong> (unless <strong>Ask before applying changes</strong> is off). An applied change can be undone with <strong>Undo</strong> or Edit &gt; Undo.</li>
           <li>The assistant never saves, deletes or renames files, never runs commands and never changes settings. A change to text you have edited since it was proposed is refused, never forced.</li>
           <li>Changes proposed in earlier conversations, reopened from history, can't be applied.</li>
+          <li>A proposed change appears once, as its panel under the reply: the reply's text doesn't repeat it. A block that was refused, or a reply reopened from history, is shown in full. Copy, export and history keep the reply exactly as it arrived.</li>
         </ul>
         <h3 id="ai-web" tabindex="-1">Web search</h3>
         <ul>
