@@ -24,6 +24,10 @@ $f = @{}
 $f.t1 = Fixture 't1.md' $tbl
 $f.t2 = Fixture 't2.md' "| a | b |`n|---|---|`n| 1 |`n`nText.`n"
 $f.t3 = Fixture 't3.md' "| a | b |`n|---|---|`n| 1 | 2 |`n"
+# After v2.4.2: notes with Properties or wiki links no longer protect every table.
+$t4 = "---`ntype: note`ntags: [x]`n---`nSee [[Other note]] here.`n`n| k | v |`n|---|---|`n| one | two |`n`nEnd.`n"
+$f.t4 = Fixture 't4.md' $t4
+$f.t5 = Fixture 't5.md' "See [[Other]].`n`n| k | v |`n|---|---|`n| [[Other]] | two |`n"
 
 $prelude = @'
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -79,6 +83,12 @@ T 'TC07 structural operations still work (insert row, align column) and the tabl
 $r = J "const d = await openFx('t2.md'); const t = preview.querySelector('table'); return JSON.stringify([t.classList.contains('np-protected'), t.classList.contains('np-cells'), (pbContextItems(t) || [])[0] && pbContextItems(t)[0].label])"
 T 'TC08 a table whose cells do not map to the source (a short row) stays protected (Edit in Source)' $r ($r -eq '[true,false,"Edit in Source"]')
 [void](J "await closeNoSave(getActive()); return 1")
+$r = J "const d = await openFx('t4.md'); const t = preview.querySelector('table'); const ok = [t.classList.contains('np-protected'), t.classList.contains('np-cells')]; await typeIn(cell(1, 1), 'Z'); return JSON.stringify([...ok, d.dirty])"
+$r2 = J "return await saveClose(getActive())"
+T 'TC11 [bytes] a note with Properties and a wiki link: its table edits by cell; Properties, the link and everything else unchanged' "$r / $r2" ($r -eq '[false,true,true]' -and $r2 -eq 'saved' -and (Bytes $f.t4) -eq $t4.Replace('| one | two |', '| one | twoZ |'))
+$r = J "const d = await openFx('t5.md'); const t = preview.querySelector('table'); const ok = [t.classList.contains('np-protected'), t.classList.contains('np-cells')]; await typeIn(cell(1, 1), 'Z'); await typeIn(cell(1, 0), 'Y'); return JSON.stringify([...ok, d.dirty])"
+$r2 = J "return await saveClose(getActive())"
+T 'TC12 [bytes] a wiki link in a cell is read through its source (data-np-raw): the table edits by cell and the link stays [[Other]]' "$r / $r2 / $(Bytes $f.t5)" ($r -eq '[false,true,true]' -and $r2 -eq 'saved' -and (Bytes $f.t5) -eq "See [[Other]].`n`n| k | v |`n|---|---|`n| [[Other]]Y | twoZ |`n")
 
 $r = J "const d = await openFx('t3.md'); const c0 = d.content; const a = cell(1, 0), b = cell(1, 1); a.firstChild.data = 'X'; b.firstChild.data = 'Y'; preview.dispatchEvent(new Event('input')); await sleep(400); return JSON.stringify([d.content === c0, cell(1, 0).textContent, cell(1, 1).textContent])"
 T 'TC09 a forced change to two cells at once is refused: source unchanged, preview rebuilt' $r ($r -eq '[true,"1","2"]')
@@ -107,17 +117,22 @@ T 'RB04 rendered: the panel stands for the block (its text is not in the reply b
 
 # ---------- NMD-241-11: alias rows ----------
 $AL = @'
-const host = document.createElement('div'); host.style.cssText = 'position:fixed;left:0;top:0;visibility:hidden;'; document.body.appendChild(host);
+// Inside the real Settings > AI page, so the dialog's own input and textarea rules apply (after v2.4.2: the
+// v2.4.2 test built the row outside the dialog and missed the 220px .modal-body input rule).
+if (!document.querySelector('#ai-page') || !document.querySelector('#ai-page').offsetParent) { openSettings(); await sleep(300); document.querySelector('[data-tab="ai"]:not(section)').click(); await sleep(300); }
+const host = document.createElement('div'); host.style.cssText = 'position:fixed;left:0;top:0;visibility:hidden;'; document.getElementById('ai-page').appendChild(host);
 const list = document.createElement('div'); list.className = 'ai-alias-list'; host.appendChild(list);
 list.appendChild(aiAliasRow({ keyword: 'tr', instruction: 'Translate this into English.' }));
 const row = list.firstChild; const kw = row.querySelector('.ai-alias-kw'), ins = row.querySelector('.ai-alias-in'), rm = row.querySelector('.ai-alias-rm');
-const at = async (w, fs) => { host.style.width = w + 'px'; host.style.fontSize = fs || ''; await sleep(60); const k = kw.getBoundingClientRect(), i = ins.getBoundingClientRect(), b = rm.getBoundingClientRect(), h = host.getBoundingClientRect(); return { stacked: i.top >= k.bottom - 1, sameLine: Math.abs(k.top - b.top) < 2, inside: k.left >= h.left - 1 && b.right <= h.right + 1 && i.right <= h.right + 1, insW: Math.round(i.width) }; };
+const at = async (w, fs) => { host.style.width = w + 'px'; host.style.fontSize = fs || ''; await sleep(60); const k = kw.getBoundingClientRect(), i = ins.getBoundingClientRect(), b = rm.getBoundingClientRect(), h = host.getBoundingClientRect(); return { stacked: i.top >= k.bottom - 1, sameLine: Math.abs(k.top - b.top) < 2, inside: k.left >= h.left - 1 && b.right <= h.right + 1 && i.right <= h.right + 1, apart: i.top >= k.bottom - 1 ? k.right <= b.left + 1 : k.right <= i.left + 1 && i.right <= b.left + 1, insW: Math.round(i.width) }; };
 '@
-$r = J "$AL const a = await at(560); const b = await at(220); host.remove(); return JSON.stringify([a.stacked, a.sameLine, a.inside, b.stacked, b.sameLine, b.inside])"
-T 'AL01 default width: keyword, instruction and Remove on one line; narrow: the row stacks and nothing overflows' $r ($r -eq '[false,true,true,true,true,true]')
+$r = J "$AL const a = await at(560); const b = await at(220); host.remove(); return JSON.stringify([a.stacked, a.sameLine, a.inside, b.stacked, b.sameLine, b.inside, a.apart, b.apart])"
+T 'AL01 default width: keyword, instruction and Remove on one line; narrow: the row stacks; nothing overflows or overlaps' $r ($r -eq '[false,true,true,true,true,true,true,true]')
+$r = J "$AL host.remove(); const L = document.getElementById('ai-alias-list'); L.appendChild(aiAliasRow({ keyword: 'vs', instruction: 'Search the Vault for:' })); await sleep(100); const R = L.lastChild; const k = R.querySelector('.ai-alias-kw').getBoundingClientRect(), i = R.querySelector('.ai-alias-in').getBoundingClientRect(), b = R.querySelector('.ai-alias-rm').getBoundingClientRect(); R.remove(); return JSON.stringify([k.width > 0, k.right <= i.left + 1, i.right <= b.left + 1, Math.abs(k.top - i.top) < 2])"
+T 'AL04 the real Settings list: keyword, instruction and Remove side by side without overlap, tops aligned' $r ($r -eq '[true,true,true,true]')
 $res = @()
-foreach ($fs in '13px', '16px', '19.5px') { $res += J "$AL const a = await at(300, '$fs'); const b = await at(640, '$fs'); host.remove(); return JSON.stringify([a.inside, b.inside, b.stacked])" }
-T 'AL02 larger text (about 100/125/150%): nothing overflows at narrow or default widths' ($res -join ' ') (@($res | Where-Object { $_ -notmatch '^\[true,true,false\]$' }).Count -eq 0)
+foreach ($fs in '13px', '16px', '19.5px') { $res += J "$AL const a = await at(300, '$fs'); const b = await at(640, '$fs'); host.remove(); return JSON.stringify([a.inside, b.inside, b.stacked, a.apart, b.apart])" }
+T 'AL02 larger text (about 100/125/150%): nothing overflows or overlaps at narrow or default widths' ($res -join ' ') (@($res | Where-Object { $_ -notmatch '^\[true,true,false,true,true\]$' }).Count -eq 0)
 $r = J "$AL await at(220); const order = [...row.children].map(x => x.className); const lab = [kw.getAttribute('aria-label'), ins.getAttribute('aria-label'), rm.getAttribute('aria-label')]; const cs = getComputedStyle(ins).resize; host.remove(); return JSON.stringify([order.join(' '), lab, cs])"
 T 'AL03 stacked: DOM and keyboard order, labels and vertical resizing unchanged' $r ($r -eq '["ai-alias-kw ai-alias-in ai-alias-rm",["Keyword","Instruction for tr","Remove the alias tr"],"vertical"]')
 

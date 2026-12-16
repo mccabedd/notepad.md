@@ -249,20 +249,21 @@ T 'BE08 [bytes] emoji, accents, RTL marks, ZWNJ and a reference definition kept 
 $r = J @'
 const d = await openFx('nul.md'); const c0 = d.content;
 const tbl = preview.querySelector('table'); const bad = [...preview.children].find(x => x.textContent.includes('block here'));
-const prot = [tbl && tbl.classList.contains('np-protected'), tbl && tbl.getAttribute('contenteditable'), bad && bad.classList.contains('np-protected')];
-const items = pbContextItems(tbl);
+// After v2.4.2 a note with Properties or control characters no longer protects its tables: the table edits cell by cell.
+const prot = [tbl && tbl.classList.contains('np-protected'), tbl && tbl.classList.contains('np-cells'), bad && bad.classList.contains('np-protected')];
+const items = pbContextItems(bad);
 if (!await typeAfter('MARK', 'W')) return 'no MARK';
 const okEdit = d.content === c0.replace('MARK', 'MARKW');
 return JSON.stringify([prot, items && items[0].label, okEdit, preview.dataset.guard || '']);
 '@
-T 'BE09 NUL note: the NUL block and the table are protected (Edit in Source in the context menu); other text editable' $r ($r -eq '[[true,"false",true],"Edit in Source",true,""]')
+T 'BE09 NUL note with Properties: the NUL block is protected (Edit in Source in its context menu); the table edits by cell; other text editable' $r ($r -eq '[[false,true,true],"Edit in Source",true,""]')
 $r = J @'
 const d = getActive(); const c0 = d.content; const n0 = pbStats.refused;
 const n = textNodeWith('block here'); n.data = n.data.replace('block here', 'block there'); preview.dispatchEvent(new Event('input')); await sleep(300);
 const still = d.content === c0; const back = !!textNodeWith('block here');
-const tbl = preview.querySelector('table'); tbl.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); await sleep(200);
+const blk = [...preview.children].find(x => x.textContent.includes('block here')); blk.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); await sleep(200);
 const at = editor.selectionStart; setLayoutMode('split-ep'); await sleep(150);
-return JSON.stringify([still, pbStats.refused - n0, back, at === c0.indexOf('| a | b |')]);
+return JSON.stringify([still, pbStats.refused - n0, back, at === c0.indexOf('Bad ')]);
 '@
 T 'BE10 a forced edit of a protected block is refused (source unchanged, preview rebuilt); double-click goes to its source' $r ($r -eq '[true,1,true,true]')
 $r = J "const d = getActive(); return await saveClose(d)"

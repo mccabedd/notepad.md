@@ -2617,7 +2617,11 @@ function renderPreview(doc) {
     const props = previewPropsBox(doc, fm);
     if (att) {
       // Block mode: edits write back only the part of the source they change (no blanket read-only
-      // rule); the notes v2.1.5 made read-only get the stricter set of protected blocks.
+      // rule). After v2.4.2 the notes v2.1.5 made read-only (Properties, wiki links, control
+      // characters) no longer get the stricter set of protected blocks: their tables, code, HTML and
+      // nested blocks edit as in any note. What stays protected in every note: a block with control
+      // characters, a table whose cells do not match the source (a short row, for example), and
+      // any change that cannot be matched to the source exactly.
       enableCheckboxes();
       ensureTrailingParagraph();
       const title = inlineTitleBox(doc); // above Properties, outside every block
@@ -2627,7 +2631,7 @@ function renderPreview(doc) {
       if ((props || title) && !preview.firstElementChild) ensureEmptyParagraph();
       if (props) preview.prepend(props);
       if (title) preview.prepend(title);
-      pbStart(doc, att, !!guard);
+      pbStart(doc, att, false); // the strict set is kept in preview-blocks.js but no longer used
     } else {
       // No block map (over PB_MAX_CHARS, or the body could not be mapped to its source exactly):
       // an edit could not be written back exactly, and converting the whole preview back to

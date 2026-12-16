@@ -4136,7 +4136,9 @@ body.ai-grip-dragging, body.ai-grip-dragging * { cursor: ns-resize !important; u
    keyword and Remove on the first line, the instruction under them at full width. DOM order (and
    so keyboard order) is unchanged. */
 .ai-alias-row { display: grid; grid-template-columns: minmax(5em, 9em) minmax(0, 1fr) auto; gap: 6px; align-items: start; min-width: 0; }
-.ai-alias-row .ai-alias-kw, .ai-alias-row .ai-alias-in { width: 100%; min-width: 0; box-sizing: border-box; }
+/* After v2.4.2: the ids outrank the Settings dialog's own sizes (.modal-body input[type="text"] is 220px,
+   #ai-page textarea has a top margin), which pushed the keyword under the instruction. */
+#ai-page .ai-alias-row .ai-alias-kw, #ai-page .ai-alias-row .ai-alias-in, .ai-alias-row .ai-alias-kw, .ai-alias-row .ai-alias-in { width: 100%; min-width: 0; box-sizing: border-box; margin: 0; }
 .ai-alias-row .ai-alias-rm { white-space: nowrap; }
 @container (max-width: 24em) {
   .ai-alias-row { grid-template-columns: minmax(0, 1fr) auto; }
