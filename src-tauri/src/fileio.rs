@@ -254,6 +254,28 @@ fn wide(p: &Path) -> Vec<u16> {
     p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
 }
 
+/// The `\\?\` form of a path, for a Win32 call that (unlike Rust's own fs functions) does not get it
+/// automatically: without it ReplaceFileW fails once a path passes 260 characters. A save makes the
+/// temporary and backup names about 25 characters longer than the document's, so a document whose own
+/// path was 236-259 characters opened fine but could not be saved ("The folder no longer exists").
+/// The path is made absolute first (GetFullPathNameW: `/` becomes `\`, `.` and `..` are resolved),
+/// because the `\\?\` form is taken literally.
+fn verbatim(p: &Path) -> PathBuf {
+    let s = p.as_os_str().to_string_lossy();
+    if s.starts_with(r"\\?\") || s.starts_with(r"\\.\") {
+        return p.to_path_buf();
+    }
+    let Ok(abs) = std::path::absolute(p) else { return p.to_path_buf() };
+    let a = abs.to_string_lossy().to_string();
+    if let Some(unc) = a.strip_prefix(r"\\") {
+        PathBuf::from(format!(r"\\?\UNC\{unc}"))
+    } else if a.as_bytes().get(1) == Some(&b':') {
+        PathBuf::from(format!(r"\\?\{a}"))
+    } else {
+        abs
+    }
+}
+
 /// Turns a Windows error into something a person can act on.
 pub fn friendly_error(e: &std::io::Error) -> String {
     match e.raw_os_error() {
@@ -353,7 +375,7 @@ pub fn save_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     // always be undone (see recover_after_failed_replace).
     let backup = backup_path_for(&tmp);
     // 0x2 = REPLACEFILE_IGNORE_MERGE_ERRORS
-    let ok = unsafe { ReplaceFileW(wide(path).as_ptr(), wide(&tmp).as_ptr(), wide(&backup).as_ptr(), 0x2, std::ptr::null(), std::ptr::null()) };
+    let ok = unsafe { ReplaceFileW(wide(&verbatim(path)).as_ptr(), wide(&verbatim(&tmp)).as_ptr(), wide(&verbatim(&backup)).as_ptr(), 0x2, std::ptr::null(), std::ptr::null()) };
     if ok != 0 {
         let _ = fs::remove_file(&backup);
         return Ok(());
@@ -519,6 +541,31 @@ mod tests {
         assert_eq!(fs::read(&p).unwrap(), b"3");
         let names: Vec<_> = fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names.len(), 1, "temporary files left behind: {:?}", names);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn verbatim_forms() {
+        assert_eq!(verbatim(Path::new(r"C:/a/b/../c.md")), PathBuf::from(r"\\?\C:\a\c.md"));
+        assert_eq!(verbatim(Path::new(r"\\srv\share\x.md")), PathBuf::from(r"\\?\UNC\srv\share\x.md"));
+        assert_eq!(verbatim(Path::new(r"\\?\C:\already.md")), PathBuf::from(r"\\?\C:\already.md"));
+    }
+
+    /// A document whose path is just under 260 characters: its temporary and backup names pass 260,
+    /// which ReplaceFileW could not handle without the \\?\ form (regression in the v2.4.3 full run).
+    #[test]
+    fn save_replaces_a_file_whose_temporary_name_passes_max_path() {
+        let d = scratch("longpath");
+        let base = d.to_string_lossy().len();
+        for total in [240usize, 255, 259] {
+            let p = d.join(format!("{}.md", "n".repeat(total - base - 4)));
+            assert_eq!(p.to_string_lossy().len(), total);
+            save_file(&p, b"first").unwrap();
+            save_file(&p, b"second").unwrap_or_else(|e| panic!("path of {total} characters: {e}"));
+            assert_eq!(fs::read(&p).unwrap(), b"second");
+        }
+        let names: Vec<_> = fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names.len(), 3, "temporary files left behind: {:?}", names);
         let _ = fs::remove_dir_all(&d);
     }
 

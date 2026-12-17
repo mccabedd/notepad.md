@@ -3863,7 +3863,21 @@ function saveFilters(doc) {
   ];
 }
 
-async function saveDocGeneric(doc, forcePrompt) {
+/**
+ * Saves a tab. One save per tab at a time: a second Ctrl+S (a double press, key repeat, or Save from
+ * the tab menu while a save is running) waits for the save in progress and then saves what the tab
+ * holds by then. Overlapping writes of one file used to race each other: spurious "Could not save"
+ * errors and "changed outside notepad.md" prompts caused by our own save, and a tab could end up
+ * marked saved while the disk held an earlier version (tests\test-regress-explore.ps1 E06/E10).
+ */
+function saveDocGeneric(doc, forcePrompt) {
+  const prev = doc.saveQueue || Promise.resolve();
+  const run = prev.then(() => saveDocNow(doc, forcePrompt));
+  doc.saveQueue = run.catch(() => false);
+  return run;
+}
+
+async function saveDocNow(doc, forcePrompt) {
   let path = doc.path;
   if (!path || forcePrompt) {
     path = await invoke('cmd_save_dialog', {

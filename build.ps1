@@ -9,10 +9,17 @@ $ErrorActionPreference = 'Stop'
 $cargo = (Get-Command cargo -ErrorAction SilentlyContinue).Source
 if (-not $cargo) { $cargo = "$env:USERPROFILE\.cargo\bin\cargo.exe" }
 Push-Location "$PSScriptRoot\src-tauri"
+# Dependency crates' panic locations would otherwise carry this PC's absolute registry path
+# (C:\Users\<name>\.cargo\registry\...) into the exe: map the Cargo home to a neutral prefix.
+# Read from the environment, so no name is written here. tests\test-build-gates.ps1 checks the result.
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }
+$remap = "--remap-path-prefix=$cargoHome=cargo-home"
+$oldFlags = $env:RUSTFLAGS
+$env:RUSTFLAGS = if ($oldFlags) { "$oldFlags $remap" } else { $remap }
 try {
     & $cargo build --release
     if ($LASTEXITCODE) { throw "cargo build failed ($LASTEXITCODE)" }
-} finally { Pop-Location }
+} finally { $env:RUSTFLAGS = $oldFlags; Pop-Location }
 $dir = "$PSScriptRoot\src-tauri\target\release"
 Copy-Item "$dir\notepad-md.exe" "$dir\notepad.md.exe" -Force
 # A copy of the app still running from here keeps the old file: never report a stale build as done.

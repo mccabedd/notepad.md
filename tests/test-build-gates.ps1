@@ -43,6 +43,11 @@ try {
     Stop-App
     $s = Exe-Strings $Release
     T 'Release exe: no fixture or fault variable names in the binary' (($s.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ' ') (-not ($s.Values -contains $true))
+    # Dependency panic locations once carried the build PC's Cargo registry path, user name included
+    # (found in the v2.4.3 full run; build.ps1 now maps the Cargo home to "cargo-home").
+    $bin = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($Release))
+    $users = @([regex]::Matches($bin, '[A-Za-z]:[\\/]Users[\\/][^\\/\x00]{1,64}[\\/]') | ForEach-Object { $_.Value -replace '(?<=Users[\\/])[^\\/]+', '<name>' } | Sort-Object -Unique)
+    T 'Release exe: no build-machine user folder (X:\Users\<name>\...) in the binary' "$($users.Count) distinct: $($users -join ' ')" ($users.Count -eq 0)
 
     # ---------- hooks build (positive control) ----------
     Start-App $Hooks "$dir\doc.md"
