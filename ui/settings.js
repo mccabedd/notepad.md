@@ -18,6 +18,11 @@ const DEFAULT_SETTINGS = {
   windowsAccent: true, // follow the Windows accent colour (links, selected items, buttons)
   newTabView: 'preview-only', // or 'same' = same view as the tab you are on. New Markdown tabs always start in Edit (renderer.js newUntitledDoc)
   newTabFormat: 'markdown', // new tabs are Markdown or Plain Text ('plaintext')
+  // Settings > General > Opening files (v2.4.5): the view a Markdown or Plain Text file opens in. 'auto' keeps
+  // the older rule: a .md note with tags opens in Preview, otherwise Edit; a text file follows newTabView.
+  openViewMd: 'auto',
+  openViewTxt: 'auto',
+  openViewPick: 'md', // which of the two the Opening files row is showing
   syncScroll: true, // split view: the editor and preview follow each other
   newTabFontSize: 14, // the size that counts as 100% when a tab is zoomed (no longer shown in Settings)
   editFontSize: 14, // editor text size at 100%, px
@@ -76,6 +81,7 @@ const DEFAULT_SETTINGS = {
 const SETTINGS_KEPT_ON_RESET = ['logLayouts', 'navWidth', 'aiWidth', 'aiComposerH', 'vaultRoot', 'vaultExpanded', 'vaultBookmarks', 'vaultHidden', 'vaultHiddenFiles'];
 
 let settings = { ...DEFAULT_SETTINGS };
+const OPEN_VIEWS = ['auto', 'edit-only', 'preview-only', 'split-ep', 'split-pe'];
 let appliedOutline = null; // settings.outline when the left panel was last laid out (see applyOutlineVisibility)
 let translateProviderUnset = true; // no Translate provider chosen yet (see translate.js)
 let appliedMenuBar = null;
@@ -114,6 +120,8 @@ function loadSettings(saved) {
   // v2.0.2 had only the Cloud provider: someone who saved a key then keeps using it (translate.js).
   translateProviderUnset = !(saved && typeof saved === 'object' && typeof saved.translateProvider === 'string');
   if (!['markdown', 'plaintext'].includes(settings.newTabFormat)) settings.newTabFormat = 'markdown';
+  for (const k of ['openViewMd', 'openViewTxt']) if (!OPEN_VIEWS.includes(settings[k])) settings[k] = 'auto';
+  if (!['md', 'txt'].includes(settings.openViewPick)) settings.openViewPick = 'md';
   if (!['general', 'markdown', 'filetypes', 'validation', 'properties', 'github', 'ai'].includes(settings.settingsTab)) settings.settingsTab = 'general';
   {
     // Validated as a whole: a corrupt stored template falls back to the defaults and says why.
@@ -412,6 +420,25 @@ function syncSettingsForm() {
       if (flag) flag.textContent = custom ? 'custom' : 'theme';
     } else el.value = String(v);
   });
+  syncOpenViewRow();
+}
+
+/** Settings > General > Opening files: one row, Markdown or Text picked with the radio buttons, the view in the list. */
+function syncOpenViewRow() {
+  const md = settings.openViewPick !== 'txt';
+  settingsEl.querySelectorAll('input[name="open-view-pick"]').forEach((r) => (r.checked = r.value === (md ? 'md' : 'txt')));
+  const sel = document.getElementById('open-view');
+  if (!sel) return;
+  sel.options[0].textContent = md ? 'Automatic (Preview if tagged)' : 'Same as New tabs > Default view';
+  sel.value = md ? settings.openViewMd : settings.openViewTxt;
+}
+
+function onOpenViewInput(e) {
+  if (e.target.name === 'open-view-pick') settings.openViewPick = e.target.value === 'txt' ? 'txt' : 'md';
+  else if (e.target.id === 'open-view' && OPEN_VIEWS.includes(e.target.value)) settings[settings.openViewPick === 'txt' ? 'openViewTxt' : 'openViewMd'] = e.target.value;
+  else return;
+  syncOpenViewRow();
+  scheduleSessionSave();
 }
 
 // The preview's caret while Settings is open, so closing it doesn't move the document (v2.2.0).
@@ -1081,6 +1108,7 @@ function wireSettings() {
   );
   settingsEl.addEventListener('input', onSettingInput);
   settingsEl.addEventListener('change', onSettingInput);
+  settingsEl.addEventListener('change', onOpenViewInput);
   settingsEl.addEventListener('click', (e) => {
     const clear = e.target.closest('[data-clear]');
     if (clear) {

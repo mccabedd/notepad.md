@@ -1888,6 +1888,19 @@ body.adv-popout-body .adv-pane {
   cursor: pointer;
 }
 
+/* Settings > General > Opening files: the Markdown / Text radio buttons sit inside the row's label. */
+.modal-body .open-view-row > span {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.modal-body .check.inline {
+  display: inline-flex;
+  min-height: 0;
+  gap: 4px;
+}
+
 .modal-body kbd {
   margin-left: auto;
   padding: 1px 6px;

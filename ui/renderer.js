@@ -615,6 +615,21 @@ function focusPreviewKeepingPlace(saved) {
   preview.scrollTop = top;
 }
 
+/**
+ * The view a file opens in (Settings > General > Opening files, v2.4.5). Markdown 'auto': a .md note
+ * with tags opens in Preview, otherwise Edit (v2.1.8); a .markdown file and Text 'auto' follow New tabs >
+ * Default view (makeDoc). undefined = let makeDoc decide.
+ */
+function openViewFor(path, text) {
+  const lang = langForPath(path);
+  if (lang === 'markdown') {
+    if (settings.openViewMd !== 'auto') return settings.openViewMd;
+    return /\.md$/i.test(path) ? (tagValuesOf(text).length ? 'preview-only' : 'edit-only') : undefined;
+  }
+  if (lang === 'plaintext' && settings.openViewTxt !== 'auto') return settings.openViewTxt;
+  return undefined;
+}
+
 function newUntitledDoc(withProperties) {
   const active = getActive();
   // Settings > Default new tab format; the tab keeps it (saved with the session) whatever the setting says later.
@@ -3985,7 +4000,7 @@ async function openPath(path, { quiet = false, data = null } = {}) {
   const large = text.length > LARGE_FILE_CHARS;
   // A saved .md note opens in Preview when its Properties carry at least one tag, otherwise in Edit
   // (v2.1.8). Only on this first open: a tab already open, restored or switched by hand keeps its view.
-  const layoutMode = large ? 'edit-only' : /\.md$/i.test(data.path) ? (tagValuesOf(text).length ? 'preview-only' : 'edit-only') : undefined;
+  const layoutMode = large ? 'edit-only' : openViewFor(data.path, text);
   const doc = makeDoc(data.path, text, { encoding: data.encoding, eol, eolMap, layoutMode });
   setDiskStat(doc, data);
   addRecent(data.path);

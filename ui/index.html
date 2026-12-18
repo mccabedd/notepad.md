@@ -386,7 +386,12 @@
           <label class="check"><input type="checkbox" data-s="syncScroll" /> Synchronise Edit/Preview scrolling (in split view, each side follows the other)</label>
           <label class="row">Default new tab format <select data-s="newTabFormat"><option value="markdown">Markdown (.md)</option><option value="plaintext">Plain Text (.txt)</option></select></label>
           <label class="row">Default view <select data-s="newTabView"><option value="edit-only">Edit Only</option><option value="preview-only">Preview Only</option><option value="split-ep">Edit Left / Preview Right</option><option value="split-pe">Preview Left / Edit Right</option><option value="same">Same as the current tab</option></select></label>
-          <p class="note">The default view is used for new Plain Text tabs and for text, BBCode and .markdown files you open; new Markdown tabs always start in Edit Only. A saved .md note opens in Preview Only when its Properties have tags, otherwise in Edit Only; code and config files always open in Edit Only. Font sizes are set under Editor and Preview; Ctrl+mouse wheel zooms one tab, and Ctrl+0 puts it back to 100%.</p>
+          <p class="note">The default view is used for new Plain Text tabs and for BBCode files you open; new Markdown tabs always start in Edit Only. Code and config files always open in Edit Only. Font sizes are set under Editor and Preview; Ctrl+mouse wheel zooms one tab, and Ctrl+0 puts it back to 100%.</p>
+        </section>
+        <section>
+          <h3>Opening files</h3>
+          <div class="row open-view-row"><span>Open <label class="check inline"><input type="radio" name="open-view-pick" value="md" /> Markdown</label> <label class="check inline"><input type="radio" name="open-view-pick" value="txt" /> Text</label> files in</span> <select id="open-view"><option value="auto">Automatic</option><option value="edit-only">Edit Only</option><option value="preview-only">Preview Only</option><option value="split-ep">Edit Left / Preview Right</option><option value="split-pe">Preview Left / Edit Right</option></select></div>
+          <p class="note">Pick Markdown or Text, then the view those files open in. Markdown covers .md and .markdown files, Text covers .txt files. Automatic for Markdown opens a note in Preview Only when its Properties have tags, otherwise in Edit Only. A tab already open, or restored with the session, keeps its own view; very large files always open in Edit Only.</p>
         </section>
         <section>
           <h3>Vault</h3>
@@ -669,7 +674,7 @@
       </div>
       <div class="about-body">
         <img src="app-icon.png" alt="" width="64" height="64" />
-        <div class="about-name">notepad.md <span id="about-version">v2.4.4</span></div>
+        <div class="about-name">notepad.md <span id="about-version">v2.4.5</span></div>
         <a href="https://github.com/mccabedd/notepad.md" id="about-link">https://github.com/mccabedd/notepad.md</a>
         <div>Created by David McCabe</div>
         <div class="about-buttons">
