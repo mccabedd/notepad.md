@@ -20,7 +20,9 @@ const DEFAULT_SETTINGS = {
   newTabFormat: 'markdown', // new tabs are Markdown or Plain Text ('plaintext')
   // Settings > General > Opening files (v2.4.5): the view a Markdown or Plain Text file opens in. 'auto' keeps
   // the older rule: a .md note with tags opens in Preview, otherwise Edit; a text file follows newTabView.
-  openViewMd: 'auto',
+  // v2.4.6: Markdown files open in Preview Only by default.
+  openViewMd: 'preview-only',
+  openViewMdChosen: false, // the user picked the Markdown view in the row (v2.4.6, see loadSettings)
   openViewTxt: 'auto',
   openViewPick: 'md', // which of the two the Opening files row is showing
   syncScroll: true, // split view: the editor and preview follow each other
@@ -121,6 +123,8 @@ function loadSettings(saved) {
   translateProviderUnset = !(saved && typeof saved === 'object' && typeof saved.translateProvider === 'string');
   if (!['markdown', 'plaintext'].includes(settings.newTabFormat)) settings.newTabFormat = 'markdown';
   for (const k of ['openViewMd', 'openViewTxt']) if (!OPEN_VIEWS.includes(settings[k])) settings[k] = 'auto';
+  // v2.4.5 saved 'auto' for everyone who never touched the row: those move to the new default, Preview Only.
+  if (settings.openViewMd === 'auto' && !settings.openViewMdChosen) settings.openViewMd = 'preview-only';
   if (!['md', 'txt'].includes(settings.openViewPick)) settings.openViewPick = 'md';
   if (!['general', 'markdown', 'filetypes', 'validation', 'properties', 'github', 'ai'].includes(settings.settingsTab)) settings.settingsTab = 'general';
   {
@@ -406,7 +410,44 @@ function themeColor(css) {
   return hex;
 }
 
+/* The Font lists (Editor, Preview): the font families installed on this PC (cmd_list_fonts, v2.4.6).
+ * Until that answers, or if it fails, a short list of the usual Windows fonts. A font set earlier that is not
+ * installed stays in the list, so it is still shown as chosen. */
+const FALLBACK_FONTS = ['Arial', 'Calibri', 'Cambria', 'Cascadia Code', 'Cascadia Mono', 'Consolas', 'Courier New', 'Georgia', 'Lucida Console', 'Segoe UI', 'Tahoma', 'Times New Roman', 'Verdana'];
+let installedFonts = null; // null = not asked yet; [] = asked, none found
+let installedFontsAsked = false;
+
+function fillFontSelects() {
+  const list = installedFonts && installedFonts.length ? installedFonts : FALLBACK_FONTS;
+  settingsEl.querySelectorAll('select.font-select').forEach((sel) => {
+    const cur = String(readSetting(sel.dataset.s) || '');
+    const names = !cur || list.some((n) => n.toLowerCase() === cur.toLowerCase()) ? list : [cur, ...list];
+    const key = names.join('\n');
+    if (sel.dataset.fonts !== key) {
+      sel.replaceChildren(...names.map((n) => new Option(n, n)));
+      sel.dataset.fonts = key;
+    }
+    const match = names.find((n) => n.toLowerCase() === cur.toLowerCase());
+    if (match) sel.value = match;
+  });
+}
+
+function loadInstalledFonts() {
+  if (installedFontsAsked) return;
+  installedFontsAsked = true;
+  invoke('cmd_list_fonts')
+    .then((v) => {
+      installedFonts = Array.isArray(v) ? v.filter((n) => typeof n === 'string' && n) : [];
+      fillFontSelects();
+    })
+    .catch((e) => {
+      installedFonts = [];
+      console.error('font list', e);
+    });
+}
+
 function syncSettingsForm() {
+  fillFontSelects(); // the options first, so the loop below can select the font
   settingsEl.querySelectorAll('[data-s]').forEach((el) => {
     const key = el.dataset.s;
     const v = readSetting(key);
@@ -420,6 +461,7 @@ function syncSettingsForm() {
       if (flag) flag.textContent = custom ? 'custom' : 'theme';
     } else el.value = String(v);
   });
+  fillFontSelects(); // again: picks a font saved in other capitals than the installed name
   syncOpenViewRow();
 }
 
@@ -435,7 +477,13 @@ function syncOpenViewRow() {
 
 function onOpenViewInput(e) {
   if (e.target.name === 'open-view-pick') settings.openViewPick = e.target.value === 'txt' ? 'txt' : 'md';
-  else if (e.target.id === 'open-view' && OPEN_VIEWS.includes(e.target.value)) settings[settings.openViewPick === 'txt' ? 'openViewTxt' : 'openViewMd'] = e.target.value;
+  else if (e.target.id === 'open-view' && OPEN_VIEWS.includes(e.target.value)) {
+    if (settings.openViewPick === 'txt') settings.openViewTxt = e.target.value;
+    else {
+      settings.openViewMd = e.target.value;
+      settings.openViewMdChosen = true;
+    }
+  }
   else return;
   syncOpenViewRow();
   scheduleSessionSave();
@@ -450,6 +498,7 @@ function openSettings() {
   hideAbout();
   settingsMessage('');
   syncSettingsForm();
+  loadInstalledFonts();
   if (typeof vaultRenderHiddenFiles === 'function') vaultRenderHiddenFiles();
   refreshFileTypeStatus();
   if (typeof refreshTranslateKeyStatus === 'function') refreshTranslateKeyStatus();

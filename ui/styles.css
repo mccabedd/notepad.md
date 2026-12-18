@@ -1928,6 +1928,16 @@ body.adv-popout-body .adv-pane {
   width: 70px;
 }
 
+/* Keyboard focus on a Settings field: the ring sits inside the box (v2.4.6). Outside it spilled into the
+ * next row, where that row's buttons painted over parts of it and an open list cut it off. */
+.modal-body input[type="text"]:focus-visible,
+.modal-body input[type="number"]:focus-visible,
+.modal-body select:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
 .modal-body .color {
   display: inline-flex;
   align-items: center;

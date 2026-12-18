@@ -124,7 +124,16 @@ function Start-App([string]$exe, [string]$file, [int]$port = $(if ($env:NOTEPADM
     Get-Process -ErrorAction SilentlyContinue | Where-Object { $pp = $_.Path; $pp -and $pp.StartsWith($script:TestDir) -and $_.ProcessName -match "^(notepad-md|notepad.md|np[0-9]+)$" } | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 800
     $env:NOTEPADMD_DATA_DIR = "$script:TestDir\appdata"
-    if (-not $KeepSession) { Remove-Item "$env:NOTEPADMD_DATA_DIR\session.json" -ErrorAction SilentlyContinue }
+    if (-not $KeepSession) {
+        Remove-Item "$env:NOTEPADMD_DATA_DIR\session.json" -ErrorAction SilentlyContinue
+        # v2.4.6 opens Markdown in Preview Only. The older suites were written for the earlier rule
+        # (untagged Markdown opens in Edit), so a fresh profile keeps that rule unless a suite sets
+        # NOTEPADMD_TEST_REAL_OPEN_VIEW=1 (test-open-view checks the real defaults).
+        if (-not $env:NOTEPADMD_TEST_REAL_OPEN_VIEW) {
+            New-Item -ItemType Directory -Force $env:NOTEPADMD_DATA_DIR | Out-Null
+            [IO.File]::WriteAllText("$env:NOTEPADMD_DATA_DIR\session.json", '{"ui":{"settings":{"openViewMd":"auto","openViewMdChosen":true}}}')
+        }
+    }
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port"
     # separate profile so we don't clash with a copy of the app the user has open
     $env:WEBVIEW2_USER_DATA_FOLDER = "$script:TestDir\wv2data"

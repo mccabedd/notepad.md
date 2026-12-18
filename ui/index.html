@@ -363,7 +363,7 @@
           <label class="check"><input type="checkbox" data-s="wordWrap" /> Word wrap <kbd>Alt+Z</kbd></label>
           <label class="check"><input type="checkbox" data-s="autoPair" /> Auto-close brackets and quotes</label>
           <label class="row">Tab width <select data-s="tabSize"><option value="2">2 spaces</option><option value="4">4 spaces</option><option value="8">8 spaces</option></select></label>
-          <label class="row">Font <input type="text" data-s="editFont" list="font-list" /></label>
+          <label class="row">Font <select class="font-select" data-s="editFont"></select></label>
           <label class="row">Style <select data-s="editStyle"><option value="normal">Regular</option><option value="bold">Bold</option><option value="italic">Italic</option><option value="bold-italic">Bold Italic</option></select></label>
           <label class="row">Font size <span><input type="number" data-s="editFontSize" min="8" max="40" step="1" /> px</span></label>
           <div class="row"><span>Text colour</span> <span class="color"><input type="color" data-s="editColor" /><em data-theme-flag="editColor">theme</em><button data-clear="editColor" title="Follow the light/dark theme">Use theme</button></span></div>
@@ -375,7 +375,7 @@
         </section>
         <section>
           <h3>Preview</h3>
-          <label class="row">Font <input type="text" data-s="previewFont" list="font-list" /></label>
+          <label class="row">Font <select class="font-select" data-s="previewFont"></select></label>
           <label class="row">Style <select data-s="previewStyle"><option value="normal">Regular</option><option value="bold">Bold</option><option value="italic">Italic</option><option value="bold-italic">Bold Italic</option></select></label>
           <label class="row">Font size <span><input type="number" data-s="previewFontSize" min="8" max="40" step="1" /> px</span></label>
           <div class="row"><span>Text colour</span> <span class="color"><input type="color" data-s="previewColor" /><em data-theme-flag="previewColor">theme</em><button data-clear="previewColor" title="Follow the light/dark theme">Use theme</button></span></div>
@@ -391,7 +391,7 @@
         <section>
           <h3>Opening files</h3>
           <div class="row open-view-row"><span>Open <label class="check inline"><input type="radio" name="open-view-pick" value="md" /> Markdown</label> <label class="check inline"><input type="radio" name="open-view-pick" value="txt" /> Text</label> files in</span> <select id="open-view"><option value="auto">Automatic</option><option value="edit-only">Edit Only</option><option value="preview-only">Preview Only</option><option value="split-ep">Edit Left / Preview Right</option><option value="split-pe">Preview Left / Edit Right</option></select></div>
-          <p class="note">Pick Markdown or Text, then the view those files open in. Markdown covers .md and .markdown files, Text covers .txt files. Automatic for Markdown opens a note in Preview Only when its Properties have tags, otherwise in Edit Only. A tab already open, or restored with the session, keeps its own view; very large files always open in Edit Only.</p>
+          <p class="note">Pick Markdown or Text, then the view those files open in. Markdown covers .md and .markdown files, Text covers .txt files. Markdown files open in Preview Only unless you choose otherwise; Automatic opens a .md note in Preview Only when its Properties have tags, otherwise in Edit Only. A tab already open, or restored with the session, keeps its own view; very large files always open in Edit Only.</p>
         </section>
         <section>
           <h3>Vault</h3>
@@ -674,7 +674,7 @@
       </div>
       <div class="about-body">
         <img src="app-icon.png" alt="" width="64" height="64" />
-        <div class="about-name">notepad.md <span id="about-version">v2.4.5</span></div>
+        <div class="about-name">notepad.md <span id="about-version">v2.4.6</span></div>
         <a href="https://github.com/mccabedd/notepad.md" id="about-link">https://github.com/mccabedd/notepad.md</a>
         <div>Created by David McCabe</div>
         <div class="about-buttons">
@@ -686,21 +686,6 @@
     </div>
   </div>
 
-  <datalist id="font-list">
-    <option value="Consolas"></option>
-    <option value="Cascadia Code"></option>
-    <option value="Cascadia Mono"></option>
-    <option value="Courier New"></option>
-    <option value="Lucida Console"></option>
-    <option value="Segoe UI"></option>
-    <option value="Calibri"></option>
-    <option value="Arial"></option>
-    <option value="Verdana"></option>
-    <option value="Tahoma"></option>
-    <option value="Georgia"></option>
-    <option value="Times New Roman"></option>
-    <option value="Cambria"></option>
-  </datalist>
 
   <div id="ctx-menu" class="ctx-menu hidden"></div>
   <div id="drop-overlay" class="drop-overlay hidden"><div>Drop files to open them</div></div>

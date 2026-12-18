@@ -2,6 +2,7 @@
 
 mod ai;
 mod fileio;
+mod fonts;
 mod ghsync;
 mod help;
 mod instance;
@@ -552,6 +553,7 @@ fn main() {
             translate::cmd_translate,
             translate::cmd_translate_key_status,
             translate::cmd_translate_key_set,
+            fonts::cmd_list_fonts,
             system::cmd_app_info,
             system::cmd_register_file_types,
             system::cmd_unregister_file_types,
