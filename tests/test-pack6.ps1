@@ -88,11 +88,11 @@ Remove-Item Env:NOTEPADMD_TEST_HOOKS
 
 # ================= 03: which view a note opens in =================
 $r = J @'
-const out = {};
+settings.openViewMd = 'auto'; const out = {};
 for (const n of ['tagged.md', 'scalar.md', 'block.md', 'untagged.md', 'bodytag.md', 'nulltags.md', 'emptylist.md', 'badyaml.md', 'ext.markdown']) { const d = await open(n); out[n] = d.layoutMode; await closeNoSave(d); }
-return JSON.stringify(out);
+settings.openViewMd = 'preview-only'; return JSON.stringify(out);
 '@
-T '03 Saved .md: flow/scalar/block tags -> Preview; no/empty/null/malformed tags or body #tags -> Edit; .markdown follows Default view (Preview Only by default)' $r ($r -eq '{"tagged.md":"preview-only","scalar.md":"preview-only","block.md":"preview-only","untagged.md":"edit-only","bodytag.md":"edit-only","nulltags.md":"edit-only","emptylist.md":"edit-only","badyaml.md":"edit-only","ext.markdown":"preview-only"}')
+T '03 Opening files Automatic, saved .md: flow/scalar/block tags -> Preview; no/empty/null/malformed tags or body #tags -> Edit; .markdown follows Default view (Preview Only by default)' $r ($r -eq '{"tagged.md":"preview-only","scalar.md":"preview-only","block.md":"preview-only","untagged.md":"edit-only","bodytag.md":"edit-only","nulltags.md":"edit-only","emptylist.md":"edit-only","badyaml.md":"edit-only","ext.markdown":"preview-only"}')
 $r = J "const d = newUntitledDoc(); addDocAndActivate(d); const r = [settings.newTabView, d.layoutMode, layoutMode]; await closeNoSave(d); return JSON.stringify(r)"
 T '03 New Markdown tab starts in Edit although the fresh-profile Default view is Preview Only' $r ($r -eq '["preview-only","edit-only","edit-only"]')
 $r = J @'
@@ -102,12 +102,12 @@ for (const v of ['preview-only', 'split-ep', 'split-pe', 'same']) {
   settings.newTabView = v; settings.newTabFormat = 'markdown'; const m = newUntitledDoc(); addDocAndActivate(m); await sleep(80); out.push('md:' + v + '=' + m.layoutMode + '/' + layoutMode); await closeNoSave(m); setActiveTab(host.id); await sleep(80);
   settings.newTabFormat = 'plaintext'; const t = newUntitledDoc(); addDocAndActivate(t); await sleep(80); out.push('txt:' + v + '=' + t.layoutMode); await closeNoSave(t); setActiveTab(host.id); await sleep(80);
 }
-settings.newTabView = 'split-ep'; const mk = await open('ext.markdown'); out.push('markdown=' + mk.layoutMode); await closeNoSave(mk);
-const ut = await open('untagged.md'); out.push('untagged=' + ut.layoutMode); await closeNoSave(ut);
+settings.openViewMd = 'auto'; settings.newTabView = 'split-ep'; const mk = await open('ext.markdown'); out.push('markdown=' + mk.layoutMode); await closeNoSave(mk);
+const ut = await open('untagged.md'); out.push('untagged=' + ut.layoutMode); await closeNoSave(ut); settings.openViewMd = 'preview-only';
 settings.newTabView = keepV; settings.newTabFormat = keepF; host.layoutMode = 'preview-only'; await closeNoSave(host);
 return JSON.stringify(out);
 '@
-T '03 New Markdown tabs start in Edit whatever Default view says; new Plain Text tabs and .markdown still follow it; untagged .md -> Edit' $r ($r -eq '["md:preview-only=edit-only/edit-only","txt:preview-only=preview-only","md:split-ep=edit-only/edit-only","txt:split-ep=split-ep","md:split-pe=edit-only/edit-only","txt:split-pe=split-pe","md:same=edit-only/edit-only","txt:same=split-pe","markdown=split-ep","untagged=edit-only"]')
+T '03 New Markdown tabs start in Edit whatever Default view says; new Plain Text tabs (and .markdown under Automatic) still follow it; untagged .md -> Edit under Automatic' $r ($r -eq '["md:preview-only=edit-only/edit-only","txt:preview-only=preview-only","md:split-ep=edit-only/edit-only","txt:split-ep=split-ep","md:split-pe=edit-only/edit-only","txt:split-pe=split-pe","md:same=edit-only/edit-only","txt:same=split-pe","markdown=split-ep","untagged=edit-only"]')
 $r = J "const d = await open('tagged.md'); setLayoutMode('split-ep'); await sleep(150); const d2 = await openPath(FX + '\\tagged.md'); await sleep(150); renderPreview(d); await sleep(150); return JSON.stringify([d === d2, d.layoutMode, layoutMode])"
 T '03 A view chosen by hand wins: reopening the same note (reuse) and re-rendering keep it' $r ($r -eq '[true,"split-ep","split-ep"]')
 $r = J @'
@@ -947,7 +947,7 @@ T '03 Restored tabs keep their own view (split-pe and the hand-picked split-ep),
 Stop-App
 $sessPath = "$sp\appdata\session.json"
 $sess = Get-Content $sessPath -Raw | ConvertFrom-Json
-foreach ($k in 'settingsRev', 'propsExpandDefault', 'inlineTitle', 'propertiesTemplateValues') { $sess.ui.settings.PSObject.Properties.Remove($k) }
+foreach ($k in 'settingsRev', 'openViewMd', 'openViewMdChosen', 'openViewTxt', 'openViewPick', 'propsExpandDefault', 'inlineTitle', 'propertiesTemplateValues') { $sess.ui.settings.PSObject.Properties.Remove($k) }
 $sess.ui.settings.newTabView = 'preview-only'
 $sess.ui.settings.newTabFormat = 'markdown'
 [IO.File]::WriteAllText($sessPath, ($sess | ConvertTo-Json -Depth 20), $utf8)
@@ -964,7 +964,7 @@ const ut = await open('up-untagged.md'); out.push('untagged=' + ut.layoutMode); 
 const tg = await open('up-tagged.md'); out.push('tagged=' + tg.layoutMode); await closeNoSave(tg);
 await saveSessionNow(); return JSON.stringify(out);
 '@
-T '03 Upgrade (v2.1.7-style profile, Preview Only stored): kept and shown in Settings; new Markdown tab Edit; new Plain Text, .markdown and .txt follow Preview Only; .md first-open rule unchanged' $r ($r -eq '["preview-only","preview-only","md=edit-only/edit-only","txt=preview-only/preview-only","markdown=preview-only","txtfile=preview-only","untagged=edit-only","tagged=preview-only"]')
+T '03 Upgrade (v2.1.7-style profile, Preview Only stored): kept and shown in Settings; new Markdown tab Edit; new Plain Text, .markdown and .txt follow Preview Only; .md opens in Preview Only since v2.4.6' $r ($r -eq '["preview-only","preview-only","md=edit-only/edit-only","txt=preview-only/preview-only","markdown=preview-only","txtfile=preview-only","untagged=preview-only","tagged=preview-only"]')
 $saved = (Get-Content $sessPath -Raw | ConvertFrom-Json).ui.settings
 $r = "$($saved.newTabView) rev=$($null -ne $saved.settingsRev)"
 T '03 Upgrade: the stored preference is written back unchanged (no one-time reset, no settingsRev marker)' $r ($r -eq 'preview-only rev=False')

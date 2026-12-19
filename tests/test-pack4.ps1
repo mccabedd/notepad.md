@@ -136,7 +136,7 @@ setLayoutMode('split-ep'); await goHome(); await follow('Plan#Steps', 'Plan.md')
 const b = [layoutMode, atHeading(d, '## Steps', 'Steps')];
 return JSON.stringify([r, ...a, ...b]);
 '@
-T 'WL05 [[Plan#Steps]] opens Plan at the Steps heading (untagged note opens in Edit since v2.1.8: caret; Split: editor caret)' $r ($r -eq '["Plan.md","edit-only",true,"split-ep",true]')
+T 'WL05 [[Plan#Steps]] opens Plan at the Steps heading (opens in Preview Only since v2.4.6: preview selection; Split: editor caret)' $r ($r -eq '["Plan.md","preview-only",true,"split-ep",true]')
 
 $r = J @'
 const th = await openPath('@VJ@\\Tagged\\TagHome.md'); setLayoutMode('split-ep'); await until(() => live('TagPlan#Steps')); await sleep(200);

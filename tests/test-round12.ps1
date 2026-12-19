@@ -40,7 +40,7 @@ function Drive([bool]$allFiles, [string]$name) {
     $h = Dialog-Hwnd
     if ($h -eq [IntPtr]::Zero) { return $false }
     Start-Sleep -Milliseconds 600
-    [KB]::ForceForeground($h) | Out-Null; Start-Sleep -Milliseconds 300
+    if (-not [KB]::ForceForeground($h)) { throw 'The Save dialog is not in front; refusing to type' }; Start-Sleep -Milliseconds 300
     if ($allFiles) { [System.Windows.Forms.SendKeys]::SendWait('%t'); Start-Sleep -Milliseconds 300; [System.Windows.Forms.SendKeys]::SendWait('%{DOWN}'); Start-Sleep -Milliseconds 400; [System.Windows.Forms.SendKeys]::SendWait('{END}'); Start-Sleep -Milliseconds 200; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep -Milliseconds 300 }
     [System.Windows.Forms.SendKeys]::SendWait('%n'); Start-Sleep -Milliseconds 200
     [System.Windows.Forms.SendKeys]::SendWait('^a'); Start-Sleep -Milliseconds 100

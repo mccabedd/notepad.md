@@ -219,8 +219,9 @@ function acMemRes(mi) {
   if (!m.enabled) return held('Memory is off. Turn it on in Settings > AI Assistant to change your memory file.');
   if (typeof aeWriteOn === 'function' && !aeWriteOn()) return held('Write access is off in Settings > AI Assistant: your memory file can\u2019t be changed.');
   if (acMemWeb()) return held('A change to your memory file can\u2019t be asked for with a web search. Turn off Search the web.');
+  // v2.4.7: any view will do (Markdown opens in Preview Only): the whole tab is the source, not a selection.
   const d = typeof getActive === 'function' ? getActive() : null;
-  if (!d || !d.path || vkey(d.path) !== vkey(m.path) || acCtxSurface() !== 'editor') return held('To change your memory file, open it and send this message from its tab.', { memOpen: true });
+  if (!d || !d.path || vkey(d.path) !== vkey(m.path)) return held('To change your memory file, open it and send this message from its tab.', { memOpen: true });
   // Codex 4A finding 2: unsaved work in the memory tab is allowed. The change is proposed against
   // the tab as it is now; Apply keeps that work, and only saving the tab writes the file.
   if (acCtxDraft().removed.has('editor:' + d.id)) return held('You removed your memory file from this message, so it can\u2019t be changed. Choose a context to send this as it is.');

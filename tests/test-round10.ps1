@@ -38,7 +38,7 @@ function Shot([string]$name) {
 }
 # Right-click at a page point, then click the menu row `row` (0 = first) below it. Rows are 32px high.
 function MenuPick([double]$x, [double]$y, [int]$row, [string]$shot) {
-    [KB]::ForceForeground($script:hwnd) | Out-Null
+    if (-not [KB]::ForceForeground($script:hwnd)) { throw 'notepad.md is not in front; refusing to click' }
     $dpr = [double](J "return window.devicePixelRatio")
     $p = [MS]::At($script:hwnd, [int]($x * $dpr), [int]($y * $dpr))
     [MS]::Click($p.X, $p.Y, $true); Start-Sleep -Milliseconds 900

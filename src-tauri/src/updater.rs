@@ -514,6 +514,20 @@ fn verify(staged: &Path, size: u64, hash: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Why this user can't create a file in `dir`, if so. Tried for real: the folder's read-only
+/// attribute says nothing about permissions (Program Files, for example).
+fn write_refused(dir: &Path) -> Option<String> {
+    let probe = dir.join(format!("notepad.md.{}.write-test", std::process::id()));
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(f) => {
+            drop(f);
+            remove_quietly(&probe);
+            None
+        }
+        Err(e) => Some(e.to_string()),
+    }
+}
+
 /// Puts the previous exe back after a failed swap; says truthfully whether that worked.
 fn roll_back(exe: &Path, old: &Path, what: &str) -> String {
     if exe.exists() {
@@ -534,8 +548,9 @@ fn stage_and_swap(url: &str, size: u64, hash: &str) -> Result<PathBuf, String> {
     let staged_result = if fault("stage") { Err("Access is denied. (simulated)".to_string()) } else { download(url, &staged) };
     if let Err(e) = staged_result {
         remove_quietly(&staged);
-        if std::fs::metadata(&dir).map(|m| m.permissions().readonly()).unwrap_or(true) || fault("stage") {
-            return Err(format!("Could not write to {} ({}). Move notepad.md to a folder you can change, or download the update from the releases page.", dir.display(), e));
+        let refused = if fault("stage") { Some(e.clone()) } else { write_refused(&dir) };
+        if let Some(why) = refused {
+            return Err(format!("Could not write to {} ({}). Move notepad.md to a folder you can change, or download the update from the releases page.", dir.display(), why));
         }
         return Err(e);
     }
@@ -623,6 +638,16 @@ mod tests {
         assert!(!v("1.2.3-rc.1").is_stable());
         assert!(v("1.2.3+build").is_stable());
         assert_eq!(v("v2.1.8+exp.sha.5114f85").core(), "2.1.8");
+    }
+
+    #[test]
+    fn a_folder_that_takes_files_is_writable_and_keeps_nothing() {
+        let dir = std::env::temp_dir().join(format!("nmd-write-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(write_refused(&dir), None);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir(&dir).unwrap();
+        assert!(write_refused(&dir).is_some());
     }
 
     #[test]

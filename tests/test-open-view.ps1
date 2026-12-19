@@ -3,7 +3,6 @@ param([string]$Exe)
 # app (DevTools protocol). Every fixture is written fresh into a disposable folder of the test directory.
 $sp = . "$PSScriptRoot\testdir.ps1"
 . "$PSScriptRoot\harness.ps1"
-$env:NOTEPADMD_TEST_REAL_OPEN_VIEW = '1'   # check the real defaults, not the harness's older rule
 $results = New-Object System.Collections.ArrayList
 function T([string]$name, $actual, [bool]$pass) { [void]$results.Add([pscustomobject]@{ Test = $name; Result = $(if ($pass) { 'PASS' } else { 'FAIL' }); Actual = "$actual" }) }
 function JS([string]$s) { return ($s -replace '\\', '\\' -replace "'", "\'") }

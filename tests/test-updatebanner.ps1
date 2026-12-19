@@ -243,7 +243,20 @@ if (-not $haveFixtures) {
         T "U12 Simulated $($f[0]) failure: rolled back, old version running, can try again" "$r $($i.text) again=$again" ($r -like $f[1] -and $i.ok -and $again -eq 'true')
         Stop-App
     }
-    N 'U12 Real read-only program folder' 'not run: would need an ACL change on the test folder; covered by the simulated stage failure above'
+    # A real read-only program folder: this user may not create, rename or delete anything in the suite's own app folder.
+    $me = '*' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    try {
+        icacls $appDir /deny "${me}:(WD,AD,DC)" | Out-Null
+        $denied = $false
+        try { [IO.File]::WriteAllText("$appDir\probe.txt", 'x') } catch { $denied = $true }
+        Start-App $app $null
+        $r = J "const u = await freshUpdateCheck(); try { await installConfirmedUpdate(u); return 'installed?'; } catch (e) { return updateErrorText(e); }"
+        $i = Intact
+        Stop-App
+    } finally { icacls $appDir /remove:d $me | Out-Null }
+    $back = $false
+    try { [IO.File]::WriteAllText("$appDir\probe.txt", 'x'); Remove-Item "$appDir\probe.txt"; $back = $true } catch {}
+    T 'U12 Real read-only program folder: refused with the reason, old version running, nothing left behind' "denied=$denied $r $($i.text) writableAgain=$back" ($denied -and $r -like 'Could not write to *Access is denied*Move notepad.md to a folder you can change*' -and $r -notlike '*simulated*' -and $i.ok -and $back)
 
     # ---------- U14: closing while a check is pending; a cancelled close; manual retry ----------
     $env:NOTEPADMD_UPDATE_DELAY_MS = '2500'
